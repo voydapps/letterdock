@@ -23,10 +23,17 @@ export function textToHtml(text: string): string {
   return escapeHtml(text).replace(/\r\n|\r|\n/g, '<br>');
 }
 
+/**
+ * html-to-text walks the tree recursively: a mail with thousands of nested elements would overflow the
+ * stack and make reply, send or print fail. Content below this depth is cut; real mail stays far above it.
+ */
+export const HTML_TO_TEXT_LIMITS = { maxDepth: 500 };
+
 /** HTML to readable plain text (for the text/plain alternative and for quoting). */
 export function htmlToPlain(html: string): string {
   return convert(html, {
     wordwrap: false,
+    limits: HTML_TO_TEXT_LIMITS,
     selectors: [
       { selector: 'a', options: { hideLinkHrefIfSameAsText: true, ignoreHref: false } },
       // Pictures never reach the text: not their address (a hidden tracking pixel would show as

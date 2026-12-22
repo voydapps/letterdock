@@ -41,13 +41,14 @@ describe('softBreakCells (via sanitizeEmailHtml)', () => {
   });
 });
 
-describe('layout in a narrow frame (real Chromium; skipped when it is not installed)', () => {
+describe('layout in a narrow frame (real Chromium; skipped when it is not installed, except on CI)', () => {
   let browser: Browser | null = null;
   beforeAll(async () => {
     try {
       const { chromium } = await import('playwright');
       browser = await chromium.launch();
-    } catch {
+    } catch (e) {
+      if (process.env.CI) throw e; // on CI Chromium is installed: fail, never skip
       browser = null;
     }
   });

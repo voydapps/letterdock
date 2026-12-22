@@ -1,6 +1,6 @@
 // @vitest-environment node
 // Printing: a wide statement is scaled to the page and nothing is cut at the right edge (real Chromium; skipped
-// when it is not installed). The page is rendered with print media at the width of one printed line.
+// when it is not installed, except on CI). The page is rendered with print media at the width of one printed line.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Browser } from 'playwright';
 import { buildPrintDocument } from '../../src/main/print/printDocument';
@@ -16,7 +16,8 @@ describe('print layout (real Chromium)', () => {
     try {
       const { chromium } = await import('playwright');
       browser = await chromium.launch();
-    } catch {
+    } catch (e) {
+      if (process.env.CI) throw e; // on CI Chromium is installed: fail, never skip
       browser = null;
     }
   });

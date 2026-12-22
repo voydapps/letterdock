@@ -10,7 +10,7 @@ import { WIDE_LAST_COLUMN, wideStatementHtml } from '../../src/renderer/src/dev/
 
 const root = resolve(__dirname, '..', '..');
 
-describe('wide emails in the reading pane (real Chromium; skipped when it is not installed)', () => {
+describe('wide emails in the reading pane (real Chromium; skipped when it is not installed, except on CI)', () => {
   let browser: Browser | null = null;
   let server: ViteDevServer | null = null;
   let base = '';
@@ -29,7 +29,8 @@ describe('wide emails in the reading pane (real Chromium; skipped when it is not
       });
       await server.listen();
       base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
-    } catch {
+    } catch (e) {
+      if (process.env.CI) throw e; // on CI Chromium is installed: fail, never skip
       browser = null;
     }
   }, 60_000);

@@ -13,6 +13,8 @@ export interface DraftSaver {
   isClean: () => boolean;
   /** Marks a state as already stored (a reopened draft). */
   markSaved: (snapshot: string) => void;
+  /** Resolves when the write under way (if any) has ended. */
+  idle: () => Promise<unknown>;
 }
 
 export function createDraftSaver(opts: {
@@ -50,6 +52,7 @@ export function createDraftSaver(opts: {
   return {
     save,
     isClean: () => inflight === null && opts.snapshot() === saved,
+    idle: () => inflight?.done ?? Promise.resolve(),
     markSaved: (s) => {
       saved = s;
     },

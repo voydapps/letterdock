@@ -4,6 +4,9 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { PrepareComposeReq } from '../../shared/ipc';
 import { ComposeApp } from './features/compose/ComposeApp';
+import { ComposeCrash } from './features/compose/ComposeCrash';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { installErrorReports } from './lib/errorReport';
 import './styles/app.css';
 import './styles/compose.css';
 import './styles/scheduled.css';
@@ -25,9 +28,12 @@ async function start(): Promise<void> {
     const { installFakeApi } = await import('./dev/fakeApi');
     installFakeApi();
   }
+  installErrorReports('compose');
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <ComposeApp request={readComposeRequest()} />
+      <ErrorBoundary fallback={() => <ComposeCrash />}>
+        <ComposeApp request={readComposeRequest()} />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

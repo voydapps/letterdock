@@ -7,6 +7,7 @@ import { syncKindOf } from '../../components/Sync';
 import { useAccountColor, useThemeEffect } from '../../lib/hooks';
 import { asAppError, call, logRenderer } from '../../lib/api';
 import { fileSize } from '../../lib/format';
+import { keepForRescue } from '../../lib/composeRescue';
 import { CLOSE_SAVE_TIMEOUT_MS, createDraftSaver, withTimeout, type DraftSaver } from '../../lib/draftSaver';
 import {
   MAX_ATTACH_BYTES,
@@ -234,7 +235,8 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   const saver = (): DraftSaver =>
     (saverRef.current ??= createDraftSaver({
       snapshot: () => snapRef.current(),
-      write: () => call('compose.saveDraft', reqRef.current()),
+      // Without the editor there is no body to read: never overwrite a draft with an empty one.
+      write: () => (editor.current ? call('compose.saveDraft', reqRef.current()) : Promise.reject(new Error('The editor is closed.'))),
       onSaved: (savedAt) =>
         setStatus(`Draft saved ${new Date(savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`),
       onFailed: (e) => {
@@ -253,14 +255,30 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** A copy outside React, for the screen shown if this one breaks (see ComposeCrash). */
+  const keepCopy = useCallback(() => {
+    if (!editor.current) return;
+    keepForRescue({
+      req: reqRef.current(),
+      typed: { ...pendingText.current },
+      worthSaving: isMeaningful(),
+      idle: () => saver().idle(),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    keepCopy();
+  });
+
   // Autosave 10 seconds after the last change.
   const changed = useCallback(() => {
+    keepCopy();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
       void save();
     }, AUTOSAVE_MS);
-  }, [save]);
+  }, [save, keepCopy]);
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);

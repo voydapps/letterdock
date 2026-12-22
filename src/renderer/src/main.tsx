@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { installErrorReports } from './lib/errorReport';
 import './styles/app.css';
 import './styles/mail-actions.css';
 import './styles/conversations.css';
@@ -14,9 +16,12 @@ async function start(): Promise<void> {
     const { installFakeApi } = await import('./dev/fakeApi');
     installFakeApi();
   }
+  installErrorReports('main');
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      <App />
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
     </StrictMode>,
   );
 }

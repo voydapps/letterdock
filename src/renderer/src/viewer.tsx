@@ -3,6 +3,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ViewerApp } from './features/viewer/ViewerApp';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { installErrorReports } from './lib/errorReport';
 import { readEmlErrorHash, type EmlErrorItem } from '../../shared/emlErrors';
 import { EmlErrorApp, EmlViewerApp } from './features/viewer/EmlViewerApp';
 import './styles/app.css';
@@ -41,7 +43,12 @@ async function start(): Promise<void> {
   ) : (
     <ViewerApp messageId={readViewerMessageId()} />
   );
-  createRoot(document.getElementById('root')!).render(<StrictMode>{app}</StrictMode>);
+  installErrorReports('viewer');
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary>{app}</ErrorBoundary>
+    </StrictMode>,
+  );
 }
 
 void start();

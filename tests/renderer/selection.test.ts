@@ -230,6 +230,34 @@ describe('the message list', () => {
     expect(sel(list)).toEqual([5]);
   });
 
+  it('a held Delete key does not go on to the focused row, a new press does', async () => {
+    const { list, actions, box } = await mount();
+    act(() => {
+      list.getState().selectOnly(2);
+      list.getState().toggle(3);
+    });
+    await act(async () => void (await actions.applyToMessages([2, 3], { type: 'delete' })));
+    await settle();
+    const key = (repeat: boolean) =>
+      act(
+        async () =>
+          void box().dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Delete',
+              repeat,
+              bubbles: true,
+              cancelable: true,
+            }),
+          ),
+      );
+    const deletes = () =>
+      calls.filter((c) => c.channel === 'messages.apply').map((c) => c.req.messageIds);
+    await key(true);
+    expect(deletes()).toEqual([[2, 3]]);
+    await key(false);
+    expect(deletes()).toEqual([[2, 3], [4]]);
+  });
+
   it('x ticks only the focused row while another mail is open, and Delete removes just that', async () => {
     const { list, press } = await mount();
     act(() => {

@@ -88,7 +88,9 @@ export function useGlobalShortcuts(): void {
       }
 
       const list = useList.getState();
-      const ids = list.selectedIds.length ? list.selectedIds : list.focusId !== null ? [list.focusId] : [];
+      // A held key stops at the selection: after a bulk delete the focused row was never picked or opened.
+      const focusIds = list.focusId !== null && !e.repeat ? [list.focusId] : [];
+      const ids = list.selectedIds.length ? list.selectedIds : focusIds;
       const first = list.items.find((m) => m.id === ids[0]);
       // The outbox and Scheduled views have no message list on screen (Scheduled has its own keys): message keys must not touch rows that are hidden.
       const messageLevel = ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled';

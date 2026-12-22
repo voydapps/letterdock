@@ -150,6 +150,23 @@ describe('closing the compose window', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it('Try again after no answer waits for the same write, so an older one can never land last', async () => {
+    let done!: (v: { savedAt: number }) => void;
+    save = () => new Promise((r) => (done = r));
+    typeSubject('Changed');
+    await escape();
+    await tick(10_000);
+    await act(async () => button('Try again').click());
+    expect(dialog()).toBeNull();
+    await tick(10_000);
+    expect(dialog()!.textContent).toContain('taking too long');
+    expect(saves()).toBe(1);
+    await act(async () => button('Try again').click());
+    await act(async () => done({ savedAt: 6 }));
+    await tick();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
   it('Keep editing keeps the window, also when the slow save ends later', async () => {
     let done!: (v: { savedAt: number }) => void;
     save = () => new Promise((r) => (done = r));

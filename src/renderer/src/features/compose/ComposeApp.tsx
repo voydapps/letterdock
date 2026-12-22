@@ -159,6 +159,8 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   const [saveFail, setSaveFail] = useState<{ reason: string | null } | null>(null);
   // A close is under way (saving, or its dialog is open), so a second Esc or X does nothing.
   const closing = useRef(false);
+  /** Something was changed by the user (cheaper than comparing snapshots on every key). */
+  const touched = useRef(false);
   /** The save the dialog is still waiting for, if it was only slow. */
   const lateSave = useRef<Promise<unknown> | null>(null);
   const dragDepth = useRef(0);
@@ -261,7 +263,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     keepForRescue({
       req: reqRef.current(),
       typed: { ...pendingText.current },
-      worthSaving: isMeaningful(),
+      worthSaving: reopened || touched.current,
       idle: () => saver().idle(),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -272,6 +274,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
 
   // Autosave 10 seconds after the last change.
   const changed = useCallback(() => {
+    touched.current = true;
     keepCopy();
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {

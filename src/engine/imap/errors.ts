@@ -24,10 +24,25 @@ const UNREACHABLE_CODES = new Set([
   'ECONNRESET',
   'EPIPE',
   'ENETDOWN',
+  // imapflow: the connection is gone (or was closed before the login)
   'NoConnection',
+  'EConnectionClosed',
+  'StateLogout',
+  'ClosedAfterConnectText',
+  'ClosedAfterConnectTLS',
 ]);
 
-const TIMEOUT_CODES = new Set(['ETIMEDOUT', 'ETIMEOUT', 'ESOCKETTIMEDOUT', 'ECONNABORTED']);
+const TIMEOUT_CODES = new Set([
+  'ETIMEDOUT',
+  'ETIMEOUT',
+  'ESOCKETTIMEDOUT',
+  'ECONNABORTED',
+  // imapflow
+  'CONNECT_TIMEOUT',
+  'GREETING_TIMEOUT',
+  'UPGRADE_TIMEOUT',
+  'LockTimeout',
+]);
 
 interface LooseError {
   message?: string;
@@ -39,6 +54,82 @@ interface LooseError {
   responseCode?: number;
   serverResponseCode?: string;
   oauthError?: unknown;
+  /** imapflow: the text of the server's BYE when it closed the connection. */
+  reason?: unknown;
+  /** imapflow ETHROTTLE: how long the server asks us to wait. */
+  throttleReset?: number;
+}
+
+/** "Try again later" response codes (RFC 5530 and what providers send). */
+const TRANSIENT_CODES =
+  /^(UNAVAILABLE|SERVERBUG|THROTTLED|LIMIT|INUSE|EXPUNGEISSUED|TRYAGAIN|CONTACTADMIN)$/i;
+const TRANSIENT_TEXT =
+  /temporar|try again|throttl|too many|unavailable|rate limit|bandwidth|system error|internal (server )?error|server error|busy/i;
+
+/** The server refused a command (not a login) for a passing reason: the change must wait, not be undone. */
+export function isTransientRefusal(f: { code?: string; text?: string } | undefined): boolean {
+  if (!f) return false;
+  return TRANSIENT_CODES.test(f.code ?? '') || TRANSIENT_TEXT.test(f.text ?? '');
+}
+
+/** Why a login did not work, when the server answered at all. */
+export interface LoginRefusal {
+  /** `busy`: says nothing about the password, try later. `refused`: the sign-in was not accepted. */
+  kind: 'busy' | 'refused';
+  /** The server wants us to stay away at least this long. */
+  waitMs?: number;
+  /** The server counts failed sign-ins: more tries can lock the account. */
+  locked?: boolean;
+}
+
+/** After "too many failed logins" we stay away for this long. */
+const LOCKED_WAIT_MS = 15 * 60_000;
+const MAX_THROTTLE_WAIT_MS = 60 * 60_000;
+
+const BUSY_LOGIN_CODES = /^(UNAVAILABLE|SERVERBUG|THROTTLED|LIMIT|INUSE|TRYAGAIN)$/i;
+const LOCKED_LOGIN =
+  /too many (failed|bad|invalid|incorrect|unsuccessful|wrong) |too many (\w+ ){0,2}(attempts?|failures)|(login|authentication) (attempts?|rate) (limit )?exceeded/i;
+/** Never part of a "wrong password" answer. */
+const BUSY_LOGIN =
+  /too many|simultaneous|maximum (number of )?(\w+ )?connections|connection limit|lookup failed|temporar|unavailable|throttl|rate.?limit|bandwidth|limits? (was |is |has been )?(exceeded|reached)|exceeded .*limit|\bbusy\b|overload|(system|server|backend|internal) error/i;
+/** A clear "no", even when the text goes on with "please try again". */
+const REFUSED_CODES = /^(AUTHENTICATIONFAILED|AUTHORIZATIONFAILED|EXPIRED|PRIVACYREQUIRED|CONTACTADMIN|WEBALERT)$/i;
+const REFUSED_LOGIN =
+  /invalid|incorrect|wrong|\bbad (user|pass|login|cred)|not (accepted|allowed|enabled|authorized)|disabled|application-specific|app password|web ?(browser|login)/i;
+const BUSY_LOGIN_WEAK = /try again|later|timed? ?out/i;
+
+/**
+ * Did the server refuse a login, and is that about the password? Works for imapflow 2.2 (a throttled
+ * login has `authenticationFailed`) and 2.3+ (it only has the code ETHROTTLE). Null when this is not a
+ * refused login: no connection, a timeout, a TLS problem, a local error.
+ * Only call it for errors of a connection attempt.
+ */
+export function classifyLoginError(e: unknown, protocol: 'imap' | 'smtp' = 'imap'): LoginRefusal | null {
+  const app = e instanceof AppException ? e.appError : isAppError(e) ? e : null;
+  if (app) return app.code === 'AUTH_FAILED' ? { kind: 'refused' } : null;
+  const err = (e ?? {}) as LooseError;
+  if (err.code === 'ETHROTTLE') {
+    const wait = Number(err.throttleReset) || 0;
+    return { kind: 'busy', ...(wait > 0 ? { waitMs: Math.min(wait, MAX_THROTTLE_WAIT_MS) } : {}) };
+  }
+  // The server said goodbye before or during the login, for example "Too many connections".
+  const bye = typeof err.reason === 'string' ? err.reason : '';
+  const refused = err.authenticationFailed === true || err.code === 'EAUTH';
+  if (!refused) {
+    if (LOCKED_LOGIN.test(bye)) return { kind: 'busy', waitMs: LOCKED_WAIT_MS, locked: true };
+    return BUSY_LOGIN.test(bye) ? { kind: 'busy' } : null;
+  }
+  // imapflow raises this one itself when the connection was already gone: not a refusal.
+  if (/already logged out/i.test(err.message ?? '')) return null;
+  const code = err.serverResponseCode ?? '';
+  const text = `${err.responseText ?? ''} ${typeof err.response === 'string' ? err.response : ''} ${protocol === 'smtp' ? (err.message ?? '') : ''}`;
+  if (LOCKED_LOGIN.test(text)) return { kind: 'busy', waitMs: LOCKED_WAIT_MS, locked: true };
+  if (BUSY_LOGIN_CODES.test(code) || BUSY_LOGIN.test(text)) return { kind: 'busy' };
+  if (protocol === 'smtp' && err.responseCode !== undefined && err.responseCode >= 400 && err.responseCode < 500) {
+    return { kind: 'busy' };
+  }
+  if (REFUSED_CODES.test(code) || REFUSED_LOGIN.test(text)) return { kind: 'refused' };
+  return { kind: BUSY_LOGIN_WEAK.test(text) ? 'busy' : 'refused' };
 }
 
 /** Normalise any imapflow / nodemailer / node:net error to an AppError. */
@@ -51,8 +142,29 @@ export function mapNetworkError(e: unknown, protocol: 'imap' | 'smtp' = 'imap'):
   const serverReply = [err.serverResponseCode ? `[${err.serverResponseCode}]` : '', err.responseText ?? '']
     .filter(Boolean)
     .join(' ');
-  const details = [...new Set([serverReply, err.message, code].filter(Boolean))].join(' | ');
+  const bye = typeof err.reason === 'string' ? err.reason : '';
+  const details = [...new Set([serverReply, bye, err.message, code].filter(Boolean))].join(' | ');
   const text = `${err.message ?? ''} ${err.responseText ?? ''}`.toLowerCase();
+
+  // Codes first: some of these messages would match the text patterns below ("Maybe should use TLS?").
+  if (TIMEOUT_CODES.has(code)) {
+    return makeError('TIMEOUT', 'The server took too long to answer.', { details });
+  }
+  // The server is up but does not want us now. Not about the password, and never final.
+  if (code === 'ETHROTTLE' || classifyLoginError(e, protocol)?.kind === 'busy') {
+    return makeError(
+      'SERVER_REJECTED',
+      'The mail server is busy or limits connections right now. Letterdock will try again later.',
+      { details, retryable: true },
+    );
+  }
+  if ((UNREACHABLE_CODES.has(code) && !err.tlsFailed) || /^already logged out$/i.test(err.message ?? '')) {
+    return makeError(
+      'HOST_UNREACHABLE',
+      'Could not reach the mail server. Check the address and your internet connection.',
+      { details },
+    );
+  }
 
   if (
     err.authenticationFailed ||
@@ -82,13 +194,10 @@ export function mapNetworkError(e: unknown, protocol: 'imap' | 'smtp' = 'imap'):
       { details },
     );
   }
-  if (TIMEOUT_CODES.has(code) || /timed? ?out/.test(text)) {
+  if (/timed? ?out/.test(text)) {
     return makeError('TIMEOUT', 'The server took too long to answer.', { details });
   }
-  if (
-    UNREACHABLE_CODES.has(code) ||
-    /getaddrinfo|connect econn|socket hang up|connection closed/.test(text)
-  ) {
+  if (/getaddrinfo|connect econn|socket hang up|connection closed/.test(text)) {
     return makeError(
       'HOST_UNREACHABLE',
       'Could not reach the mail server. Check the address and your internet connection.',

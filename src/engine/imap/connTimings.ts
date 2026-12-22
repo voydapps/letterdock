@@ -1,0 +1,93 @@
+// Every wait of the connection logic in one place, with an injectable clock. Tests replace single
+// values or the timers; the app always uses the defaults.
+import { backoffDelayMs } from './syncDiff';
+
+const SEC = 1000;
+const MIN = 60 * SEC;
+
+export type TimerHandle = unknown;
+/** setTimeout / clearTimeout, replaceable by a fake clock. */
+export interface Timers {
+  set(fn: () => void, ms: number): TimerHandle;
+  clear(t: TimerHandle): void;
+}
+
+export const realTimers: Timers = {
+  set: (fn, ms) => setTimeout(fn, ms),
+  clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+};
+
+export interface ConnTimings {
+  timers: Timers;
+  rand: () => number;
+
+  /** How often a session looks whether a poll is due. */
+  tickMs: number;
+  /** Inbox poll while IDLE is healthy: only a safety net, each poll costs a new TLS + LOGIN. */
+  pollIdleMs: number;
+  /** Inbox poll when the server has no IDLE. */
+  pollNoIdleMs: number;
+  /** Inbox poll of an account over the global IDLE budget. */
+  pollNoBudgetMs: number;
+  pollOthersMs: number;
+  watchdogMs: number;
+  /** An unused work connection closes after this long (longer without IDLE, so a poll can reuse it). */
+  workIdleCloseMs: number;
+  workIdleCloseNoIdleMs: number;
+
+  /** Wait before the first reconnect after a connection that worked was lost. */
+  lostRetryMs: number;
+  /** Wait before try number `attempt` when the server cannot be reached. */
+  backoffMs: (attempt: number, rand: () => number) => number;
+  /** Waits after a "busy, try again later" answer to a login (the last one repeats). */
+  busyDelaysMs: number[];
+  /** A refused password is tried once more after this long before the user is asked to sign in. */
+  authConfirmMs: number;
+  /** Waits between tries while the account asks the user to sign in again (the last one repeats). */
+  authRetryMs: number[];
+  /**
+   * No login sooner than this after a refused one, whatever asks for it (lockout protection).
+   * `auto` = resume, unlock, network; `user` = Retry or Sync now.
+   */
+  authGapMs: { auto: number; user: number };
+  busyGapMs: { auto: number; user: number };
+  /** At most `max` refused logins per `ms`, for all reasons together. */
+  authBudget: { max: number; ms: number };
+
+  /** After sleep: an IDLE connection that does not answer within this time is replaced. */
+  aliveTimeoutMs: number;
+  /** Waits before a failed Inbox sync or folder discovery is tried again (the last one repeats). */
+  recheckMs: number[];
+  /** Accounts connect one after the other: `staggerMs` apart plus a random part up to `jitterMs`. */
+  staggerMs: number;
+  jitterMs: number;
+}
+
+export const DEFAULT_TIMINGS: ConnTimings = {
+  timers: realTimers,
+  rand: Math.random,
+  tickMs: 30 * SEC,
+  pollIdleMs: 10 * MIN,
+  pollNoIdleMs: MIN,
+  pollNoBudgetMs: 5 * MIN,
+  pollOthersMs: 10 * MIN,
+  watchdogMs: 10 * MIN,
+  workIdleCloseMs: MIN,
+  workIdleCloseNoIdleMs: 150 * SEC,
+  lostRetryMs: SEC,
+  backoffMs: backoffDelayMs,
+  busyDelaysMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN],
+  authConfirmMs: 5 * SEC,
+  authRetryMs: [15 * MIN, 60 * MIN],
+  authGapMs: { auto: 5 * MIN, user: 30 * SEC },
+  busyGapMs: { auto: 30 * SEC, user: 5 * SEC },
+  authBudget: { max: 4, ms: 15 * MIN },
+  aliveTimeoutMs: 10 * SEC,
+  recheckMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN],
+  staggerMs: 200,
+  jitterMs: 300,
+};
+
+/** Entry `i` of a list of waits; the last one repeats. */
+export const stepOf = (list: readonly number[], i: number): number =>
+  list[Math.min(i, list.length - 1)] ?? 0;

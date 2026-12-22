@@ -82,7 +82,13 @@ interface Base {
   id: number;
   accountId: string;
   createdAt: number;
+  /** Failed tries of any kind (spaces the retries out). */
   attempts: number;
+  /**
+   * Failed tries with an UNKNOWN error since the app started. Only these can end in a revert. A server
+   * that cannot be reached, or a timeout, never counts, however often it happens.
+   */
+  unknownTries: number;
   lastError: string | null;
   /** Being sent to the server right now. Never changed or merged while true. */
   inFlight: boolean;
@@ -134,10 +140,10 @@ const WAIT_CODES = new Set(['AUTH_FAILED', 'OAUTH_REAUTH_REQUIRED', 'OAUTH_NOT_C
 const MAX_UNKNOWN_TRIES = 6;
 
 /** A failed send: keep the changes and try again later (true), or is the refusal final (false)? */
-export function shouldKeep(err: AppError, ops: readonly { attempts: number }[]): boolean {
+export function shouldKeep(err: AppError, ops: readonly { unknownTries: number }[]): boolean {
   return (
     WAIT_CODES.has(err.code) ||
-    (err.retryable && !(err.code === 'INTERNAL' && ops.some((o) => o.attempts + 1 >= MAX_UNKNOWN_TRIES)))
+    (err.retryable && !(err.code === 'INTERNAL' && ops.some((o) => o.unknownTries + 1 >= MAX_UNKNOWN_TRIES)))
   );
 }
 
@@ -185,6 +191,7 @@ export class PendingQueue {
         p,
         createdAt: r.created_at,
         attempts: r.attempts,
+        unknownTries: 0,
         lastError: r.last_error,
         inFlight: false,
       } as PendingOp;
@@ -339,6 +346,7 @@ export class PendingQueue {
       p,
       createdAt,
       attempts: 0,
+      unknownTries: 0,
       lastError: null,
       inFlight: false,
     } as PendingOp;
@@ -380,10 +388,11 @@ export class PendingQueue {
   }
 
   /** A try failed for a temporary reason: count it and keep the op. */
-  noteFailure(ops: readonly PendingOp[], message: string): void {
+  noteFailure(ops: readonly PendingOp[], message: string, code?: AppError['code']): void {
     const upd = this.db.prepare('UPDATE pending_op SET attempts = ?, last_error = ? WHERE id = ?');
     for (const o of ops) {
       o.attempts += 1;
+      if (code === 'INTERNAL') o.unknownTries += 1;
       o.lastError = message;
       upd.run(o.attempts, message, o.id);
     }

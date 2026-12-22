@@ -43,6 +43,7 @@ async function init(i: EngineInit): Promise<void> {
     dataDir: i.dataDir,
     nativeBinding: i.nativeBinding,
     log,
+    online: i.online,
     settings: () => settings!,
     send: (event) => peer.emitEvent(event),
     secrets: {

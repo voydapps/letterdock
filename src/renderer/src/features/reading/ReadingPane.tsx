@@ -26,6 +26,7 @@ import { buildSrcdoc, cidRefs, loadTrackerLib, sanitizeEmailHtml, trackerLibIfLo
 import { showClippedContent } from '../../lib/frameFit';
 import { planBody, verifyContrast, type RenderPlan } from '../../lib/emailTheme';
 import { QUOTE_HIDE, QUOTE_SHOW, QUOTE_TOGGLE_ATTR, foldQuotedHtml, setQuoteOpen, splitQuotedText } from '../../lib/quotes';
+import { linkify } from '../../lib/linkify';
 import { reportActionError, toast, toastError } from '../../store/toasts';
 import { folderLabel } from '../sidebar/Sidebar';
 import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
@@ -1252,18 +1253,7 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
 
 /** Plain text with web addresses as links. */
 function Linkified({ text }: { text: string }) {
-  const parts = useMemo(() => {
-    const out: (string | { url: string })[] = [];
-    let last = 0;
-    for (const m of text.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {
-      const i = m.index ?? 0;
-      if (i > last) out.push(text.slice(last, i));
-      out.push({ url: m[0] });
-      last = i + m[0].length;
-    }
-    if (last < text.length) out.push(text.slice(last));
-    return out;
-  }, [text]);
+  const parts = useMemo(() => linkify(text), [text]);
   return (
     <>
       {parts.map((p, i) =>

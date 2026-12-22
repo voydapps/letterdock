@@ -7,6 +7,7 @@ import { syncKindOf } from '../../components/Sync';
 import { useAccountColor, useThemeEffect } from '../../lib/hooks';
 import { asAppError, call, logRenderer } from '../../lib/api';
 import { fileSize } from '../../lib/format';
+import { CLOSE_SAVE_TIMEOUT_MS, createDraftSaver, withTimeout, type DraftSaver } from '../../lib/draftSaver';
 import {
   MAX_ATTACH_BYTES,
   WARN_ATTACH_BYTES,
@@ -153,7 +154,12 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   const sent = useRef(false);
   const handled = useRef(false);
   const initialSnap = useRef('');
-  const savedSnap = useRef('');
+  // Why the close stopped: the draft could not be saved (null = no dialog).
+  const [saveFail, setSaveFail] = useState<{ reason: string | null } | null>(null);
+  // A close is under way (saving, or its dialog is open), so a second Esc or X does nothing.
+  const closing = useRef(false);
+  /** The save the dialog is still waiting for, if it was only slow. */
+  const lateSave = useRef<Promise<unknown> | null>(null);
   const dragDepth = useRef(0);
   const reopened = !!(request.draftId || request.draftMessageId);
 
@@ -218,27 +224,32 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   useEffect(() => {
     // The editor fills itself in its own effect, which runs before this one.
     initialSnap.current = snapRef.current();
-    savedSnap.current = reopened ? initialSnap.current : '';
+    if (reopened) saver().markSaved(initialSnap.current);
     if (draft.to.length === 0) toInput.current?.focus();
     else editor.current?.focusStart();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const saverRef = useRef<DraftSaver | null>(null);
+  const saver = (): DraftSaver =>
+    (saverRef.current ??= createDraftSaver({
+      snapshot: () => snapRef.current(),
+      write: () => call('compose.saveDraft', reqRef.current()),
+      onSaved: (savedAt) =>
+        setStatus(`Draft saved ${new Date(savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`),
+      onFailed: (e) => {
+        setStatus("Couldn't save the draft");
+        const message = asAppError(e).message;
+        logRenderer('warn', `draft save failed: ${message}`);
+        return message;
+      },
+    }));
+
+  /** Autosave, Ctrl+S and the Save button. True when the draft on screen is stored. */
   const save = useCallback(async (): Promise<boolean> => {
     if (sent.current || handled.current) return false;
     if (!isMeaningful()) return false;
-    const snap = snapRef.current();
-    if (snap === savedSnap.current) return true;
-    try {
-      const r = await call('compose.saveDraft', reqRef.current());
-      savedSnap.current = snap;
-      setStatus(`Draft saved ${new Date(r.savedAt).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`);
-      return true;
-    } catch (e) {
-      setStatus("Couldn't save the draft");
-      logRenderer('warn', `draft save failed: ${asAppError(e).message}`);
-      return false;
-    }
+    return (await saver().save()).ok;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -282,32 +293,81 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   // ----- leaving -----
   const closeNow = () => {
     handled.current = true;
+    lateSave.current = null;
     window.close();
   };
 
+  /**
+   * Closes the window, but never with unsaved text: if the save fails or does not answer, the window
+   * stays and a dialog asks what to do. A save that is only slow still closes the window when it ends.
+   */
   const closeWindow = useCallback(async () => {
     if (sent.current) {
       closeNow();
       return;
     }
+    if (closing.current) return;
     if (timer.current) clearTimeout(timer.current);
-    if (isMeaningful()) {
-      await Promise.race([save(), new Promise((r) => setTimeout(r, 2000))]);
-    } else {
+    if (!isMeaningful()) {
       void call('compose.discard', { draftId: draft.draftId }).catch(() => undefined);
+      closeNow();
+      return;
     }
-    closeNow();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [save, draft.draftId]);
-
-  useEffect(() => {
-    const onUnload = () => {
-      if (sent.current || handled.current) return;
-      if (isMeaningful()) {
-        if (snapRef.current() !== savedSnap.current) void call('compose.saveDraft', reqRef.current()).catch(() => undefined);
-      } else {
-        void call('compose.discard', { draftId: draft.draftId }).catch(() => undefined);
+    closing.current = true;
+    setSaveFail(null);
+    // Saved, and nothing was typed while saving? Else save once more.
+    for (;;) {
+      if (!saver().isClean()) setStatus('Saving draft...');
+      const attempt = saver().save();
+      const r = await withTimeout(attempt, CLOSE_SAVE_TIMEOUT_MS);
+      if (handled.current) return;
+      if (r === 'timeout') {
+        lateSave.current = attempt;
+        setSaveFail({ reason: 'Saving is taking too long. It may still finish.' });
+        void attempt.then((late) => {
+          // Still on the dialog of this attempt: the save made it after all.
+          if (lateSave.current === attempt && late.ok && saver().isClean()) closeNow();
+        });
+        return;
       }
+      if (!r.ok) {
+        setSaveFail({ reason: r.reason });
+        return;
+      }
+      if (saver().isClean()) {
+        closeNow();
+        return;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.draftId]);
+
+  const leaveDialog = () => {
+    lateSave.current = null;
+    closing.current = false;
+    setSaveFail(null);
+  };
+  const keepEditing = () => {
+    leaveDialog();
+    changed(); // autosave tries again later
+  };
+  const closeRef = useRef(closeWindow);
+  useEffect(() => {
+    closeRef.current = closeWindow;
+  });
+
+  // The X of the title bar (and quitting) ends up here: hold the window while the draft is saved.
+  useEffect(() => {
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (sent.current || handled.current) return;
+      if (!isMeaningful()) {
+        void call('compose.discard', { draftId: draft.draftId }).catch(() => undefined);
+        return;
+      }
+      if (saver().isClean()) return;
+      e.preventDefault();
+      e.returnValue = '';
+      void closeRef.current();
     };
     window.addEventListener('beforeunload', onUnload);
     return () => window.removeEventListener('beforeunload', onUnload);
@@ -814,6 +874,26 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
             <Button onClick={() => setConfirm(null)}>Keep editing</Button>
             <Button variant="danger" onClick={() => { setConfirm(null); void doDiscard(); }}>
               Discard
+            </Button>
+          </div>
+        </Dialog>
+      ) : null}
+      {saveFail ? (
+        <Dialog title="This draft could not be saved." size="sm" onClose={keepEditing} initialFocus=".foot .btn.primary">
+          {saveFail.reason ? <p>{saveFail.reason}</p> : null}
+          <div className="foot">
+            <Button onClick={closeNow}>
+              Close without saving
+            </Button>
+            <Button onClick={keepEditing}>Keep editing</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                leaveDialog();
+                void closeWindow();
+              }}
+            >
+              Try again
             </Button>
           </div>
         </Dialog>

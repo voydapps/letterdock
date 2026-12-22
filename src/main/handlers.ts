@@ -15,7 +15,7 @@ import type {
   PrintMessageRes,
 } from '../shared/ipc';
 import type { MainChannel } from '../shared/channels';
-import { AppException } from '../shared/errors';
+import { AppException, toAppError } from '../shared/errors';
 import type { PreparedAttachment } from '../shared/internal';
 import { isExecutableName, isSafeExternalUrl } from '../shared/safety';
 import { safeFileName } from '../shared/fileName';
@@ -280,9 +280,12 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       if (patch.imageCacheMaxMb !== undefined || patch.imageCacheMaxAgeDays !== undefined) {
         d.imageCache.setMaxBytes(next.imageCacheMaxMb * 1024 * 1024);
         d.imageCache.setMaxAgeDays(next.imageCacheMaxAgeDays);
-        void d.imageCache.trim().catch(() => undefined);
+        void d.imageCache.trim().catch((e) => d.log.warn({ err: String(e) }, 'trimming the image cache failed'));
       }
-      await d.engine.request('engine.settings', next).catch(() => undefined);
+      // The setting is saved; an engine that is restarting reads it when it is up again.
+      await d.engine
+        .request('engine.settings', next)
+        .catch((e) => d.log.warn({ err: toAppError(e) }, 'the engine did not take the changed settings'));
       d.onSettingsChanged(patch);
       return next;
     },

@@ -104,13 +104,16 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
 /** Non-secret settings in settings.json. */
 export class SettingsStore {
   private file: StoredFile;
+  /** Why settings.json could not be read at the start (the defaults are used then). For the log. */
+  readonly loadError: string | null = null;
 
   constructor(private readonly path: string) {
     let raw: Partial<StoredFile> = {};
     try {
       raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<StoredFile>;
-    } catch {
-      /* first run or unreadable: defaults */
+    } catch (e) {
+      // No file is the first run. Anything else is a problem worth a line in the log.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.loadError = String((e as Error)?.message ?? e);
     }
     this.file = {
       app: mergeSettings(raw.app),

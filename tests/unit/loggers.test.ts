@@ -1,0 +1,74 @@
+// The log files are limited in size while the app runs (real files: Windows must allow the rename).
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createLogger as engineLogger } from '../../src/engine/logger';
+import { createLogger as mainLogger } from '../../src/main/logger';
+import { SettingsStore } from '../../src/main/settings';
+import { waitFor } from '../fakes/engineHarness';
+
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'ld-log-'));
+});
+afterEach(async () => {
+  // Files may still be open for a moment.
+  await waitFor('temp folder removed', () => {
+    rmSync(dir, { recursive: true, force: true });
+    return !existsSync(dir);
+  });
+});
+
+const numbers = (file: string) =>
+  readFileSync(file, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => (JSON.parse(l) as { n: number }).n);
+
+describe.each([
+  ['engine', engineLogger],
+  ['main', mainLogger],
+])('%s log', (name, createLogger) => {
+  it('starts a new file at the size limit while running, keeps some old ones and loses no line', async () => {
+    const log = createLogger(dir, name, false, { maxBytes: 4000, keep: 50 });
+    const total = 300;
+    for (let n = 0; n < total; n++) {
+      log.info({ n }, 'a line of the log that is not very long');
+      if (n % 10 === 0) await new Promise((r) => setTimeout(r, 2));
+    }
+    const files = () => readdirSync(dir).map((f) => join(dir, f));
+    await waitFor('all lines written', () => files().flatMap(numbers).length === total);
+    expect(files().length).toBeGreaterThan(3);
+    expect(files().flatMap(numbers).sort((a, b) => a - b)).toEqual(Array.from({ length: total }, (_, i) => i));
+    for (const f of files()) expect(statSync(f).size).toBeLessThan(8000);
+    log.flush();
+  });
+
+  it('never keeps more than the allowed number of old files', async () => {
+    const log = createLogger(dir, name, false, { maxBytes: 1000, keep: 2 });
+    for (let n = 0; n < 100; n++) {
+      log.info({ n }, 'a line of the log that is not very long');
+      await new Promise((r) => setTimeout(r, 1));
+    }
+    await waitFor('last line written', () => readdirSync(dir).some((f) => numbers(join(dir, f)).includes(99)));
+    expect(readdirSync(dir).sort()).toEqual([`${name}.log`, `${name}.log.1`, `${name}.log.2`]);
+  });
+
+  it('puts a file that is already too big aside at the start', async () => {
+    writeFileSync(join(dir, `${name}.log`), 'x'.repeat(2000));
+    const log = createLogger(dir, name, false, { maxBytes: 1000, keep: 2 });
+    log.info({ n: 1 }, 'first');
+    await waitFor('written', () => existsSync(join(dir, `${name}.log`)) && numbers(join(dir, `${name}.log`)).length === 1);
+    expect(statSync(join(dir, `${name}.log.1`)).size).toBe(2000);
+  });
+});
+
+describe('settings file', () => {
+  it('says why it could not be read, but a first run is not a problem', () => {
+    const path = join(dir, 'settings.json');
+    expect(new SettingsStore(path).loadError).toBeNull();
+    writeFileSync(path, '{ broken');
+    expect(new SettingsStore(path).loadError).toMatch(/JSON/);
+  });
+});

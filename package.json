@@ -61,7 +61,7 @@
     "@vitejs/plugin-react": "^5.2.0",
     "css-tree": "^3.2.1",
     "dompurify": "^3.5.2",
-    "electron": "^44.7.0",
+    "electron": "^44.13.3",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
     "eslint": "^10.12.0",

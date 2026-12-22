@@ -88,6 +88,8 @@ jobs:
           fi
           cp "${files[0]}" release/Letterdock-Setup.exe
           grep -q "$(basename "${files[0]}")" release/latest.yml
+          # Written before the build; make sure it is still there for the publish job.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then test -s release/RELEASE_NOTES.md; fi
 
       # Everything is under release/, so the publish job gets the same names without the folder.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

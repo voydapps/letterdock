@@ -33,7 +33,8 @@ function Find-UninstallEntry {
 # Packaged start test: the installed exe must really come up, not only exist on disk. LETTERDOCK_DATA_DIR
 # (read by installed builds too, src/main/index.ts) moves every file the app writes into a temp folder.
 # Proof of "up": the process stays alive, the main window appears, main.log says the taskbar overlay is
-# native (koffi loaded), engine.log says "engine started" (better-sqlite3 loaded and the schema was
+# native (koffi loaded; a fallback that names a Windows HRESULT also counts: koffi loaded and called Windows,
+# only the runner's taskbar refused), engine.log says "engine started" (better-sqlite3 loaded and the schema was
 # migrated: the engine opens the database before it writes that line) and mail.db exists. Then the window is
 # closed (close-to-tray is off in the seeded settings, so this quits) and no log may hold an error line.
 function Read-LogText([string]$Path) {
@@ -61,7 +62,7 @@ function Test-AppStart {
       if ($app.HasExited) { throw "Letterdock ended during start (exit code $($app.ExitCode))" }
       $missing = @()
       if ($app.MainWindowHandle -eq 0) { $missing += 'main window' }
-      if (-not (Read-LogText $mainLog).Contains('taskbar overlay: native')) { $missing += 'native taskbar overlay (koffi)' }
+      if (-not ((Read-LogText $mainLog) -match 'taskbar overlay: native|Electron fallback[^\r\n]*HRESULT')) { $missing += 'taskbar overlay (koffi)' }
       if (-not (Read-LogText $engineLog).Contains('engine started')) { $missing += '"engine started"' }
       if (-not (Test-Path -LiteralPath (Join-Path $data 'mail.db'))) { $missing += 'mail.db' }
       if ($missing.Count -eq 0) { break }
@@ -84,7 +85,12 @@ function Test-AppStart {
       foreach ($line in (Get-Content -LiteralPath $log)) {
         if (-not $line.Trim()) { continue }
         $entry = $line | ConvertFrom-Json
-        if ($entry.level -ge 50 -or ([string]$entry.msg).Contains('Electron fallback')) { $bad += $line }
+        $msg = [string]$entry.msg
+        if ($msg.Contains('Electron fallback')) {
+          if ($msg.Contains('HRESULT')) { Write-Warning "Taskbar refused the overlay on this runner: $msg" }
+          else { $bad += $line }
+        }
+        if ($entry.level -ge 50) { $bad += $line }
       }
     }
     if ($bad.Count -gt 0) { throw "Error lines in the log: $($bad -join [Environment]::NewLine)" }

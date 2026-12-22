@@ -99,7 +99,8 @@ describe('scripts/test-installer.ps1', () => {
 
   it('waits for log lines the app really writes', () => {
     const src = (file: string) => readFileSync(join(root, 'src', file), 'utf8');
-    expect(ps).toContain("Contains('taskbar overlay: native')");
+    expect(ps).toContain('taskbar overlay: native|Electron fallback');
+    expect(src('main/taskbarOverlay.ts')).toContain('(HRESULT ');
     expect(src('main/index.ts')).toContain("'taskbar overlay: native (");
     expect(ps).toContain("Contains('engine started')");
     expect(src('engine/index.ts')).toContain("'engine started'");

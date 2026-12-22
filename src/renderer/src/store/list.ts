@@ -102,6 +102,11 @@ interface ListState {
   focusId: MessageId | null;
   selectMode: boolean;
   /**
+   * The selection was made by ticking or extending (check box, Ctrl, Shift, Select all). When false,
+   * one selected row only means "open", and ticking another box does not take it along.
+   */
+  ticked: boolean;
+  /**
    * Rows of an unread-only list that were read while open. They stay on screen (shown as read) while
    * they are selected, and leave the list when the selection moves on or the view changes.
    */
@@ -117,7 +122,10 @@ interface ListState {
   searchOnServer: () => Promise<void>;
 
   selectOnly: (id: MessageId) => void;
+  /** Ctrl+click and select mode: add or remove a row. */
   toggle: (id: MessageId) => void;
+  /** The row's check box (or the x key): a mail that is only open does not join the selection. */
+  tick: (id: MessageId) => void;
   rangeTo: (id: MessageId) => void;
   selectAll: () => void;
   clearSelection: () => void;
@@ -296,6 +304,7 @@ export const useList = create<ListState>((set, get) => ({
   anchorId: null,
   focusId: null,
   selectMode: false,
+  ticked: false,
   stickyIds: [],
 
   async load(view, unreadOnly, groupedArg) {
@@ -338,6 +347,7 @@ export const useList = create<ListState>((set, get) => ({
             anchorId: null,
             focusId: null,
             selectMode: false,
+            ticked: false,
             stickyIds: [],
           }),
     });
@@ -350,8 +360,11 @@ export const useList = create<ListState>((set, get) => ({
         ? all.find((m) => (m.conv ? m.conv.messageIds.some((i) => carryIds.includes(i)) : carryIds.includes(m.id)))
         : undefined;
       const merged = sameScope ? withSticky(get(), all, pinned.length) : { items: all, pinnedCount: pinned.length, stickyIds: [] };
+      // Selected rows that are not on the reloaded page must not be counted (or acted on).
+      const kept = get().selectedIds.filter((id) => merged.items.some((m) => m.id === id));
       set({
         ...merged,
+        selectedIds: kept,
         nextCursor: res.nextCursor,
         canLoadOlder: res.canLoadOlderFromServer,
         total: res.total,
@@ -566,7 +579,7 @@ export const useList = create<ListState>((set, get) => ({
   },
 
   selectOnly: (id) => {
-    set({ selectedIds: [id], anchorId: id, focusId: id });
+    set({ selectedIds: [id], anchorId: id, focusId: id, ticked: false });
     set(dropSticky(get()));
   },
   toggle: (id) => {
@@ -575,7 +588,15 @@ export const useList = create<ListState>((set, get) => ({
       selectedIds: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
       anchorId: id,
       focusId: id,
+      ticked: true,
     });
+    set(dropSticky(get()));
+  },
+  tick: (id) => {
+    const { selectedIds, selectMode, ticked } = get();
+    const onlyOpen = !selectMode && !ticked && selectedIds.length === 1;
+    if (!onlyOpen || selectedIds[0] === id) return get().toggle(id);
+    set({ selectedIds: [id], anchorId: id, focusId: id, ticked: true });
     set(dropSticky(get()));
   },
   rangeTo: (id) => {
@@ -584,19 +605,19 @@ export const useList = create<ListState>((set, get) => ({
     const b = items.findIndex((m) => m.id === id);
     if (a < 0 || b < 0) return get().selectOnly(id);
     const [lo, hi] = a < b ? [a, b] : [b, a];
-    set({ selectedIds: items.slice(lo, hi + 1).map((m) => m.id), focusId: id });
+    set({ selectedIds: items.slice(lo, hi + 1).map((m) => m.id), focusId: id, ticked: true });
     set(dropSticky(get()));
   },
   selectAll: () => {
-    set({ selectedIds: get().items.map((m) => m.id) });
+    set({ selectedIds: get().items.map((m) => m.id), ticked: true });
     set(dropSticky(get()));
   },
   clearSelection: () => {
-    set({ selectedIds: [], anchorId: null });
+    set({ selectedIds: [], anchorId: null, ticked: false });
     set(dropSticky(get()));
   },
   setSelectMode: (on) => {
-    set({ selectMode: on, ...(on ? {} : { selectedIds: [] }) });
+    set({ selectMode: on, ...(on ? {} : { selectedIds: [], ticked: false }) });
     set(dropSticky(get()));
   },
   setFocus: (id) => set({ focusId: id }),
@@ -632,12 +653,17 @@ async function loadSnoozed(
     nextCursor: null,
     canLoadOlder: false,
     endReached: true,
-    ...(same ? {} : { items: [], total: null, selectedIds: [], anchorId: null, focusId: null, selectMode: false, stickyIds: [] }),
+    ...(same ? {} : { items: [], total: null, selectedIds: [], anchorId: null, focusId: null, selectMode: false, ticked: false, stickyIds: [] }),
   });
   try {
     const items = await readSnoozed(accountId);
     if (mine !== seq) return;
-    set({ items, total: items.length, loading: false });
+    set({
+      items,
+      total: items.length,
+      loading: false,
+      selectedIds: get().selectedIds.filter((id) => items.some((m) => m.id === id)),
+    });
   } catch (e) {
     if (mine !== seq) return;
     set({ loading: false, error: asAppError(e) });
@@ -674,6 +700,7 @@ async function loadSearch(
           anchorId: null,
           focusId: null,
           selectMode: false,
+          ticked: false,
           stickyIds: [],
           search: { query, accountId, parsedFilters: [], totalApprox: 0, coverage: { messagesIndexed: 0, bodiesIndexed: 0 }, serverAdded: null },
         }),
@@ -686,6 +713,7 @@ async function loadSearch(
       const merged = same ? withSticky(cur, ordered, 0) : { items: ordered };
       return {
         ...merged,
+        selectedIds: cur.selectedIds.filter((id) => merged.items.some((m) => m.id === id)),
         loading: false,
         nextCursor: null,
         canLoadOlder: false,

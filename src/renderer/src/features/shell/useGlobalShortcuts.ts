@@ -226,8 +226,11 @@ export function useGlobalShortcuts(): void {
             const id = list.focusId ?? list.selectedIds[list.selectedIds.length - 1] ?? null;
             if (id === null) return;
             // The first press turns on the check boxes and keeps a row that is already selected checked.
-            if (!list.selectMode) list.setSelectMode(true);
-            if (list.selectMode || !list.selectedIds.includes(id)) list.toggle(id);
+            if (list.selectMode) list.toggle(id);
+            else {
+              if (!list.selectedIds.includes(id)) list.tick(id);
+              list.setSelectMode(true);
+            }
           });
         case 'toList':
           return run(() => {

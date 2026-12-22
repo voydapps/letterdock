@@ -897,7 +897,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         </Dialog>
       ) : null}
       {saveFail ? (
-        <Dialog title="This draft could not be saved." size="sm" onClose={keepEditing} initialFocus=".foot .btn.primary">
+        <Dialog title="This draft could not be saved." size="md" onClose={keepEditing} initialFocus=".foot .btn.primary">
           {saveFail.reason ? <p>{saveFail.reason}</p> : null}
           <div className="foot">
             <Button onClick={closeNow}>

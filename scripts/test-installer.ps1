@@ -1,10 +1,13 @@
-# Installer self-test (runs on the GitHub Windows runner, never on a dev machine with Smart App Control).
+# Installer self-test (runs on the GitHub Windows runner ONLY: it installs over and uninstalls the Letterdock of
+# the current Windows user, so it refuses to run anywhere else).
 # 1) silent install; 2) break the old uninstaller; 3) silent install again (as an update would);
 # 4) assert it succeeded, the app files were replaced, the uninstall entry still exists, and the mailto: and
 # .eml registration is written (.eml must NOT become the default); 5) run the uninstaller and assert the
-# registration is gone.
+# registration is gone. Between 4 and 5 the installed app is really started (packaged start test) with a
+# throwaway data folder and no accounts.
 param([string]$ReleaseDir = 'release')
 $ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This script replaces the installed Letterdock. It runs on GitHub Actions only.' }
 
 $setup = Get-ChildItem -Path $ReleaseDir -Filter 'Letterdock-Setup-*.exe' | Select-Object -First 1
 if (-not $setup) { throw "No Letterdock-Setup-*.exe in $ReleaseDir" }
@@ -25,6 +28,78 @@ function Install-Silent {
 function Find-UninstallEntry {
   Get-ChildItem $regKey | ForEach-Object { Get-ItemProperty $_.PSPath } |
     Where-Object { $_.DisplayName -like 'Letterdock*' } | Select-Object -First 1
+}
+
+# Packaged start test: the installed exe must really come up, not only exist on disk. LETTERDOCK_DATA_DIR
+# (read by installed builds too, src/main/index.ts) moves every file the app writes into a temp folder.
+# Proof of "up": the process stays alive, the main window appears, main.log says the taskbar overlay is
+# native (koffi loaded), engine.log says "engine started" (better-sqlite3 loaded and the schema was
+# migrated: the engine opens the database before it writes that line) and mail.db exists. Then the window is
+# closed (close-to-tray is off in the seeded settings, so this quits) and no log may hold an error line.
+function Read-LogText([string]$Path) {
+  if (-not (Test-Path -LiteralPath $Path)) { return '' }
+  return [string](Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue)
+}
+function Test-AppStart {
+  $data = Join-Path $env:RUNNER_TEMP 'letterdock-start-test'
+  if (Test-Path -LiteralPath $data) { Remove-Item -LiteralPath $data -Recurse -Force }
+  New-Item -ItemType Directory -Force -Path $data | Out-Null
+  # No update check: a network problem must not put an error line into the log.
+  [IO.File]::WriteAllText((Join-Path $data 'settings.json'), '{"app":{"autoUpdateCheck":false,"closeToTray":false}}')
+  $mainLog = Join-Path $data 'logs\main.log'
+  $engineLog = Join-Path $data 'logs\engine.log'
+  $env:LETTERDOCK_DATA_DIR = $data
+  $passed = $false
+  try {
+    Stop-App
+    $app = Start-Process -FilePath $exe -PassThru
+    $null = $app.Handle   # keeps the handle open, so ExitCode can be read after the process ended
+    $deadline = (Get-Date).AddSeconds(90)
+    while ($true) {
+      Start-Sleep -Seconds 1
+      $app.Refresh()
+      if ($app.HasExited) { throw "Letterdock ended during start (exit code $($app.ExitCode))" }
+      $missing = @()
+      if ($app.MainWindowHandle -eq 0) { $missing += 'main window' }
+      if (-not (Read-LogText $mainLog).Contains('taskbar overlay: native')) { $missing += 'native taskbar overlay (koffi)' }
+      if (-not (Read-LogText $engineLog).Contains('engine started')) { $missing += '"engine started"' }
+      if (-not (Test-Path -LiteralPath (Join-Path $data 'mail.db'))) { $missing += 'mail.db' }
+      if ($missing.Count -eq 0) { break }
+      if ((Get-Date) -gt $deadline) { throw "Letterdock did not come up in 90 s. Missing: $($missing -join ', ')" }
+    }
+    # Still there a while later: no crash after the first paint.
+    Start-Sleep -Seconds 15
+    $app.Refresh()
+    if ($app.HasExited) { throw "Letterdock ended shortly after start (exit code $($app.ExitCode))" }
+
+    if (-not $app.CloseMainWindow()) { throw 'Could not ask the main window to close' }
+    if (-not $app.WaitForExit(30000)) { throw 'Letterdock did not quit within 30 s after its window was closed' }
+    if ($app.ExitCode -ne 0) { throw "Letterdock quit with exit code $($app.ExitCode)" }
+    Start-Sleep -Seconds 3
+    if (Get-Process -Name 'Letterdock' -ErrorAction SilentlyContinue) { throw 'Letterdock processes are still running after quit' }
+
+    # pino levels: 50 = error, 60 = fatal.
+    $bad = @()
+    foreach ($log in @($mainLog, $engineLog)) {
+      foreach ($line in (Get-Content -LiteralPath $log)) {
+        if (-not $line.Trim()) { continue }
+        $entry = $line | ConvertFrom-Json
+        if ($entry.level -ge 50 -or ([string]$entry.msg).Contains('Electron fallback')) { $bad += $line }
+      }
+    }
+    if ($bad.Count -gt 0) { throw "Error lines in the log: $($bad -join [Environment]::NewLine)" }
+    $passed = $true
+  } finally {
+    if (-not $passed) {
+      foreach ($log in @($mainLog, $engineLog)) {
+        Write-Host "---- $log"
+        Write-Host (Read-LogText $log)
+      }
+    }
+    Remove-Item Env:\LETTERDOCK_DATA_DIR -ErrorAction SilentlyContinue
+    Stop-App
+    Remove-Item -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 
 Write-Host '== Step 1: fresh silent install'
@@ -83,6 +158,9 @@ function Assert-EmlDefaultNotTaken {
 }
 Assert-EmlRegistered
 Assert-EmlDefaultNotTaken
+
+Write-Host '== Step 4b: start the installed app'
+Test-AppStart
 
 Write-Host '== Step 5: uninstall removes the registration'
 # _?= makes the NSIS uninstaller run in place, so -Wait really waits for it.

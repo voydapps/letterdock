@@ -90,6 +90,22 @@ describe('scripts/test-installer.ps1', () => {
     expect(ps).toMatch(/_\?=/); // the uninstaller runs in place, so the script can wait for it
     expect(ps).toMatch(/after uninstall/);
   });
+
+  it('starts the installed app in a throwaway data folder, on CI only', () => {
+    expect(ps).toMatch(/\$env:GITHUB_ACTIONS -ne 'true'\) \{ throw/);
+    expect(ps).toContain('$env:LETTERDOCK_DATA_DIR = $data');
+    expect(ps).toMatch(/^Test-AppStart$/m);
+  });
+
+  it('waits for log lines the app really writes', () => {
+    const src = (file: string) => readFileSync(join(root, 'src', file), 'utf8');
+    expect(ps).toContain("Contains('taskbar overlay: native')");
+    expect(src('main/index.ts')).toContain("'taskbar overlay: native (");
+    expect(ps).toContain("Contains('engine started')");
+    expect(src('engine/index.ts')).toContain("'engine started'");
+    expect(ps).toContain("Contains('Electron fallback')");
+    expect(src('main/index.ts')).toContain('Electron fallback');
+  });
 });
 
 describe('release workflow', () => {

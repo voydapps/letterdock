@@ -49,9 +49,15 @@ export function isOwnAddress(address: string): boolean {
 }
 
 /** Open the dialog for one sender. Own addresses are never offered. */
-export function cleanUpSender(address: string, name: string | null, preset?: SenderChoiceMode): void {
+export function cleanUpSender(
+  address: string,
+  name: string | null,
+  preset?: SenderChoiceMode,
+): void {
   if (isOwnAddress(address)) return;
-  useCleanup.getState().open({ kind: 'one', address: address.toLowerCase(), name, ...(preset ? { preset } : {}) });
+  useCleanup
+    .getState()
+    .open({ kind: 'one', address: address.toLowerCase(), name, ...(preset ? { preset } : {}) });
 }
 
 export interface Sender {
@@ -92,6 +98,8 @@ export function cleanUpRows(ids: number[]): void {
   const senders = sendersOfRows(ids);
   if (senders.length === 1) cleanUpSender(senders[0]!.address, senders[0]!.name);
   else if (senders.length > 1) {
-    useCleanup.getState().open({ kind: 'move', addresses: senders.map((s) => s.address), period: 'all' });
+    useCleanup
+      .getState()
+      .open({ kind: 'move', addresses: senders.map((s) => s.address), period: 'all' });
   }
 }

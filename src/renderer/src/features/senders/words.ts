@@ -1,5 +1,10 @@
 // Short texts and numbers shared by the clean-up dialogs and the Senders page.
-import type { SenderChoiceDays, SenderChoiceMode, SenderChoiceValue, SenderPeriod } from '../../../../shared/ipc';
+import type {
+  SenderChoiceDays,
+  SenderChoiceMode,
+  SenderChoiceValue,
+  SenderPeriod,
+} from '../../../../shared/ipc';
 
 export const num = (n: number) => n.toLocaleString('en-US');
 
@@ -9,9 +14,17 @@ export const senders = (n: number) => `${num(n)} ${n === 1 ? 'sender' : 'senders
 export const people = (n: number) => `${num(n)} ${n === 1 ? 'person' : 'people'}`;
 
 export const day = (ms: number, year = true) =>
-  new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(year ? { year: 'numeric' } : {}) });
+  new Date(ms).toLocaleDateString('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    ...(year ? { year: 'numeric' } : {}),
+  });
 
-export const periodWords: Record<SenderPeriod, string> = { '30': 'last 30 days', '90': 'last 90 days', all: 'all mail' };
+export const periodWords: Record<SenderPeriod, string> = {
+  '30': 'last 30 days',
+  '90': 'last 90 days',
+  all: 'all mail',
+};
 
 /** The choices of "New mail from this sender". */
 export type ChoiceKey = 'none' | 'trash' | 'newest' | '3' | '7' | '30';
@@ -24,7 +37,9 @@ export const CHOICES: { key: Exclude<ChoiceKey, 'none'>; label: string }[] = [
   { key: '30', label: 'Move to Trash after 30 days' },
 ];
 
-export function choiceKey(c: { mode: SenderChoiceMode; days: SenderChoiceDays | null } | null): ChoiceKey {
+export function choiceKey(
+  c: { mode: SenderChoiceMode; days: SenderChoiceDays | null } | null,
+): ChoiceKey {
   if (!c) return 'none';
   return c.mode === 'age' ? (String(c.days ?? 7) as ChoiceKey) : c.mode;
 }
@@ -37,7 +52,11 @@ export function choiceValue(key: ChoiceKey): SenderChoiceValue | null {
 
 /** The "New mail" column. */
 export function choiceShort(c: { mode: SenderChoiceMode; days: SenderChoiceDays | null }): string {
-  return c.mode === 'trash' ? 'Trash' : c.mode === 'newest' ? 'Keep newest' : `After ${c.days ?? 7} days`;
+  return c.mode === 'trash'
+    ? 'Trash'
+    : c.mode === 'newest'
+      ? 'Keep newest'
+      : `After ${c.days ?? 7} days`;
 }
 
 /** "...and always move new mail to Trash" */

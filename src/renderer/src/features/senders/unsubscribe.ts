@@ -9,7 +9,8 @@ export function directMethod(u: SenderUnsubscribe): UnsubscribeMethodKind | null
   return u.info.methods.find((m) => m.kind !== 'page')?.kind ?? null;
 }
 
-export const accountName = (id: string) => useApp.getState().accounts.find((a) => a.id === id)?.displayName ?? 'Account';
+export const accountName = (id: string) =>
+  useApp.getState().accounts.find((a) => a.id === id)?.displayName ?? 'Account';
 
 export interface UnsubscribeOutcome {
   ok: string[];

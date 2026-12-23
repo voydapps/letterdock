@@ -1,9 +1,18 @@
 // The first tab of the Senders page: the list with ticks, and the actions for the ticked senders.
-import { useEffect, useRef, useState, type KeyboardEvent as RKE } from 'react';
+import { memo, useEffect, useRef, useState, type KeyboardEvent as RKE } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { SenderChip, SenderPeriod, SenderRow, SenderSort } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
-import { AccountBadge, Button, Dialog, EmptyState, IconButton, openMenuAt, useMenu, type MenuEntry } from '../../components/ui';
+import {
+  AccountBadge,
+  Button,
+  Dialog,
+  EmptyState,
+  IconButton,
+  openMenuAt,
+  useMenu,
+  type MenuEntry,
+} from '../../components/ui';
 import { call } from '../../lib/api';
 import { copyText } from '../../lib/clipboard';
 import { useAccountColor, useAccountMap } from '../../lib/hooks';
@@ -13,7 +22,7 @@ import { useUi } from '../../store/ui';
 import { toast, toastError } from '../../store/toasts';
 import { countMessages } from '../../store/undo';
 import { wordsOf } from './cleanupRun';
-import { followChanges, useSenders } from './sendersStore';
+import { followChanges, rememberScroll, useSenders } from './sendersStore';
 import { CHOICES, choiceKey, choiceShort, choiceValue, day, num, type ChoiceKey } from './words';
 
 const CHIPS: [SenderChip, string][] = [
@@ -25,6 +34,46 @@ const CHIPS: [SenderChip, string][] = [
 ];
 /** Below this width a row has two lines and no column header. */
 const TWO_LINES_BELOW = 700;
+
+type AskFn = (ask: { row: SenderRow; key: ChoiceKey }) => void;
+
+const openSender = (row: SenderRow) =>
+  useUi
+    .getState()
+    .setView({ kind: 'sender', address: row.address, name: row.name, includeTrash: false });
+
+/** A person you write to is asked about before their new mail is moved. */
+function choose(row: SenderRow, key: ChoiceKey, onAsk: AskFn): void {
+  if (row.protected && key !== 'none') onAsk({ row, key });
+  else void saveChoice(row, key, false);
+}
+
+function showRowMenu(x: number, y: number, row: SenderRow, onAsk: AskFn): void {
+  const current = choiceKey(row.choice);
+  const choices: MenuEntry[] = [
+    ...CHOICES.map((c): MenuEntry => ({
+      label: c.label,
+      checked: current === c.key,
+      onSelect: () => choose(row, c.key, onAsk),
+    })),
+    ...(row.choice
+      ? ([
+          'sep',
+          { label: 'Remove the choice', onSelect: () => choose(row, 'none', onAsk) },
+        ] as MenuEntry[])
+      : []),
+  ];
+  useMenu.getState().open(x, y, [
+    { label: 'Clean up...', icon: 'broom', onSelect: () => cleanUpSender(row.address, row.name) },
+    { label: 'Show mail', icon: 'mail-open', onSelect: () => openSender(row) },
+    { label: 'New mail', icon: 'rules', onSelect: () => undefined, children: choices },
+    {
+      label: 'Copy address',
+      icon: 'copy',
+      onSelect: () => void copyText(row.address).then((ok) => ok || toastError('Could not copy.')),
+    },
+  ]);
+}
 
 export function SendersTabPanel() {
   const s = useSenders();
@@ -40,7 +89,9 @@ export function SendersTabPanel() {
     void useSenders.getState().reload();
     return window.api.on((e) => {
       if (e.type === 'senders:progress') {
-        useSenders.setState({ counting: e.done < e.total ? { done: e.done, total: e.total } : null });
+        useSenders.setState({
+          counting: e.done < e.total ? { done: e.done, total: e.total } : null,
+        });
       } else if (e.type === 'senders:changed') void followChanges();
     });
   }, []);
@@ -55,7 +106,9 @@ export function SendersTabPanel() {
   useEffect(() => {
     const el = box.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => setNarrow(el.clientWidth > 0 && el.clientWidth < TWO_LINES_BELOW));
+    const ro = new ResizeObserver(() =>
+      setNarrow(el.clientWidth > 0 && el.clientWidth < TWO_LINES_BELOW),
+    );
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -89,38 +142,21 @@ export function SendersTabPanel() {
   }, [last, s.rows.length]);
 
   const ticked = s.ticked.size;
-  const unticked = s.rows.filter((r) => !r.protected).some((r) => !s.ticked.has(r.address));
+  const unticked = s.rows.some((r) => !r.protected && !s.ticked.has(r.address));
   const headState = ticked === 0 ? 'false' : unticked || s.cursor ? 'mixed' : 'true';
   const active = s.rows[Math.min(s.active, s.rows.length - 1)];
 
-  const open = (row: SenderRow) =>
-    useUi.getState().setView({ kind: 'sender', address: row.address, name: row.name, includeTrash: false });
-
-  const bulk = (kind: 'move' | 'unsubscribe' | 'always', rows: SenderRow[] = [...s.ticked.values()]) => {
+  const bulk = (
+    kind: 'move' | 'unsubscribe' | 'always',
+    rows: SenderRow[] = [...s.ticked.values()],
+  ) => {
     if (rows.length === 0) return;
     const open = useCleanup.getState().open;
     if (kind === 'move') open({ kind, addresses: rows.map((r) => r.address), period: s.period });
     else open({ kind, rows, period: s.period });
   };
 
-  const choose = (row: SenderRow, key: ChoiceKey) => {
-    if (row.protected && key !== 'none') setAsk({ row, key });
-    else void saveChoice(row, key, false);
-  };
-
-  const rowMenu = (x: number, y: number, row: SenderRow) => {
-    const current = choiceKey(row.choice);
-    const choices: MenuEntry[] = [
-      ...CHOICES.map((c): MenuEntry => ({ label: c.label, checked: current === c.key, onSelect: () => choose(row, c.key) })),
-      ...(row.choice ? (['sep', { label: 'Remove the choice', onSelect: () => choose(row, 'none') }] as MenuEntry[]) : []),
-    ];
-    useMenu.getState().open(x, y, [
-      { label: 'Clean up...', icon: 'broom', onSelect: () => cleanUpSender(row.address, row.name) },
-      { label: 'Show mail', icon: 'mail-open', onSelect: () => open(row) },
-      { label: 'New mail', icon: 'rules', onSelect: () => undefined, children: choices },
-      { label: 'Copy address', icon: 'copy', onSelect: () => void copyText(row.address).then((ok) => ok || toastError('Could not copy.')) },
-    ]);
-  };
+  const rowMenu = (x: number, y: number, row: SenderRow) => showRowMenu(x, y, row, setAsk);
 
   const move = (to: number, extend: boolean) => {
     const next = Math.max(0, Math.min(s.rows.length - 1, to));
@@ -161,7 +197,7 @@ export function SendersTabPanel() {
       s.toggle(active);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      open(active);
+      openSender(active);
     } else if (e.key === 'Delete') {
       e.preventDefault();
       bulk('move', ticked > 0 ? [...s.ticked.values()] : [active]);
@@ -191,18 +227,52 @@ export function SendersTabPanel() {
         icon="warn"
         title="Couldn't load senders"
         text={s.error}
-        action={<Button size="sm" onClick={() => void s.reload()}>Try again</Button>}
+        action={
+          <Button size="sm" onClick={() => void s.reload()}>
+            Try again
+          </Button>
+        }
       />
     );
   } else if (!s.loading && s.rows.length === 0) {
     empty = s.query.trim() ? (
-      <EmptyState icon="search" title={`No sender called "${s.query.trim()}"`} action={<Button size="sm" onClick={() => { setTyped(''); s.setFilters({ query: '' }); }}>Show all</Button>} />
+      <EmptyState
+        icon="search"
+        title={`No sender called "${s.query.trim()}"`}
+        action={
+          <Button
+            size="sm"
+            onClick={() => {
+              setTyped('');
+              s.setFilters({ query: '' });
+            }}
+          >
+            Show all
+          </Button>
+        }
+      />
     ) : filtered ? (
-      <EmptyState icon="people" title="No senders match" action={<Button size="sm" onClick={() => s.setFilters({ chip: 'all' })}>Show all</Button>} />
+      <EmptyState
+        icon="people"
+        title="No senders match"
+        action={
+          <Button size="sm" onClick={() => s.setFilters({ chip: 'all' })}>
+            Show all
+          </Button>
+        }
+      />
     ) : s.counting ? (
-      <EmptyState icon="people" title="Counting your senders..." text="They show here in a moment." />
+      <EmptyState
+        icon="people"
+        title="Counting your senders..."
+        text="They show here in a moment."
+      />
     ) : (
-      <EmptyState icon="people" title="No senders yet" text="Mail will show here after it arrives." />
+      <EmptyState
+        icon="people"
+        title="No senders yet"
+        text="Mail will show here after it arrives."
+      />
     );
   }
 
@@ -218,12 +288,22 @@ export function SendersTabPanel() {
           value={typed}
           onChange={(e) => setTyped(e.target.value)}
         />
-        <select className="inp" aria-label="Period" value={s.period} onChange={(e) => s.setFilters({ period: e.target.value as SenderPeriod })}>
+        <select
+          className="inp"
+          aria-label="Period"
+          value={s.period}
+          onChange={(e) => s.setFilters({ period: e.target.value as SenderPeriod })}
+        >
           <option value="30">Last 30 days</option>
           <option value="90">Last 90 days</option>
           <option value="all">All</option>
         </select>
-        <select className="inp" aria-label="Sort" value={s.sort} onChange={(e) => s.setFilters({ sort: e.target.value as SenderSort })}>
+        <select
+          className="inp"
+          aria-label="Sort"
+          value={s.sort}
+          onChange={(e) => s.setFilters({ sort: e.target.value as SenderSort })}
+        >
           <option value="mail">Most mail</option>
           <option value="neverOpened">Most never opened</option>
           <option value="newest">Newest</option>
@@ -232,7 +312,13 @@ export function SendersTabPanel() {
       </div>
       <div className="snd-chips" role="group" aria-label="Show">
         {CHIPS.map(([id, label]) => (
-          <button key={id} type="button" className={`schip ${s.chip === id ? 'on' : ''}`} aria-pressed={s.chip === id} onClick={() => s.setFilters({ chip: id })}>
+          <button
+            key={id}
+            type="button"
+            className={`schip ${s.chip === id ? 'on' : ''}`}
+            aria-pressed={s.chip === id}
+            onClick={() => s.setFilters({ chip: id })}
+          >
             {label}
           </button>
         ))}
@@ -240,7 +326,8 @@ export function SendersTabPanel() {
       <div className="snd-note" role="status">
         {s.counting ? (
           <>
-            <i className="spin" /> Counting your senders... {Math.floor((s.counting.done / Math.max(1, s.counting.total)) * 100)}%
+            <i className="spin" /> Counting your senders...{' '}
+            {Math.floor((s.counting.done / Math.max(1, s.counting.total)) * 100)}%
           </>
         ) : s.error && s.rows.length > 0 ? (
           <>
@@ -283,12 +370,36 @@ export function SendersTabPanel() {
                   </span>
                 </button>
               </span>
-              <span role="columnheader" aria-sort={s.sort === 'name' ? 'ascending' : 'none'}>Sender</span>
-              <span role="columnheader" className="c-mail" aria-sort={s.sort === 'mail' ? 'descending' : 'none'}>Mail</span>
-              <span role="columnheader" className="c-never" aria-sort={s.sort === 'neverOpened' ? 'descending' : 'none'}>Never opened</span>
-              <span role="columnheader" className="c-last" aria-sort={s.sort === 'newest' ? 'descending' : 'none'}>Last</span>
-              <span role="columnheader" className="c-acc">Account</span>
-              <span role="columnheader" className="c-new">New mail</span>
+              <span role="columnheader" aria-sort={s.sort === 'name' ? 'ascending' : 'none'}>
+                Sender
+              </span>
+              <span
+                role="columnheader"
+                className="c-mail"
+                aria-sort={s.sort === 'mail' ? 'descending' : 'none'}
+              >
+                Mail
+              </span>
+              <span
+                role="columnheader"
+                className="c-never"
+                aria-sort={s.sort === 'neverOpened' ? 'descending' : 'none'}
+              >
+                Never opened
+              </span>
+              <span
+                role="columnheader"
+                className="c-last"
+                aria-sort={s.sort === 'newest' ? 'descending' : 'none'}
+              >
+                Last
+              </span>
+              <span role="columnheader" className="c-acc">
+                Account
+              </span>
+              <span role="columnheader" className="c-new">
+                New mail
+              </span>
               <span role="columnheader" className="c-act">
                 <span className="sr-only">Clean up</span>
               </span>
@@ -297,7 +408,7 @@ export function SendersTabPanel() {
               ref={scroller}
               className="snd-scroll scroll"
               role="rowgroup"
-              onScroll={(e) => useSenders.setState({ scrollTop: (e.target as HTMLElement).scrollTop })}
+              onScroll={(e) => rememberScroll((e.target as HTMLElement).scrollTop)}
             >
               <div style={{ height: virt.getTotalSize(), position: 'relative' }}>
                 {items.map((v) => {
@@ -313,19 +424,7 @@ export function SendersTabPanel() {
                       ticked={s.ticked.has(row.address)}
                       active={v.index === s.active}
                       narrow={narrow}
-                      onTick={() => {
-                        useSenders.setState({ active: v.index });
-                        s.toggle(row);
-                      }}
-                      onOpen={() => {
-                        useSenders.setState({ active: v.index });
-                        open(row);
-                      }}
-                      onMenu={(x, y) => {
-                        useSenders.setState({ active: v.index });
-                        rowMenu(x, y, row);
-                      }}
-                      onChoose={(k) => choose(row, k)}
+                      onAsk={setAsk}
                     />
                   );
                 })}
@@ -337,20 +436,53 @@ export function SendersTabPanel() {
 
       {ticked > 0 ? (
         <div className="snd-bar" role="toolbar" aria-label="Actions for ticked senders">
-          <span className="snd-count" role="status">{num(ticked)} selected</span>
-          <Button variant="primary" size="sm" icon="trash" onClick={() => bulk('move')}>Move to Trash</Button>
-          <Button size="sm" disabled={!online} title={online ? undefined : "You're offline."} onClick={() => bulk('unsubscribe')}>Unsubscribe</Button>
+          <span className="snd-count" role="status">
+            {num(ticked)} selected
+          </span>
+          <Button variant="primary" size="sm" icon="trash" onClick={() => bulk('move')}>
+            Move to Trash
+          </Button>
+          <Button
+            size="sm"
+            disabled={!online}
+            title={online ? undefined : "You're offline."}
+            onClick={() => bulk('unsubscribe')}
+          >
+            Unsubscribe
+          </Button>
           {narrow ? (
-            <IconButton icon="more" label="More actions" aria-haspopup="menu" onClick={(e) => openMenuAt(e.currentTarget, [{ label: 'Always to Trash', onSelect: () => bulk('always') }])} />
+            <IconButton
+              icon="more"
+              label="More actions"
+              aria-haspopup="menu"
+              onClick={(e) =>
+                openMenuAt(e.currentTarget, [
+                  { label: 'Always to Trash', onSelect: () => bulk('always') },
+                ])
+              }
+            />
           ) : (
-            <Button size="sm" onClick={() => bulk('always')}>Always to Trash</Button>
+            <Button size="sm" onClick={() => bulk('always')}>
+              Always to Trash
+            </Button>
           )}
-          <Button size="sm" variant="subtle" onClick={() => s.clearTicks()}>Clear</Button>
+          {narrow ? (
+            <IconButton icon="x" label="Clear selection" onClick={() => s.clearTicks()} />
+          ) : (
+            <Button size="sm" variant="subtle" onClick={() => s.clearTicks()}>
+              Clear
+            </Button>
+          )}
         </div>
       ) : null}
 
       {ask ? (
-        <Dialog title="Move new mail from a person you write to?" size="sm" onClose={() => setAsk(null)} initialFocus=".foot .btn:not(.primary)">
+        <Dialog
+          title="Move new mail from a person you write to?"
+          size="sm"
+          onClose={() => setAsk(null)}
+          initialFocus=".foot .btn:not(.primary)"
+        >
           <p className="dlg-p">Mail from {ask.row.address} will go to Trash without asking.</p>
           <div className="foot">
             <Button onClick={() => setAsk(null)}>Cancel</Button>
@@ -380,13 +512,33 @@ interface RowProps {
   ticked: boolean;
   active: boolean;
   narrow: boolean;
-  onTick: () => void;
-  onOpen: () => void;
-  onMenu: (x: number, y: number) => void;
-  onChoose: (k: ChoiceKey) => void;
+  onAsk: AskFn;
 }
 
-function Row({ row, index, top, height, ticked, active, narrow, onTick, onOpen, onMenu, onChoose }: RowProps) {
+const Row = memo(function Row({
+  row,
+  index,
+  top,
+  height,
+  ticked,
+  active,
+  narrow,
+  onAsk,
+}: RowProps) {
+  const here = () => useSenders.setState({ active: index });
+  const onTick = () => {
+    here();
+    useSenders.getState().toggle(row);
+  };
+  const onOpen = () => {
+    here();
+    openSender(row);
+  };
+  const onMenu = (x: number, y: number) => {
+    here();
+    showRowMenu(x, y, row, onAsk);
+  };
+  const onChoose = (k: ChoiceKey) => choose(row, k, onAsk);
   const accounts = useAccountMap();
   const colorOf = useAccountColor();
   const name = row.name || row.address;
@@ -412,7 +564,9 @@ function Row({ row, index, top, height, ticked, active, narrow, onTick, onOpen, 
     <span className="snd-badges">
       {badges.map((id) => {
         const a = accounts.get(id);
-        return a ? <AccountBadge key={id} color={colorOf(id)} name={a.displayName} letter={a.badge} /> : null;
+        return a ? (
+          <AccountBadge key={id} color={colorOf(id)} name={a.displayName} letter={a.badge} />
+        ) : null;
       })}
       {more > 0 ? <span className="snd-more">+{more}</span> : null}
     </span>
@@ -420,8 +574,14 @@ function Row({ row, index, top, height, ticked, active, narrow, onTick, onOpen, 
   const newMail = (e: { currentTarget: HTMLElement }) => {
     const current = choiceKey(row.choice);
     openMenuAt(e.currentTarget, [
-      ...CHOICES.map((c): MenuEntry => ({ label: c.label, checked: current === c.key, onSelect: () => onChoose(c.key) })),
-      ...(row.choice ? (['sep', { label: 'Remove the choice', onSelect: () => onChoose('none') }] as MenuEntry[]) : []),
+      ...CHOICES.map((c): MenuEntry => ({
+        label: c.label,
+        checked: current === c.key,
+        onSelect: () => onChoose(c.key),
+      })),
+      ...(row.choice
+        ? (['sep', { label: 'Remove the choice', onSelect: () => onChoose('none') }] as MenuEntry[])
+        : []),
     ]);
   };
   return (
@@ -450,7 +610,13 @@ function Row({ row, index, top, height, ticked, active, narrow, onTick, onOpen, 
         </button>
       </span>
       <span role="gridcell" className="c-name">
-        <button type="button" tabIndex={-1} className="snd-open" title={`${name} (${row.address})`} onClick={onOpen}>
+        <button
+          type="button"
+          tabIndex={-1}
+          className="snd-open"
+          title={`${name} (${row.address})`}
+          onClick={onOpen}
+        >
           <span className="snd-l1">
             {row.protected ? <Icon name="person" /> : null}
             <span className="snd-nm">{name}</span>
@@ -458,15 +624,25 @@ function Row({ row, index, top, height, ticked, active, narrow, onTick, onOpen, 
           </span>
           <span className="snd-l2">
             {narrow
-              ? [`${num(row.mail)} mail`, `${num(row.neverOpened)} never opened`, last, choice].filter(Boolean).join(' · ')
+              ? [`${num(row.mail)} mail`, `${num(row.neverOpened)} never opened`, last, choice]
+                  .filter(Boolean)
+                  .join(' · ')
               : `${row.address} · ${toClean}`}
           </span>
         </button>
       </span>
-      <span role="gridcell" className="c-mail">{num(row.mail)}</span>
-      <span role="gridcell" className="c-never">{num(row.neverOpened)}</span>
-      <span role="gridcell" className="c-last">{last}</span>
-      <span role="gridcell" className="c-acc">{badgeList}</span>
+      <span role="gridcell" className="c-mail">
+        {num(row.mail)}
+      </span>
+      <span role="gridcell" className="c-never">
+        {num(row.neverOpened)}
+      </span>
+      <span role="gridcell" className="c-last">
+        {last}
+      </span>
+      <span role="gridcell" className="c-acc">
+        {badgeList}
+      </span>
       <span role="gridcell" className="c-new">
         <button
           type="button"
@@ -481,11 +657,17 @@ function Row({ row, index, top, height, ticked, active, narrow, onTick, onOpen, 
         </button>
       </span>
       <span role="gridcell" className="c-act">
-        <IconButton icon="broom" label={`Clean up ${name}...`} size="sm" tabIndex={-1} onClick={() => cleanUpSender(row.address, row.name)} />
+        <IconButton
+          icon="broom"
+          label={`Clean up ${name}...`}
+          size="sm"
+          tabIndex={-1}
+          onClick={() => cleanUpSender(row.address, row.name)}
+        />
       </span>
     </div>
   );
-}
+});
 
 /** A choice set from the list: nothing that is here now is moved. */
 async function saveChoice(row: SenderRow, key: ChoiceKey, personOk: boolean): Promise<void> {
@@ -493,7 +675,11 @@ async function saveChoice(row: SenderRow, key: ChoiceKey, personOk: boolean): Pr
   const before = row.choice;
   try {
     if (value) {
-      const res = await call('senderChoice.set', { addresses: [row.address], choice: value, ...(personOk ? { personOk } : {}) });
+      const res = await call('senderChoice.set', {
+        addresses: [row.address],
+        choice: value,
+        ...(personOk ? { personOk } : {}),
+      });
       if (res.set.length === 0) {
         toastError('The choice for new mail was not saved.');
         return;

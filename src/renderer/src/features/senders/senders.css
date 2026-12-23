@@ -610,6 +610,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.cl-server .link:disabled {
+  color: var(--tdis);
+}
+/* Narrow: the buttons sit under the name, from the left. */
+@container (max-width: 599px) {
+  .snd-item .snd-item-actions,
+  .snd-log .snd-item-actions {
+    min-width: 0;
+    justify-content: flex-start;
+  }
+}
 @media (forced-colors: active) {
   .snd-tick.checked .box {
     forced-color-adjust: none;

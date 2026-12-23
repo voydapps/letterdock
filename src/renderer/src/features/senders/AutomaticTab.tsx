@@ -13,13 +13,20 @@ export function AutomaticTab() {
   const list = useCounted<SenderChoice[]>(String(version), () => call('senderChoice.list'));
   const [find, setFind] = useState('');
   const [ask, setAsk] = useState<{ choice: SenderChoice; key: ChoiceKey } | null>(null);
-  useEffect(() => window.api.on((e) => e.type === 'senders:changed' && setVersion((v) => v + 1)), []);
+  useEffect(
+    () => window.api.on((e) => e.type === 'senders:changed' && setVersion((v) => v + 1)),
+    [],
+  );
 
   const set = async (c: SenderChoice, key: ChoiceKey, personOk: boolean) => {
     const value = choiceValue(key);
     if (!value) return;
     try {
-      const res = await call('senderChoice.set', { addresses: [c.address], choice: value, ...(personOk ? { personOk } : {}) });
+      const res = await call('senderChoice.set', {
+        addresses: [c.address],
+        choice: value,
+        ...(personOk ? { personOk } : {}),
+      });
       if (res.set.length === 0) toastError('The choice was not saved.');
       else toast('Saved.');
       setVersion((v) => v + 1);
@@ -52,19 +59,44 @@ export function AutomaticTab() {
 
   return (
     <>
-      <p className="snd-intro">What happens to new mail from these senders. Only while Letterdock is running, only mail in the Inbox.</p>
+      <p className="snd-intro">
+        What happens to new mail from these senders. Only while Letterdock is running, only mail in
+        the Inbox.
+      </p>
       {all.length > 0 ? (
         <div className="snd-filters">
-          <input className="inp snd-find" type="search" aria-label="Find a sender" placeholder="Find a sender" value={find} onChange={(e) => setFind(e.target.value)} />
+          <input
+            className="inp snd-find"
+            type="search"
+            aria-label="Find a sender"
+            placeholder="Find a sender"
+            value={find}
+            onChange={(e) => setFind(e.target.value)}
+          />
         </div>
       ) : null}
       <div className="snd-scroll-page scroll">
         {list.error ? (
-          <EmptyState icon="warn" title="Couldn't load the choices" text={list.error} action={<Button size="sm" onClick={list.retry}>Try again</Button>} />
+          <EmptyState
+            icon="warn"
+            title="Couldn't load the choices"
+            text={list.error}
+            action={
+              <Button size="sm" onClick={list.retry}>
+                Try again
+              </Button>
+            }
+          />
         ) : !list.data ? (
-          <p className="snd-intro" aria-busy="true">Loading...</p>
+          <p className="snd-intro" aria-busy="true">
+            Loading...
+          </p>
         ) : all.length === 0 ? (
-          <EmptyState icon="broom" title="No automatic choices" text="Use Clean up on a sender to add one." />
+          <EmptyState
+            icon="broom"
+            title="No automatic choices"
+            text="Use Clean up on a sender to add one."
+          />
         ) : shown.length === 0 ? (
           <EmptyState icon="search" title={`No sender called "${find.trim()}"`} />
         ) : (
@@ -75,7 +107,11 @@ export function AutomaticTab() {
                 <li key={c.address} className="snd-item">
                   <div className="snd-who">
                     <b title={c.address}>{name}</b>
-                    <span>{c.paused ? 'Paused: you write to them' : `since ${day(c.createdAt, false)} · moved ${num(c.moved)}`}</span>
+                    <span>
+                      {c.paused
+                        ? 'Paused: you write to them'
+                        : `since ${day(c.createdAt, false)} · moved ${num(c.moved)}`}
+                    </span>
                   </div>
                   <select
                     className="inp"
@@ -99,7 +135,12 @@ export function AutomaticTab() {
                         Turn on anyway
                       </Button>
                     ) : null}
-                    <Button size="sm" variant="subtle" aria-label={`Remove the choice for ${name}`} onClick={() => void remove(c)}>
+                    <Button
+                      size="sm"
+                      variant="subtle"
+                      aria-label={`Remove the choice for ${name}`}
+                      onClick={() => void remove(c)}
+                    >
                       Remove
                     </Button>
                   </div>
@@ -110,7 +151,12 @@ export function AutomaticTab() {
         )}
       </div>
       {ask ? (
-        <Dialog title="Move new mail from a person you write to?" size="sm" onClose={() => setAsk(null)} initialFocus=".foot .btn:not(.primary)">
+        <Dialog
+          title="Move new mail from a person you write to?"
+          size="sm"
+          onClose={() => setAsk(null)}
+          initialFocus=".foot .btn:not(.primary)"
+        >
           <p className="dlg-p">Mail from {ask.choice.address} will go to Trash without asking.</p>
           <div className="foot">
             <Button onClick={() => setAsk(null)}>Cancel</Button>

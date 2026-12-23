@@ -41,7 +41,10 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
   const preview = usePreview(req.addresses, req.period);
   const [withPeople, setWithPeople] = useState(false);
   const data = preview.data;
-  const per = useMemo(() => (data?.perSender ?? []).filter((s) => s.count > 0).sort((a, b) => b.count - a.count), [data]);
+  const per = useMemo(
+    () => (data?.perSender ?? []).filter((s) => s.count > 0).sort((a, b) => b.count - a.count),
+    [data],
+  );
   const persons = per.filter((s) => s.protected);
   const included = per.filter((s) => withPeople || !s.protected);
   const count = included.reduce((n, s) => n + s.count, 0);
@@ -63,9 +66,18 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
   };
 
   return (
-    <Dialog title={ready ? `Move ${countMessages(count)} to Trash?` : 'Move to Trash?'} className="cl-bulk" onClose={onClose} initialFocus=".foot .btn:not(.primary)">
+    <Dialog
+      title={ready ? `Move ${countMessages(count)} to Trash?` : 'Move to Trash?'}
+      className="cl-bulk"
+      onClose={onClose}
+      initialFocus=".foot .btn:not(.primary)"
+    >
       {preview.error ? <CountError retry={preview.retry} /> : null}
-      {!data && !preview.error ? <p className="dlg-p" aria-busy="true">Counting...</p> : null}
+      {!data && !preview.error ? (
+        <p className="dlg-p" aria-busy="true">
+          Counting...
+        </p>
+      ) : null}
       {data ? (
         <>
           <p className="dlg-p">
@@ -80,7 +92,11 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
             ))}
           </ul>
           {persons.length > 0 ? (
-            <Checkbox checked={withPeople} onChange={setWithPeople} label={`Also move mail from ${people(persons.length)} you write to`} />
+            <Checkbox
+              checked={withPeople}
+              onChange={setWithPeople}
+              label={`Also move mail from ${people(persons.length)} you write to`}
+            />
           ) : null}
           <p className="cl-help">Not included: flagged, pinned, snoozed.</p>
         </>
@@ -126,12 +142,19 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
       return;
     }
     try {
-      const res = await call('senderChoice.set', { addresses, choice: { mode: 'trash' }, ...(withPeople ? { personOk: true } : {}) });
+      const res = await call('senderChoice.set', {
+        addresses,
+        choice: { mode: 'trash' },
+        ...(withPeople ? { personOk: true } : {}),
+      });
       const made = res.set.map((c) => c.address);
       toast(`New mail from ${senders(made.length)} goes to Trash.`, {
         actionLabel: 'Undo',
         duration: 10_000,
-        onAction: () => void call('senderChoice.remove', { addresses: made }).catch((e) => toastError(wordsOf(e))),
+        onAction: () =>
+          void call('senderChoice.remove', { addresses: made }).catch((e) =>
+            toastError(wordsOf(e)),
+          ),
       });
     } catch (e) {
       toastError(wordsOf(e));
@@ -139,21 +162,41 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
   };
 
   return (
-    <Dialog title="Always move new mail to Trash?" className="cl-bulk" onClose={onClose} initialFocus=".foot .btn:not(.primary)">
+    <Dialog
+      title="Always move new mail to Trash?"
+      className="cl-bulk"
+      onClose={onClose}
+      initialFocus=".foot .btn:not(.primary)"
+    >
       <p className="dlg-p">For {senders(chosen.length)}. Only while Letterdock is running.</p>
       {preview.error ? <CountError retry={preview.retry} /> : null}
       <Checkbox
         checked={alsoMove && count > 0}
         disabled={counting || count === 0}
         onChange={setAlsoMove}
-        label={counting ? 'Counting...' : count === 1 ? 'Also move their 1 message now' : `Also move their ${num(count)} messages now`}
+        label={
+          counting
+            ? 'Counting...'
+            : count === 1
+              ? 'Also move their 1 message now'
+              : `Also move their ${num(count)} messages now`
+        }
       />
       {persons.length > 0 ? (
-        <Checkbox checked={withPeople} onChange={setWithPeople} label={`Include ${people(persons.length)} you write to`} />
+        <Checkbox
+          checked={withPeople}
+          onChange={setWithPeople}
+          label={`Include ${people(persons.length)} you write to`}
+        />
       ) : null}
       <div className="foot">
         <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" className="cl-go" disabled={chosen.length === 0 || counting} onClick={() => void save()}>
+        <Button
+          variant="primary"
+          className="cl-go"
+          disabled={chosen.length === 0 || counting}
+          onClick={() => void save()}
+        >
           Save
         </Button>
       </div>
@@ -169,17 +212,30 @@ interface Group {
 export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => void }) {
   const online = useApp((s) => s.online);
   const tooMany = req.rows.length > UNSUBSCRIBE_MAX;
-  const info = useCounted<SenderUnsubscribe[]>(tooMany || !online ? null : JSON.stringify(req.rows.map((r) => r.address)), () =>
-    call('senders.unsubscribeInfo', { addresses: req.rows.map((r) => r.address) }),
+  const info = useCounted<SenderUnsubscribe[]>(
+    tooMany || !online ? null : JSON.stringify(req.rows.map((r) => r.address)),
+    () => call('senders.unsubscribeInfo', { addresses: req.rows.map((r) => r.address) }),
   );
-  const groups: Group[] = req.rows.map((row) => ({ row, accounts: (info.data ?? []).filter((u) => u.address === row.address) }));
+  const groups: Group[] = req.rows.map((row) => ({
+    row,
+    accounts: (info.data ?? []).filter((u) => u.address === row.address),
+  }));
   const direct = groups.filter((g) => g.accounts.some((u) => directMethod(u)));
-  const page = groups.filter((g) => !direct.includes(g) && g.accounts.some((u) => u.info.available && u.info.auth === 'verified'));
+  const page = groups.filter(
+    (g) =>
+      !direct.includes(g) && g.accounts.some((u) => u.info.available && u.info.auth === 'verified'),
+  );
   const cannot = groups.filter((g) => !direct.includes(g) && !page.includes(g));
   const [off, setOff] = useState<string[]>([]);
   const [alsoMove, setAlsoMove] = useState(false);
   const chosen = direct.filter((g) => !off.includes(g.row.address));
-  const [run, setRun] = useState<{ done: number; failed: Group[]; total: number; finished: boolean; stopped: boolean } | null>(null);
+  const [run, setRun] = useState<{
+    done: number;
+    failed: Group[];
+    total: number;
+    finished: boolean;
+    stopped: boolean;
+  } | null>(null);
   const [showFailed, setShowFailed] = useState(false);
   const stop = useRef(false);
   const ready = !!info.data && !info.busy;
@@ -221,7 +277,8 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
 
   let body;
   if (tooMany) body = <p className="dlg-p">Tick {UNSUBSCRIBE_MAX} or fewer to unsubscribe.</p>;
-  else if (!online) body = <p className="dlg-p">You&apos;re offline. Try again when you are connected.</p>;
+  else if (!online)
+    body = <p className="dlg-p">You&apos;re offline. Try again when you are connected.</p>;
   else if (info.error) {
     body = (
       <p className="cl-error" role="alert">
@@ -260,11 +317,18 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
         ) : null}
       </div>
     );
-  } else if (!ready) body = <p className="dlg-p" aria-busy="true">Checking...</p>;
+  } else if (!ready)
+    body = (
+      <p className="dlg-p" aria-busy="true">
+        Checking...
+      </p>
+    );
   else {
     body = (
       <>
-        <p className="dlg-p">Unsubscribe cannot be undone. Some senders get a short email from your address.</p>
+        <p className="dlg-p">
+          Unsubscribe cannot be undone. Some senders get a short email from your address.
+        </p>
         <div className="cl-groups scroll">
           {direct.length > 0 ? (
             <div role="group" aria-label="Can unsubscribe now">
@@ -273,8 +337,16 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
                 <Checkbox
                   key={g.row.address}
                   checked={!off.includes(g.row.address)}
-                  onChange={(on) => setOff((o) => (on ? o.filter((x) => x !== g.row.address) : [...o, g.row.address]))}
-                  label={<span className="cl-acc" title={g.row.address}>{label(g)}</span>}
+                  onChange={(on) =>
+                    setOff((o) =>
+                      on ? o.filter((x) => x !== g.row.address) : [...o, g.row.address],
+                    )
+                  }
+                  label={
+                    <span className="cl-acc" title={g.row.address}>
+                      {label(g)}
+                    </span>
+                  }
                 />
               ))}
             </div>
@@ -291,7 +363,13 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
                       type="button"
                       className="link"
                       aria-label={`Open the unsubscribe page of ${label(g)}, ${accountName(u.accountId)}`}
-                      onClick={() => void openPage(u).then((ok) => (ok ? toast('Finish unsubscribing in your browser.') : toastError("Couldn't open the page.")))}
+                      onClick={() =>
+                        void openPage(u).then((ok) =>
+                          ok
+                            ? toast('Finish unsubscribing in your browser.')
+                            : toastError("Couldn't open the page."),
+                        )
+                      }
                     >
                       Open page
                     </button>
@@ -302,19 +380,32 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
           ) : null}
           {cannot.length > 0 ? (
             <div>
-              <div className="cl-group">Cannot ({cannot.length}): no unsubscribe link, or we can&apos;t confirm who sent it</div>
+              <div className="cl-group">
+                Cannot ({cannot.length}): no unsubscribe link, or we can&apos;t confirm who sent it
+              </div>
               <p className="cl-help">{cannot.map(label).join(', ')}</p>
             </div>
           ) : null}
         </div>
-        {direct.length > 0 ? <Checkbox checked={alsoMove} onChange={setAlsoMove} label="Also move their mail to Trash" /> : null}
+        {direct.length > 0 ? (
+          <Checkbox
+            checked={alsoMove}
+            onChange={setAlsoMove}
+            label="Also move their mail to Trash"
+          />
+        ) : null}
       </>
     );
   }
 
   const running = !!run && !run.finished;
   return (
-    <Dialog title="Unsubscribe" className="cl-bulk" onClose={running ? () => (stop.current = true) : onClose} initialFocus=".foot .btn:not(.primary)">
+    <Dialog
+      title="Unsubscribe"
+      className="cl-bulk"
+      onClose={running ? () => (stop.current = true) : onClose}
+      initialFocus=".foot .btn:not(.primary)"
+    >
       {body}
       <div className="foot">
         {running ? (
@@ -324,7 +415,12 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
         ) : (
           <>
             <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" className="cl-go" disabled={!ready || chosen.length === 0} onClick={() => void start(chosen)}>
+            <Button
+              variant="primary"
+              className="cl-go"
+              disabled={!ready || chosen.length === 0}
+              onClick={() => void start(chosen)}
+            >
               {ready ? `Unsubscribe ${num(chosen.length)}` : 'Unsubscribe'}
             </Button>
           </>

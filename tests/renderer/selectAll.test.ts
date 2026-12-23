@@ -51,12 +51,21 @@ interface Opts {
   /** More rows exist than are loaded. */
   more?: boolean;
   snap?: SelectionSnapshot | null;
+  /** The account has a Trash folder. */
+  trash?: boolean;
   /** Answer of messages.apply (default: all succeed, one token per call). */
   apply?: (req: Req) => unknown;
   extra?: (i: number) => Partial<MessageHeader>;
 }
 
-async function screen({ rows = 5, more = false, snap = null, apply, extra }: Opts = {}) {
+async function screen({
+  rows = 5,
+  more = false,
+  snap = null,
+  apply,
+  extra,
+  trash = true,
+}: Opts = {}) {
   vi.resetModules();
   calls.length = 0;
   let token = 0;
@@ -107,6 +116,21 @@ async function screen({ rows = 5, more = false, snap = null, apply, extra }: Opt
         totalCount: rows,
         selectable: true,
       },
+      ...(trash
+        ? [
+            {
+              id: 2,
+              accountId: 'a1',
+              path: 'Trash',
+              name: 'Trash',
+              role: 'trash' as const,
+              delimiter: '/',
+              unreadCount: 0,
+              totalCount: 0,
+              selectable: true,
+            },
+          ]
+        : []),
     ],
   });
   useUi.setState({ view: { kind: 'folder', folderId: 1 }, page: 'mail', mode: 'wide' });
@@ -254,6 +278,26 @@ describe('select all past the loaded rows', () => {
     const s = await screen({ more: true, snap: null });
     await s.click(s.head());
     expect(s.banner()).toBe('All 5 shown messages are selected. ');
+  });
+
+  it('says "for good" when there is no Trash folder, and sends confirm', async () => {
+    const s = await screen({
+      more: true,
+      trash: false,
+      snap: snapshot(2340, {
+        flaggedPinned: 12,
+        perAccount: [{ accountId: 'a1', messages: 2340, flaggedPinned: 12 }],
+      }),
+    });
+    await s.click(s.head());
+    await s.click(s.button('Select all 2,340'));
+    await s.click(s.button('Delete'));
+    const modal = document.querySelector('.modal')!.textContent!;
+    expect(modal).toContain('Delete 2,328 messages for good?');
+    expect(modal).toContain('You cannot undo this.');
+    expect(modal).not.toContain('to Trash?');
+    await s.click(s.button('Delete for good'));
+    expect(of('selection.apply')[0]).toMatchObject({ confirm: true, keepFlaggedPinned: true });
   });
 
   it('runs as one job with progress and Stop, and one Undo step', async () => {

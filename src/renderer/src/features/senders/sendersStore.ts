@@ -111,7 +111,15 @@ export const useSenders = create<SendersState>((set, get) => ({
 
   setFilters(f) {
     // Ticked rows that could be out of sight must not be acted on.
-    set({ ...f, ticked: new Map(), skipped: 0, active: 0, scrollTop: 0, loading: true, error: null });
+    set({
+      ...f,
+      ticked: new Map(),
+      skipped: 0,
+      active: 0,
+      scrollTop: 0,
+      loading: true,
+      error: null,
+    });
     try {
       const { period, sort } = get();
       localStorage.setItem(PERIOD_KEY, JSON.stringify({ period, sort }));
@@ -135,7 +143,15 @@ export const useSenders = create<SendersState>((set, get) => ({
         if (!cursor || rows.length >= want) {
           const ticked = new Map(get().ticked);
           for (const r of rows) if (ticked.has(r.address)) ticked.set(r.address, r);
-          set({ rows, cursor, total: res.total, counting: res.counting, loading: false, error: null, ticked });
+          set({
+            rows,
+            cursor,
+            total: res.total,
+            counting: res.counting,
+            loading: false,
+            error: null,
+            ticked,
+          });
           return;
         }
       }
@@ -153,7 +169,10 @@ export const useSenders = create<SendersState>((set, get) => ({
       const res = await call('senders.list', reqOf(get(), cursor));
       if (mine === seq) {
         const have = new Set(get().rows.map((r) => r.address));
-        set({ rows: get().rows.concat(res.items.filter((r) => !have.has(r.address))), cursor: res.nextCursor });
+        set({
+          rows: get().rows.concat(res.items.filter((r) => !have.has(r.address))),
+          cursor: res.nextCursor,
+        });
       }
     } catch (e) {
       if (mine === seq) set({ error: asAppError(e).message });
@@ -186,3 +205,8 @@ export const useSenders = create<SendersState>((set, get) => ({
 
   clearTicks: () => set({ ticked: new Map(), skipped: 0 }),
 }));
+
+/** Changed in place on purpose: it is only read when the list is drawn again. */
+export function rememberScroll(top: number): void {
+  useSenders.getState().scrollTop = top;
+}

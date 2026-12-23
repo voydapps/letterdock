@@ -7,6 +7,7 @@ import type {
   JobProgress,
   MessageAction,
   MessageId,
+  SelectionSnapshot,
   UndoKind,
 } from '../../../shared/ipc';
 import { asAppError, call } from './api';
@@ -48,17 +49,22 @@ export interface BulkQuestion {
   button: string;
   /** Of them: messages of an account without a Trash folder, so they are deleted for good. */
   forGood: number;
+  /** Of `forGood`: flagged or pinned, so they stay when the user keeps those. */
+  forGoodFlagged: number;
   onYes: (keepFlaggedPinned: boolean) => void;
+}
+
+/** The parts of a "Select all" that sit in accounts without a Trash folder. */
+function withoutTrash(ids: MessageId[]): SelectionSnapshot['perAccount'] {
+  const folders = useApp.getState().folders;
+  return (allOf(ids)?.snap.perAccount ?? []).filter(
+    (a) => !folders.some((f) => f.accountId === a.accountId && f.role === 'trash'),
+  );
 }
 
 /** "Select all" delete: how many of the messages have no Trash folder to go to. */
 export function forGoodCount(ids: MessageId[]): number {
-  const all = allOf(ids);
-  if (!all) return 0;
-  const folders = useApp.getState().folders;
-  return all.snap.perAccount
-    .filter((a) => !folders.some((f) => f.accountId === a.accountId && f.role === 'trash'))
-    .reduce((n, a) => n + a.messages, 0);
+  return withoutTrash(ids).reduce((n, a) => n + a.messages, 0);
 }
 
 interface BulkState {
@@ -95,7 +101,8 @@ export const useBulk = create<BulkState>((set, get) => ({
   },
   event: (e) => {
     const p = get().progress;
-    if (p?.jobId === e.jobId && !e.finished) set({ progress: { ...p, done: e.done, total: e.total } });
+    if (p?.jobId === e.jobId && !e.finished)
+      set({ progress: { ...p, done: e.done, total: e.total } });
     listeners.get(e.jobId)?.(e);
   },
 }));
@@ -198,6 +205,7 @@ export function askFirst(
     total,
     flaggedPinned: Math.min(flaggedPinned, total),
     forGood,
+    forGoodFlagged: forGood > 0 ? withoutTrash(ids).reduce((n, a) => n + a.flaggedPinned, 0) : 0,
     ...questionWords(action, dest),
     onYes: (keep) => {
       const kept = keep && !all ? new Set(rows.filter(isFlaggedOrPinned).map((m) => m.id)) : null;
@@ -449,7 +457,9 @@ export async function runSelection(
     else if (action.type === 'flag') list.patch(ticked, { flagged: action.flagged });
     let end_: JobProgress | Error;
     try {
-      end_ = await waitForJob(jobId, verbOf(action, opts.permanent), total, () => call('selection.apply', req));
+      end_ = await waitForJob(jobId, verbOf(action, opts.permanent), total, () =>
+        call('selection.apply', req),
+      );
     } finally {
       hideRows(null);
     }

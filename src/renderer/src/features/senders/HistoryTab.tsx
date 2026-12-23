@@ -51,7 +51,8 @@ export function HistoryTab() {
       // The same step must not be undone again by Ctrl+Z or the toast.
       useUndo.getState().drop(`cleanup:${e.id}`);
       const parts = [`${countMessages(r.restored)} restored.`];
-      if (r.gone > 0) parts.push(`${num(r.gone)} could not be restored. They are no longer in Trash.`);
+      if (r.gone > 0)
+        parts.push(`${num(r.gone)} could not be restored. They are no longer in Trash.`);
       if (r.later > 0) parts.push(`${num(r.later)} can be restored when you are online.`);
       setSaid((s) => ({ ...s, [e.id]: parts.join(' ') }));
       load();
@@ -61,21 +62,45 @@ export function HistoryTab() {
   };
 
   if (error && !items) {
-    return <EmptyState icon="warn" title="Couldn't load History" text={error} action={<Button size="sm" onClick={load}>Try again</Button>} />;
+    return (
+      <EmptyState
+        icon="warn"
+        title="Couldn't load History"
+        text={error}
+        action={
+          <Button size="sm" onClick={load}>
+            Try again
+          </Button>
+        }
+      />
+    );
   }
-  if (!items) return <p className="snd-intro" aria-busy="true">Loading...</p>;
+  if (!items)
+    return (
+      <p className="snd-intro" aria-busy="true">
+        Loading...
+      </p>
+    );
   return (
     <>
-      <p className="snd-intro">What was moved to Trash by Clean up and by your choices. Keeps 30 days.</p>
+      <p className="snd-intro">
+        What was moved to Trash by Clean up and by your choices. Keeps 30 days.
+      </p>
       <div className="snd-scroll-page scroll">
         {items.length === 0 ? (
-          <EmptyState icon="clock" title="Nothing cleaned yet" text="Clean up a sender and it shows here." />
+          <EmptyState
+            icon="clock"
+            title="Nothing cleaned yet"
+            text="Clean up a sender and it shows here."
+          />
         ) : (
           <ul className="snd-items">
             {items.map((e) => {
               const who = e.senders > 1 ? `Clean up: ${senders(e.senders)}` : (e.name ?? e.address);
               const how =
-                e.kind === 'auto' ? `automatic${e.mode === 'age' ? ` (after ${e.days} days)` : e.mode === 'newest' ? ' (keep newest)' : ''}` : '';
+                e.kind === 'auto'
+                  ? `automatic${e.mode === 'age' ? ` (after ${e.days} days)` : e.mode === 'newest' ? ' (keep newest)' : ''}`
+                  : '';
               const left = e.count - e.restored - e.gone;
               const shown = open[e.id];
               return (
@@ -96,7 +121,11 @@ export function HistoryTab() {
                     {e.undone || left <= 0 ? (
                       <span className="snd-hint">Undone</span>
                     ) : (
-                      <Button size="sm" aria-label={`Undo, ${countMessages(left)}, ${who}`} onClick={() => void undo(e)}>
+                      <Button
+                        size="sm"
+                        aria-label={`Undo, ${countMessages(left)}, ${who}`}
+                        onClick={() => void undo(e)}
+                      >
                         Undo
                       </Button>
                     )}
@@ -109,7 +138,9 @@ export function HistoryTab() {
                   {e.id in open ? (
                     <ul className="snd-subjects">
                       {!shown ? <li>Loading...</li> : null}
-                      {shown?.subjects.map((s, i) => <li key={i}>{s || '(no subject)'}</li>)}
+                      {shown?.subjects.map((s, i) => (
+                        <li key={i}>{s || '(no subject)'}</li>
+                      ))}
                       {shown && shown.more > 0 ? <li>and {num(shown.more)} more</li> : null}
                     </ul>
                   ) : null}
@@ -137,7 +168,8 @@ export function HistoryTab() {
 /** "Today 09:12", "Yesterday", "3 Oct". */
 function when(ms: number): string {
   const start = new Date().setHours(0, 0, 0, 0);
-  if (ms >= start) return `Today ${new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  if (ms >= start)
+    return `Today ${new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
   if (ms >= start - 86_400_000) return 'Yesterday';
   return day(ms, false);
 }

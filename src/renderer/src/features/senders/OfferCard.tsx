@@ -37,7 +37,10 @@ function Card({ offer }: { offer: CleanupOffer }) {
     return () => clearTimeout(h);
   }, [off, hover, focus]);
   // Another view: the moment has passed.
-  useEffect(() => useUi.subscribe((s, p) => (s.view !== p.view || s.page !== p.page) && close()), []);
+  useEffect(
+    () => useUi.subscribe((s, p) => (s.view !== p.view || s.page !== p.page) && close()),
+    [],
+  );
 
   return (
     <div
@@ -66,7 +69,9 @@ function Card({ offer }: { offer: CleanupOffer }) {
         <>
           <div className="offer-top">
             <span className="tx" role="status">
-              <b title={offer.address}>You deleted {offer.count} messages from {name}</b>
+              <b title={offer.address}>
+                You deleted {offer.count} messages from {name}
+              </b>
               <span> without opening them.</span>
               <span className="sr-only"> Clean up is available.</span>
             </span>

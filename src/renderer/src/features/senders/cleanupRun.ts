@@ -46,8 +46,13 @@ export async function runCleanup(o: CleanupRun): Promise<boolean> {
   if (o.req.choice && !end.choicesSaved) toastError('The choice for new mail was not saved.');
   if (end.failed > 0 || end.error) {
     toastError(
-      end.failed > 0 ? `${moved.toLocaleString('en-US')} moved. ${end.failed.toLocaleString('en-US')} failed.` : end.error!.message,
-      { actionLabel: 'Try again', onAction: () => void runCleanup({ ...o, total: end.failed || o.total }) },
+      end.failed > 0
+        ? `${moved.toLocaleString('en-US')} moved. ${end.failed.toLocaleString('en-US')} failed.`
+        : end.error!.message,
+      {
+        actionLabel: 'Try again',
+        onAction: () => void runCleanup({ ...o, total: end.failed || o.total }),
+      },
     );
   }
   return true;

@@ -25,7 +25,16 @@ export default function SendersPage() {
 
   const onTabKey = (e: RKE) => {
     const i = TABS.findIndex(([id]) => id === tab);
-    const to = e.key === 'ArrowRight' ? i + 1 : e.key === 'ArrowLeft' ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? TABS.length - 1 : null;
+    const to =
+      e.key === 'ArrowRight'
+        ? i + 1
+        : e.key === 'ArrowLeft'
+          ? i - 1
+          : e.key === 'Home'
+            ? 0
+            : e.key === 'End'
+              ? TABS.length - 1
+              : null;
     if (to === null || e.altKey) return;
     e.preventDefault();
     const id = TABS[(to + TABS.length) % TABS.length]![0];
@@ -58,7 +67,13 @@ export default function SendersPage() {
           </div>
         </header>
         <div className="snd-panel" id="snd-panel" role="tabpanel" aria-labelledby={`stab-${tab}`}>
-          {tab === 'senders' ? <SendersTabPanel /> : tab === 'auto' ? <AutomaticTab /> : <HistoryTab />}
+          {tab === 'senders' ? (
+            <SendersTabPanel />
+          ) : tab === 'auto' ? (
+            <AutomaticTab />
+          ) : (
+            <HistoryTab />
+          )}
         </div>
       </div>
     </section>

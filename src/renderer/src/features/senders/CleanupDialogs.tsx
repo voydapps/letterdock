@@ -11,7 +11,9 @@ export default function CleanupDialogs({ req }: { req: CleanupDialogRequest }) {
     () => () => {
       setTimeout(() => {
         if (document.activeElement && document.activeElement !== document.body) return;
-        document.querySelector<HTMLElement>('#pane-list [role=listbox], .snd-page [role=grid]')?.focus({ preventScroll: true });
+        document
+          .querySelector<HTMLElement>('#pane-list [role=listbox], .snd-page [role=grid]')
+          ?.focus({ preventScroll: true });
       }, 0);
     },
     [],

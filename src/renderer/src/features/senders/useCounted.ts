@@ -16,14 +16,20 @@ export interface Counted<T> {
 export function useCounted<T>(key: string | null, ask: () => Promise<T>): Counted<T> {
   const [nonce, setNonce] = useState(0);
   const full = key === null ? null : `${key}#${nonce}`;
-  const [answer, setAnswer] = useState<{ key: string; data: T | null; error: string | null } | null>(null);
+  const [answer, setAnswer] = useState<{
+    key: string;
+    data: T | null;
+    error: string | null;
+  } | null>(null);
 
   useEffect(() => {
     if (full === null) return;
     let alive = true;
     ask().then(
       (data) => alive && setAnswer({ key: full, data, error: null }),
-      (e) => alive && setAnswer((a) => ({ key: full, data: a?.data ?? null, error: asAppError(e).message })),
+      (e) =>
+        alive &&
+        setAnswer((a) => ({ key: full, data: a?.data ?? null, error: asAppError(e).message })),
     );
     return () => {
       alive = false;

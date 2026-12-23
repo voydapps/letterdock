@@ -114,6 +114,14 @@ body.dragging-mail .row.sel {
   color: var(--accent);
   font-weight: 600;
 }
+@media (forced-colors: active) {
+  .schip.on {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+}
 .schip.static {
   background: var(--bg-alt);
 }

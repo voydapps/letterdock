@@ -45,7 +45,13 @@ interface UndoState {
   announce: string;
   /** Changes with every new action: the toast restarts its 10 seconds. */
   stamp: number;
-  push: (step: { tokens: string[]; count: number; kind: StepKind; note?: string; after?: string }) => void;
+  push: (step: {
+    tokens: string[];
+    count: number;
+    kind: StepKind;
+    note?: string;
+    after?: string;
+  }) => void;
   /** The token was used elsewhere (History): its step goes away. */
   drop: (token: string) => void;
   /** The "x" of the toast, or its time ran out. Nothing is undone. */
@@ -64,7 +70,14 @@ export const useUndo = create<UndoState>((set) => ({
     if (tokens.length === 0 || count <= 0) return;
     set((s) => {
       const seq = s.seq + 1;
-      const step: UndoStep = { seq, tokens, count, kind, at: Date.now(), ...(after ? { after } : {}) };
+      const step: UndoStep = {
+        seq,
+        tokens,
+        count,
+        kind,
+        at: Date.now(),
+        ...(after ? { after } : {}),
+      };
       const steps = [...s.steps, step].slice(-UNDO_MAX_STEPS);
       if (kind === 'other') return { steps, seq };
       // A toast that shows the outcome of an undo starts over with the new action.
@@ -216,7 +229,9 @@ function resultOf(o: Outcome): UndoResult | null {
 
 function ownWords(result: UndoResult | null, steps: UndoStep[]): UndoResult | null {
   const after = steps.find((s) => s.after)?.after;
-  return result && !result.partial && after ? { ...result, text: `${result.text} ${after}` } : result;
+  return result && !result.partial && after
+    ? { ...result, text: `${result.text} ${after}` }
+    : result;
 }
 
 /** "Undo" / "Undo all" of the growing toast: every step it covers. */

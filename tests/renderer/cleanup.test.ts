@@ -18,7 +18,8 @@ const { useUndo } = await import('../../src/renderer/src/store/undo');
 const { useToasts } = await import('../../src/renderer/src/store/toasts');
 const { useBulk } = await import('../../src/renderer/src/lib/bulk');
 const { CleanupHost } = await import('../../src/renderer/src/features/senders/CleanupHost');
-const { default: SendersPage } = await import('../../src/renderer/src/features/senders/SendersPage');
+const { default: SendersPage } =
+  await import('../../src/renderer/src/features/senders/SendersPage');
 const { useSenders } = await import('../../src/renderer/src/features/senders/sendersStore');
 const { ToastStack } = await import('../../src/renderer/src/features/shell/UndoToast');
 
@@ -43,11 +44,18 @@ const button = (name: string | RegExp) =>
     return typeof name === 'string' ? n === name : name.test(n);
   })!;
 const click = async (el: Element) => {
-  await act(async () => void el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })));
+  await act(
+    async () => void el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })),
+  );
   await tick();
 };
 const key = async (el: Element, k: string, init: KeyboardEventInit = {}) => {
-  await act(async () => void el.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init })));
+  await act(
+    async () =>
+      void el.dispatchEvent(
+        new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...init }),
+      ),
+  );
   await tick();
 };
 const go = () => $<HTMLButtonElement>('.cl-go')!;
@@ -109,7 +117,10 @@ describe('Clean up this sender', () => {
     await click(go());
     await until(() => useUndo.getState().note !== null, 'undo toast');
     expect(useUndo.getState().note).toBe('25 messages from Brightloop Weekly moved to Trash');
-    const run = sent.filter((s) => s.channel === 'cleanup.run').at(-1)!.req as Record<string, unknown>;
+    const run = sent.filter((s) => s.channel === 'cleanup.run').at(-1)!.req as Record<
+      string,
+      unknown
+    >;
     expect(run).toMatchObject({ addresses: [NEWS], includeProtected: false, accountIds: ['a1'] });
     expect(run.asOf).toBeTypeOf('number');
     await click(button('Undo, 25 messages'));
@@ -130,7 +141,10 @@ describe('Clean up this sender', () => {
     await act(async () => cleanUpSender('ana@rossi.example', 'Ana Rossi'));
     await until(() => text().includes('You write to this address.') && !!go(), 'person line');
     expect($<HTMLInputElement>('.cl-options input')!.checked).toBe(false);
-    await until(() => $<HTMLSelectElement>('.cl-choice select')!.value === 'trash', 'her paused choice');
+    await until(
+      () => $<HTMLSelectElement>('.cl-choice select')!.value === 'trash',
+      'her paused choice',
+    );
     expect(go().disabled).toBe(true);
     await select('7');
     await until(() => !go().disabled, 'save possible');
@@ -146,7 +160,10 @@ describe('Clean up this sender', () => {
     await until(() => go().textContent === 'Save', 'save');
     const runs = sent.filter((s) => s.channel === 'cleanup.run').length;
     await click(go());
-    await until(() => useToasts.getState().items.some((t) => t.message === 'Choice for new mail saved.'), 'saved');
+    await until(
+      () => useToasts.getState().items.some((t) => t.message === 'Choice for new mail saved.'),
+      'saved',
+    );
     expect(sent.filter((s) => s.channel === 'cleanup.run')).toHaveLength(runs);
     await act(async () => useToasts.getState().items.at(-1)!.onAction!());
     await tick(200);
@@ -155,10 +172,13 @@ describe('Clean up this sender', () => {
 
 describe('the quiet offer', () => {
   it('shows without taking focus, opens the dialog with "always", and can be switched off', async () => {
-    const offer = () => (window as unknown as { __fakeSenders: (n: string) => void }).__fakeSenders('offer');
+    const offer = () =>
+      (window as unknown as { __fakeSenders: (n: string) => void }).__fakeSenders('offer');
     await act(async () => offer());
     await tick();
-    expect($('.toast.offer')!.textContent).toContain('You deleted 3 messages from Brightloop Weekly without opening them.');
+    expect($('.toast.offer')!.textContent).toContain(
+      'You deleted 3 messages from Brightloop Weekly without opening them.',
+    );
     expect($('.toast.offer')!.contains(document.activeElement)).toBe(false);
     await click(button('Clean up...'));
     await until(() => $<HTMLSelectElement>('.cl-choice select')?.value === 'trash', 'preset');
@@ -193,7 +213,10 @@ describe('the Senders page', () => {
     await click(button('Cancel'));
     await key(grid, 'ArrowDown');
     await key(grid, 'Enter');
-    expect(useUi.getState().view).toMatchObject({ kind: 'sender', address: useSenders.getState().rows[1]!.address });
+    expect(useUi.getState().view).toMatchObject({
+      kind: 'sender',
+      address: useSenders.getState().rows[1]!.address,
+    });
     expect(useSenders.getState().ticked.size).toBe(1);
     await act(async () => useUi.getState().setView({ kind: 'senders' }));
   });

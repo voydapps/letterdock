@@ -185,7 +185,7 @@ describe('clean up, with a server', () => {
     h = await createHarness(server!, o);
     h.engine.start();
     await ready(acc.id);
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 3, restored: 2, gone: 1, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 3, restored: 2, gone: 1, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One', 'Star']);
     expect(on('Projects')).toEqual(['Three']);
@@ -206,7 +206,7 @@ describe('clean up, with a server', () => {
     expect(on('Trash')).toEqual(['One', 'Three']);
     expect(h!.inboxMessages(acc.id)).toMatchObject([{ subject: 'Two', flagged: true }]);
     expect((await history()).items).toMatchObject([{ count: 2, restored: 0 }]);
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0, unsure: 0 });
   });
 
   it('the server did the move, but the answer never came (crash): undo finds the mail in Trash', async () => {
@@ -222,7 +222,7 @@ describe('clean up, with a server', () => {
     await call('system.networkChanged', { online: true });
     await waitFor('sent', () => h!.engine.sessions.statuses()[0]?.state === 'online' && h!.engine.actions.count(acc.id) === 0);
     expect(on('Trash')).toEqual(['One', 'Two']);
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One', 'Two']);
     expect(on('Trash')).toEqual([]);
@@ -235,10 +235,10 @@ describe('clean up, with a server', () => {
     // The row is gone here (an emptied cache), the mail is in Trash on the server.
     for (const m of h!.folderMessages(h!.folderByRole(acc.id, 'trash').id)) h!.engine.ctx.messages.deleteById(m.id);
     await call('system.networkChanged', { online: false });
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 1, restored: 0, gone: 0, later: 1 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 1, restored: 0, gone: 0, later: 1, unsure: 0 });
     await call('system.networkChanged', { online: true });
     await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One']);
   });
@@ -328,7 +328,7 @@ describe('clean up, with a server', () => {
       expect(log).toMatchObject([{ kind: 'clean', count: moved.length }]);
       expect(box.engine.actions.count('a')).toBe(moved.length);
       expect(await box.call('senderChoice.list')).toEqual([]); // saved at the end only
-      expect(await box.call('cleanupLog.undo', { id: log[0]!.id })).toEqual({ asked: moved.length, restored: moved.length, gone: 0, later: 0 });
+      expect(await box.call('cleanupLog.undo', { id: log[0]!.id })).toEqual({ asked: moved.length, restored: moved.length, gone: 0, later: 0, unsure: 0 });
       expect(changedIds(before, box.state())).toEqual([]);
       expect(box.engine.actions.count('a')).toBe(0);
     } finally {

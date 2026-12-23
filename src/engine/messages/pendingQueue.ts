@@ -324,6 +324,11 @@ export class PendingQueue {
     return this.ops.get(accountId) ?? [];
   }
 
+  /** The moves of every account. */
+  *moveOps(): Iterable<MoveOp> {
+    for (const l of this.ops.values()) for (const o of l) if (o.kind === 'move') yield o;
+  }
+
   count(accountId: string): number {
     return this.ops.get(accountId)?.length ?? 0;
   }

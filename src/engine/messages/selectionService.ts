@@ -169,7 +169,7 @@ export class SelectionService {
     sel.usedAt = this.ctx.now();
     const { action } = req;
     if (action.type === 'deletePermanent' && req.confirm !== true) {
-      throw new AppException('INVALID_INPUT', 'Deleting permanently must be confirmed first.');
+      throw new AppException('INVALID_INPUT', 'Deleting messages for good must be confirmed first.');
     }
     const { items, left } = this.withoutExcluded(sel, req.excludeIds);
     if (action.type === 'move') this.checkDestination(action.destFolderId, items);
@@ -222,7 +222,13 @@ export class SelectionService {
       failed,
       ...(ctl.cancelled && !error && done + failed < total ? { stopped: true } : {}),
       ...(error ? { error } : {}),
-      ...(moved.length > 0 ? { undoToken: this.actions.rememberUndo(moved), undoCount: moved.length } : {}),
+      ...(moved.length > 0
+        ? {
+            undoToken: this.actions.rememberUndo(moved),
+            undoCount: moved.length,
+            unsure: this.actions.unanswered(new Set(moved.map((m) => m.id)), 'msgId'),
+          }
+        : {}),
     };
   }
 

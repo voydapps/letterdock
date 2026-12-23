@@ -4,6 +4,7 @@ import { AppException } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
+import { withoutLeaving } from './leaving';
 import { findMails, openBox, type MailId } from './moveMails';
 import { fetchedToHeader } from './parse';
 import { chunk } from './syncDiff';
@@ -57,7 +58,9 @@ export async function fetchMails(ctx: EngineContext, client: ImapFlow, folder: F
   let added = 0;
   for (const part of chunk(missing, 100)) {
     const rows = await fetchHeaders(client, part);
-    const res = ctx.messages.upsertHeaders(rows.map((m) => fetchedToHeader(folder.account_id, folder.id, m)));
+    const res = ctx.messages.upsertHeaders(
+      withoutLeaving(ctx, folder, Number(mb.uidValidity), rows.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
+    );
     learnContacts(ctx, res.added);
     added += res.added.length;
     ctx.hub.changed({ folderIds: [folder.id], added: res.added });

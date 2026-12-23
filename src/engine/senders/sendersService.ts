@@ -271,7 +271,8 @@ export class SendersService implements SendersApi, ChangeWatcher {
           name: t.name ?? this.mail.nameOf(t.address),
           mail: t.mail,
           neverOpened: t.mail - t.opened,
-          toClean: toClean.get(t.address) ?? 0,
+          toClean: toClean.get(t.address)?.all ?? 0,
+          toCleanInPeriod: toClean.get(t.address)?.inPeriod ?? 0,
           lastMs: t.lastMs,
           accountIds: this.mail.accountsOf(t.address, since),
           protected: this.mail.isPerson(t.address),
@@ -492,6 +493,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
       ...(stopped ? { stopped: true } : {}),
       ...(error ? { error } : {}),
       ...(entry !== null && (done > 0 || choicesSaved) ? { undoToken: logToken(entry), undoCount: done } : {}),
+      ...(done > 0 ? { unsure: this.actions.unanswered(new Set([entry!])) } : {}),
       ...(entry !== null && done > 0 ? { logId: entry } : {}),
       ...(choicesSaved !== undefined ? { choicesSaved } : {}),
     };
@@ -510,12 +512,12 @@ export class SendersService implements SendersApi, ChangeWatcher {
     if (choices) this.choices.takeBack(choices);
     this.log.dropIfEmpty(id);
     if (res.restored === 0 && !choices) {
-      if (res.later > 0) {
+      if (res.later + res.unsure > 0) {
         throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
       }
       throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
     }
-    return { restored: res.ids, asked: res.asked, gone: res.gone, later: res.later };
+    return { restored: res.ids, asked: res.asked, gone: res.gone, later: res.later, unsure: res.unsure };
   }
 
   async searchServer(req: CleanupServerReq): Promise<CleanupServerRes> {

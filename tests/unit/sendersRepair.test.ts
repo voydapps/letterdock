@@ -61,7 +61,7 @@ describe.each(['the damaged file', 'the backup'] as const)('after a repair from 
     b.add('a', 'INBOX', { ...mail('brought back'), ...later });
     await b.engine.senders.choices.passAll();
     expect(inFolder('INBOX')).toEqual(['brought back']);
-    expect(await b.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0 });
+    expect(await b.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0, unsure: 0 });
     expect([inFolder('INBOX'), inFolder('Projects'), inFolder('Trash')]).toEqual([['brought back', 'filed'], ['project'], ['taken']]);
     await b.engine.senders.choices.passAll();
     expect(inFolder('INBOX')).toEqual(['brought back', 'filed']);

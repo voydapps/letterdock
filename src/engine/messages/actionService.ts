@@ -20,13 +20,14 @@ import type {
 } from '../../shared/ipc';
 import { UNDO_MAX_STEPS, UNDO_WINDOW_MS } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
+import { messageKey } from '../../shared/messageKey';
 import { findProviderByHost } from '../../shared/providers';
 import type { Statement } from 'better-sqlite3';
 import type { ImapFlow } from 'imapflow';
 import { pendingTotal, type EngineContext, type PendingOpsApi } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import { FolderOps } from '../folders/folderOps';
-import type { MessageRow } from '../db/repos/messageRepo';
+import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
 import { rowKey } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
@@ -85,6 +86,8 @@ export interface MoveEntry {
   snoozedUntil?: number | null;
   /** Undo could not look for it properly (offline, no answer): it may still be there. */
   unsure?: boolean;
+  /** ... because the account was offline. */
+  offline?: boolean;
 }
 
 /** Who changed the messages: the user, the app (rules, snooze, clean-up), or an undo. */
@@ -212,6 +215,16 @@ export class ActionService implements PendingOpsApi {
     return this.queue.count(accountId);
   }
 
+  /** Moves that were sent, but the server did not answer: of these clean-ups, or of these messages. */
+  unanswered(of: ReadonlySet<number>, by: 'logId' | 'msgId' = 'logId'): number {
+    let n = 0;
+    for (const o of this.queue.moveOps()) {
+      const id = o.p[by];
+      if (id !== undefined && of.has(id) && o.p.sent && !o.inFlight) n++;
+    }
+    return n;
+  }
+
   messageIdsWithFlagOps(accountId: string): Set<number> {
     return this.queue.messageIdsWithFlagOps(accountId);
   }
@@ -257,6 +270,39 @@ export class ActionService implements PendingOpsApi {
   movingInto(accountId: string, folderId: FolderId): Set<number> {
     const out = new Set<number>();
     for (const o of this.queue.forAccount(accountId)) if (o.kind === 'move' && o.p.destFolderId === folderId) out.add(o.p.msgId);
+    return out;
+  }
+
+  leaving(accountId: string, folderId: FolderId, uv: number, rows: readonly HeaderInput[]): Set<number> {
+    const out = new Set<number>();
+    const uids = new Set(rows.map((r) => r.uid));
+    /** Moves that do not know the number: the folder was rebuilt, or a move in front of them is not over. */
+    const open: MoveOp[] = [];
+    for (const o of this.queue.forAccount(accountId)) {
+      if (o.kind !== 'move' || o.p.srcFolderId !== folderId || o.p.srcPath !== undefined) continue;
+      if (o.p.origUid === null || o.p.srcUv !== uv) open.push(o);
+      else if (uids.has(o.p.origUid)) out.add(o.p.origUid);
+    }
+    if (open.length === 0) return out;
+    const byKey = new Map<string, number[]>();
+    for (const r of rows) {
+      if (out.has(r.uid)) continue;
+      const key = `${messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject })}|${r.dateMs}`;
+      const l = byKey.get(key);
+      if (l) l.push(r.uid);
+      else byKey.set(key, [r.uid]);
+    }
+    this.queue.atomic(() => {
+      for (const o of open) {
+        // One mail for one move: of two that look the same, the other one stays.
+        const uid = byKey.get(`${o.p.key}|${o.p.date}`)?.pop();
+        if (uid === undefined) continue;
+        out.add(uid);
+        if (o.inFlight || o.p.after !== undefined) continue;
+        o.p = { ...o.p, origUid: uid, srcUv: uv };
+        this.queue.persistPayload(o);
+      }
+    });
     return out;
   }
 
@@ -564,7 +610,7 @@ export class ActionService implements PendingOpsApi {
     if (at === null) {
       this.ctx.messages.deleteById(row.id);
       removed.push(row.id);
-      this.fetchAgain(folder, row);
+      this.fetchAgain(folder, mailId(row));
       return;
     }
     const dup = this.ctx.messages.idAt(folder.id, at);
@@ -591,9 +637,9 @@ export class ActionService implements PendingOpsApi {
   /** Mail to read from the server again, by folder. */
   private toFetch = new Map<FolderId, { accountId: string; mails: MailId[] }>();
 
-  /** `row` null: only a sync of the folder. */
-  private fetchAgain(folder: FolderRow, row: MessageRow | null): void {
-    const mails = row ? [mailId(row)] : [];
+  /** `mail` null: only a sync of the folder. */
+  private fetchAgain(folder: FolderRow, mail: MailId | null): void {
+    const mails = mail ? [mail] : [];
     const cur = this.toFetch.get(folder.id);
     if (cur) cur.mails.push(...mails);
     else {
@@ -640,7 +686,7 @@ export class ActionService implements PendingOpsApi {
       `SELECT m.* FROM message m JOIN folder f ON f.id = m.folder_id
         WHERE m.message_id = ? AND m.account_id = ? AND m.folder_id <> ? AND m.date_ms = ? AND m.size IS ?
           AND m.flag_deleted = 0 AND m.flag_draft = 0
-          AND m.uid > 0 AND (f.role IS NULL OR f.role IN ('inbox','archive','all','flagged'))`,
+          AND (f.role IS NULL OR f.role IN ('inbox','archive','all','flagged'))`,
     );
     return this.copiesStmt.all(row.message_id, row.account_id, row.folder_id, row.date_ms, row.size) as MessageRow[];
   }
@@ -661,13 +707,6 @@ export class ActionService implements PendingOpsApi {
     this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
     for (const r of rows) touched.add(r.folder_id);
     this.ctx.hub.changed({ folderIds: [...new Set(rows.map((r) => r.folder_id))], added: ids });
-  }
-
-  /** The same for moves that ended without a cancel or a refusal of the whole batch. */
-  private showCopiesOf(ops: readonly MoveOp[]): void {
-    const touched = new Set<FolderId>();
-    for (const o of ops) this.showCopies(o.p.copies, touched);
-    for (const f of touched) this.ctx.folders.recomputeCounts(f);
   }
 
   /**
@@ -809,7 +848,9 @@ export class ActionService implements PendingOpsApi {
           }
           moves.push({ row: original, from: visible, to: dest });
           // Merge with a move that waits: "A to B, then B to C" is "A to C", and "back to A" is nothing at all.
-          const waiting = last && !this.mustStay(last) ? last : undefined;
+          // A clean-up goes behind it: a flag that was set on another device can still keep the mail, and then it
+          // must be where the user was putting it.
+          const waiting = last && !this.mustStay(last) && opts.logId === undefined ? last : undefined;
           if (waiting && dest.id === waiting.p.srcFolderId) {
             this.cancelMove(row, waiting, touched, removed);
             updated.push(row.id);
@@ -1336,7 +1377,7 @@ export class ActionService implements PendingOpsApi {
               // when its folder is about to be deleted, Trash is the safe place.
               holdFlagged: op.p.logId !== undefined && op.p.srcPath === undefined,
               // The user wants it somewhere else by now: only find out what became of the first try.
-              onlyLook: op.p.srcPath === undefined && this.queue.behind(op) !== undefined,
+              onlyLook: op.p.srcPath === undefined && this.queue.behind(op) !== undefined && this.queue.behind(op)!.p.logId === undefined,
             })),
             beforeSend: (mark, items) =>
               this.queue.atomic(() => {
@@ -1482,6 +1523,7 @@ export class ActionService implements PendingOpsApi {
           refused.push(op.p.msgId);
           error ??= out.error;
         }
+        if (!found && src) this.fetchAgain(src, { accountId, mid: op.p.mid, key: op.p.key, date: op.p.date, size: op.p.size });
         if (!row) continue;
         // It was to be deleted for good after the move: that does not happen either.
         const deletes = this.queue.waiting(accountId, row.id, 'delete');
@@ -1614,13 +1656,14 @@ export class ActionService implements PendingOpsApi {
       keep(left);
       throw e;
     }
-    const later = r.lost.filter((e) => e.unsure);
-    keep(later);
+    const open = r.lost.filter((e) => e.unsure);
+    keep(open);
     if (r.restored.length > 0) {
-      const gone = r.elsewhere.length + r.lost.length - later.length;
-      return { restored: r.restored, asked: r.restored.length + gone + later.length, gone, later: later.length };
+      const gone = r.elsewhere.length + r.lost.length - open.length;
+      const later = open.filter((e) => e.offline).length;
+      return { restored: r.restored, asked: r.restored.length + gone + open.length, gone, later, unsure: open.length - later };
     }
-    if (later.length > 0) {
+    if (open.length > 0) {
       throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
     }
     throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
@@ -1719,6 +1762,7 @@ export class ActionService implements PendingOpsApi {
       if (left.length > 0) await breathe();
     }
     if (snoozed) this.onSnoozeRestored?.();
+    for (const e of lost) if (e.unsure) e.offline = !this.canRun(e.accountId);
     return { restored, elsewhere, lost };
   }
 

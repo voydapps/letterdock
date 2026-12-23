@@ -640,6 +640,11 @@ export interface JobProgress {
   /** With `finished`: one token that undoes everything the job moved, and how many messages it puts back. */
   undoToken?: string;
   undoCount?: number;
+  /**
+   * With `finished`, after moving mail: of `done`, messages whose move was sent but not answered by the server.
+   * Letterdock looks again by itself. (Moves that only wait for their turn or for the connection do not count.)
+   */
+  unsure?: number;
   /** `cleanup.run`: its entry in the History, when messages were moved. */
   logId?: number;
   /** `cleanup.run` with a `choice`: for how many senders it was saved (0 after a Stop or an error). */
@@ -671,11 +676,10 @@ export interface SenderRow {
   /** Mail received in the period, also what is in Trash by now. One mail that Gmail shows in several folders counts once. */
   mail: number;
   neverOpened: number;
-  /**
-   * What "Clean up" would move now with the same `period`: the `count` of `cleanup.preview` for this sender,
-   * and what `cleanup.run` moves.
-   */
+  /** What "Clean up" would move now (any date). */
   toClean: number;
+  /** The same for the `period` of the request: the `count` of `cleanup.preview`, and what `cleanup.run` moves. */
+  toCleanInPeriod: number;
   /** Date of the newest mail in the period; 0 for a sender that is listed only because it has a choice. */
   lastMs: EpochMs;
   /** At most 20. */
@@ -813,7 +817,9 @@ export interface CleanupLogEntry {
    * Of `count`: an undo was asked for, but it is not sure yet where they are (offline, or the server did not put
    * them back). They can be undone again. Of `count`, everything else is still in Trash.
    */
-  later: number;
+  unsure: number;
+  /** Of `count`: messages that an undo had to put back so far (0 = never undone) = `restored` + `gone` + `unsure`. */
+  asked: number;
   /** Nothing is left to put back. */
   undone: boolean;
 }
@@ -823,15 +829,17 @@ export interface CleanupLogRes {
   /** Messages cleaned today that were not put back ("12 cleaned today"). */
   today: number;
 }
-/** `asked` = `restored` + `gone` + `later`. */
+/** `asked` = `restored` + `gone` + `later` + `unsure`. Undo works again for `later` and `unsure`. */
 export interface CleanupUndoRes {
   /** Messages this undo had to put back (not those that an earlier undo of the same entry put back). */
   asked: number;
   restored: number;
   /** Not in Trash any more. */
   gone: number;
-  /** Could not be looked up now (offline). Undo works again later. */
+  /** The account is offline: they can be restored when it is online. */
   later: number;
+  /** Online, but the server did not say where they are. */
+  unsure: number;
 }
 /** How to unsubscribe from one sender in one account, from its newest mail with the headers. */
 export interface SenderUnsubscribe {
@@ -855,16 +863,19 @@ export interface UndoRes {
   /** Messages moved back (ids are the same as before the action). */
   restored: MessageId[];
   /**
-   * For moved mail always there, and `asked` = `restored.length` + `gone` + `later`. Missing after an undo of
-   * pin, snooze or mute.
+   * For moved mail always there, and `asked` = `restored.length` + `gone` + `later` + `unsure`. Missing after an
+   * undo of pin, snooze or mute.
    *   asked : messages this undo had to put back.
    *   gone  : not found where the action put them (moved on or deleted since).
-   *   later : not sure yet (offline, no answer from the server). The same token works again for these.
+   *   later : the account is offline: they can be restored when it is online.
+   *   unsure: online, but the server did not say where they are.
+   * The same token works again for `later` and `unsure`.
    * When not one message came back the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
    */
   asked?: number;
   gone?: number;
   later?: number;
+  unsure?: number;
 }
 /** Mark everything in a scope as read. `account` = every folder of one account. */
 export type MarkAllReadScope = ListScope | { kind: 'account'; accountId: AccountId };

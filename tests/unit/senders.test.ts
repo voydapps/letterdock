@@ -298,7 +298,7 @@ describe('the History', () => {
     const [x, y] = [1, 2].map((i) => box.add('a', 'INBOX', news({ messageId: `<${i}@x>` })));
     const end = await run();
     await box.call('messages.apply', { messageIds: [x], action: { type: 'move', destFolderId: box.folder('a', 'Projects') } });
-    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 1, gone: 1, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 1, gone: 1, later: 0, unsure: 0 });
     expect(rows().find((r) => r.id === x)!.folder_id).toBe(box.folder('a', 'Projects'));
     expect(roleOf(y!)).toBe('inbox');
   });
@@ -320,7 +320,7 @@ describe('the History', () => {
 
     // Another engine on the same database.
     const again = offlineMailbox({ now: () => t, db: box.db });
-    expect(await again.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 60, restored: 60, gone: 0, later: 0 });
+    expect(await again.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 60, restored: 60, gone: 0, later: 0, unsure: 0 });
     expect(rows().filter((r) => r.role === 'inbox')).toHaveLength(60);
     t += 31 * DAY;
     again.add('a', 'INBOX', { uid: 99_999, dateMs: t, internalMs: t }); // the server confirms the date
@@ -362,7 +362,7 @@ describe('senders.list', () => {
     box.add('a', 'INBOX', { from: { name: 'Me', address: 'ME@a.example' }, dateMs: t });
     const all = await list();
     expect(all.items).toMatchObject([
-      { address: NEWS, name: 'News Weekly', mail: 3, neverOpened: 2, toClean: 2, lastMs: t - 1000, accountIds: ['a', 'g'], protected: false, newsletter: true, choice: null },
+      { address: NEWS, name: 'News Weekly', mail: 3, neverOpened: 2, toClean: 2, toCleanInPeriod: 2, lastMs: t - 1000, accountIds: ['a', 'g'], protected: false, newsletter: true, choice: null },
     ]);
     expect((await list({ period: '30' })).items).toMatchObject([{ mail: 2, neverOpened: 2, newsletter: false }]);
     // Emptying Trash does not change the numbers.
@@ -592,7 +592,7 @@ describe('choices for the next mail', () => {
     await setChoice({ mode: 'trash' });
     const id = await arrive('a');
     const entry = (await history()).items[0]!;
-    expect(await box.call('cleanupLog.undo', { id: entry.id })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: entry.id })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0, unsure: 0 });
     await pass();
     expect(roleOf(id)).toBe('inbox');
     // The next one starts a new entry: the undone one is closed.

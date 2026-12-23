@@ -3,6 +3,7 @@ import type { ImapFlow } from 'imapflow';
 import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
+import { withoutLeaving } from './leaving';
 import { fillSnippets } from './snippets';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
 import {
@@ -85,10 +86,11 @@ export function learnContacts(ctx: EngineContext, addedIds: number[]): void {
 function upsertFetched(
   ctx: EngineContext,
   folder: FolderRow,
+  uv: number,
   fetched: FetchedLike[],
 ): { added: number[]; updated: number[] } {
   const r = ctx.messages.upsertHeaders(
-    fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m)),
+    withoutLeaving(ctx, folder, uv, fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
   );
   if (folder.role === 'drafts' && ctx.drafts && r.added.length > 0) {
     const gone = new Set(ctx.drafts.reconcile(folder.id, r.added));
@@ -186,7 +188,7 @@ async function initialSync(
   let done = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const fetched = await fetchHeaders(client, batch);
-    const { added, updated } = upsertFetched(ctx, folder, fetched);
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), fetched);
     learnContacts(ctx, added);
     res.added.push(...added);
     res.updated.push(...updated);
@@ -256,7 +258,7 @@ async function incrementalSync(
         uid: true,
       })) as unknown as FetchedLike[]
     ).filter((m) => m.uid >= fromUid);
-    const { added, updated } = upsertFetched(ctx, folder, rows);
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);
     res.added.push(...added);
@@ -383,7 +385,7 @@ export async function loadOlder(
   let fetched = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const rows = await fetchHeaders(client, batch);
-    const { added, updated } = upsertFetched(ctx, folder, rows);
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     fetched += added.length;
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);

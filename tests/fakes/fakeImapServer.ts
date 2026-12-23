@@ -35,7 +35,7 @@ export interface FakeImapOptions {
   /** Hoodiecrow plugins; defaults to a typical modern server (IDLE, CONDSTORE, MOVE, ...). */
   plugins?: string[];
   inbox?: SeedMessage[];
-  /** Extra seed messages per folder path (the folder must exist in the default layout). */
+  /** Seed messages per folder path. A name that is not in the default layout is a folder of the user. */
   folders?: Record<string, SeedMessage[]>;
   /** Adds a top-level "All Mail" folder with the \All special use (Gmail-like layout). */
   gmailLayout?: boolean;
@@ -187,6 +187,7 @@ function buildStorage(o: FakeImapOptions): Record<string, unknown> {
     Archive: f('\\Archive', extra['Archive']),
     Projects: f(null, extra['Projects']),
   };
+  for (const [name, list] of Object.entries(extra)) if (!all[name] && name !== 'All Mail') all[name] = f(null, list);
   for (const name of o.omitFolders ?? []) delete all[name];
   return {
     INBOX: seed(o.inbox),

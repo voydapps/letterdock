@@ -15,6 +15,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { withoutLeaving } from '../imap/leaving';
 import { fetchedToHeader } from '../imap/parse';
 import { uidsAreValid } from '../imap/findByMessageId';
 import { fetchHeaders, learnContacts } from '../imap/syncFolder';
@@ -369,7 +370,7 @@ export class SearchService {
     for (const part of chunk(missing, 100)) {
       const fetched = await fetchHeaders(c, part);
       const res = this.ctx.messages.upsertHeaders(
-        fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m)),
+        withoutLeaving(this.ctx, folder, Number(mb.uidValidity), fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
       );
       learnContacts(this.ctx, res.added);
       added.push(...res.added);

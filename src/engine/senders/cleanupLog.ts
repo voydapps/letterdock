@@ -213,11 +213,11 @@ export class CleanupLog {
     const rows = this.ctx.db
       .prepare(
         `SELECT l.*, EXISTS (SELECT 1 FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0) AS open,
-                (SELECT COUNT(*) FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0 AND i.tried = 1) AS later
+                (SELECT COUNT(*) FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0 AND i.tried = 1) AS unsure
            FROM cleanup_log l WHERE count > 0 ${at ? 'AND (ts < @ts OR (ts = @ts AND id < @id))' : ''}
           ORDER BY ts DESC, id DESC LIMIT @limit`,
       )
-      .all({ limit: limit + 1, ...(at ? { ts: at.ts, id: at.id } : {}) }) as (LogRow & { open: number; later: number })[];
+      .all({ limit: limit + 1, ...(at ? { ts: at.ts, id: at.id } : {}) }) as (LogRow & { open: number; unsure: number })[];
     const items = rows.slice(0, limit).map(
       (r): CleanupLogEntry => ({
         id: r.id,
@@ -231,7 +231,8 @@ export class CleanupLog {
         count: r.count,
         restored: r.restored,
         gone: r.gone,
-        later: r.later,
+        unsure: r.unsure,
+        asked: r.restored + r.gone + r.unsure,
         // Not from the numbers: the mail of a removed account is not listed any more.
         undone: r.open === 0,
       }),
@@ -290,22 +291,21 @@ export class CleanupLog {
       const mark = this.ctx.db.prepare('UPDATE cleanup_item SET state = ? WHERE id = ?');
       const count = this.ctx.db.prepare('UPDATE cleanup_log SET restored = restored + ?, gone = gone + ? WHERE id = ?');
       const r = await this.actions.moveBack(left, (back) => {
-        for (const e of back) mark.run(1, itemOf.get(e));
-        count.run(back.length, 0, id);
+        count.run(back.reduce((n, e) => n + mark.run(1, itemOf.get(e)).changes, 0), 0, id);
       }, id);
       // A message that is not found only counts as gone when the server could be asked for it.
-      const gone = [...r.elsewhere, ...r.lost.filter((e) => !e.unsure)];
-      if (gone.length > 0) {
-        this.ctx.db.transaction(() => {
-          for (const e of gone) mark.run(2, itemOf.get(e));
-          count.run(0, gone.length, id);
-        })();
-      }
-      const later = [...r.lost.filter((e) => e.unsure).map((e) => itemOf.get(e)!), ...nowhere];
+      // An item that is not there any more was held back or refused while this waited: it was never moved at all.
+      let gone = 0;
+      this.ctx.db.transaction(() => {
+        for (const e of [...r.elsewhere, ...r.lost.filter((x) => !x.unsure)]) gone += mark.run(2, itemOf.get(e)).changes;
+        if (gone > 0) count.run(0, gone, id);
+      })();
+      const open = r.lost.filter((e) => e.unsure);
       const tried = this.ctx.db.prepare('UPDATE cleanup_item SET tried = 1 WHERE id = ?');
-      this.ctx.db.transaction(() => later.forEach((i) => tried.run(i)))();
-      const n = { restored: r.restored.length, gone: gone.length, later: later.length };
-      return { ids: r.restored, asked: n.restored + n.gone + n.later, ...n };
+      this.ctx.db.transaction(() => [...open.map((e) => itemOf.get(e)!), ...nowhere].forEach((i) => tried.run(i)))();
+      const later = open.filter((e) => e.offline).length;
+      const n = { restored: r.restored.length, gone, later, unsure: open.length - later + nowhere.length };
+      return { ids: r.restored, asked: n.restored + n.gone + n.later + n.unsure, ...n };
     } finally {
       this.running.delete(id);
       this.changed();

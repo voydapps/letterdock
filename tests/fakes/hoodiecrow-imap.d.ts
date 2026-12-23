@@ -14,6 +14,8 @@ declare module 'hoodiecrow-imap' {
   }
   export interface HoodiecrowConnection {
     socket?: { destroy(): void };
+    /** Removes messages at once and tells every connection. */
+    expungeSpecificMessages(mailbox: HoodiecrowMailbox, which: (m: HoodiecrowMessage) => boolean): void;
     send(response: unknown, description: string, parsed: unknown, data: unknown): void;
   }
   export interface HoodiecrowServer {

@@ -6,6 +6,7 @@ import { toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { searchUids, uidsAreValid } from '../imap/findByMessageId';
+import { withoutLeaving } from '../imap/leaving';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from '../imap/parse';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, FETCH_BATCH, toSequenceSet } from '../imap/syncDiff';
@@ -85,7 +86,7 @@ export class ServerSearch {
       const rows = (await fetchHeaders(c, part))
         .map((m) => fetchedToHeader(folder.account_id, folder.id, m))
         .filter((h) => wanted.has(senderAddress(h.from?.address)));
-      const { added } = this.ctx.messages.upsertHeaders(rows);
+      const { added } = this.ctx.messages.upsertHeaders(withoutLeaving(this.ctx, folder, Number(mb.uidValidity), rows));
       found += added.length;
       learnContacts(this.ctx, added);
       this.tell(folder.id, added);

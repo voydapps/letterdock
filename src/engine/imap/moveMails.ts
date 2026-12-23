@@ -240,20 +240,17 @@ export async function moveMails<T extends MoveItem>(
       }
     }
     if (src) await openBox(c, o.from);
-    if (twice.length > 0) await remove(twice);
+    // A flag that was set since the copy was made is only on the first one: that one stays, and so does the copy.
+    const flagged = await flaggedOf(twice);
+    for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
+    const rest = twice.filter((i) => !flagged.has(i));
+    if (rest.length > 0) await remove(rest);
   }
   if (!src || open().length === 0) return res;
 
   // 3. Mail that has to stay.
   for (const i of open()) if (i.onlyLook) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'looked' });
-  const hold = open().filter((i) => i.holdFlagged);
-  if (hold.length > 0) {
-    const flagged = new Set<number>();
-    for (const part of chunk(hold.map((i) => at.get(i)!), BATCH)) {
-      for (const u of await search(c, { uid: toSequenceSet(part), flagged: true })) flagged.add(u);
-    }
-    for (const i of hold) if (flagged.has(at.get(i)!)) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
-  }
+  for (const i of await flaggedOf(open())) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
 
   // 4. Send.
   let created = false;
@@ -305,6 +302,16 @@ export async function moveMails<T extends MoveItem>(
     const error = refusal(c, o.what, f, o.log);
     for (const i of open()) res.of.set(i, no(i, error));
     return res;
+  }
+
+  /** Mail in the source folder that must stay there because it is flagged on the server. */
+  async function flaggedOf(items: readonly T[]): Promise<Set<T>> {
+    const hold = items.filter((i) => i.holdFlagged);
+    const uids = new Set<number>();
+    for (const part of chunk(hold.map((i) => at.get(i)!), BATCH)) {
+      for (const u of await search(c, { uid: toSequenceSet(part), flagged: true })) uids.add(u);
+    }
+    return new Set(hold.filter((i) => uids.has(at.get(i)!)));
   }
 
   function no(i: T, e: AppException): MoveOutcome {

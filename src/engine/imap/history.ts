@@ -8,6 +8,7 @@ import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { attachmentDir } from '../messages/bodyCache';
+import { withoutLeaving } from './leaving';
 import { fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, FETCH_BATCH } from './syncDiff';
 import { addSnippets, answered, fetchHeaders, learnContacts } from './syncFolder';
@@ -97,7 +98,7 @@ export async function widenFolder(
     if (cancelled()) return fetched;
     const rows: FetchedLike[] = await fetchHeaders(client, batch);
     const { added, updated } = ctx.messages.upsertHeaders(
-      rows.map((m) => fetchedToHeader(folder.account_id, folder.id, m)),
+      withoutLeaving(ctx, folder, Number(mb.uidValidity), rows.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
     );
     fetched += added.length;
     learnContacts(ctx, added);

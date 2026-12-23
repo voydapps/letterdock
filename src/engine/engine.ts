@@ -276,8 +276,8 @@ export function createEngine(opts: EngineOptions): Engine {
     'cleanupLog.list': (r) => senders.log.list(r),
     'cleanupLog.items': (r) => senders.log.items(r.id),
     'cleanupLog.undo': async (r) => {
-      const { asked, restored, gone, later } = await senders.log.undo(r.id);
-      return { asked, restored, gone, later };
+      const { asked, restored, gone, later, unsure } = await senders.log.undo(r.id);
+      return { asked, restored, gone, later, unsure };
     },
     'unsubscribe.info': (r) => unsubscribe.info(r.messageId),
     'unsubscribe.forgetHistory': () => unsubscribe.forgetHistory(),

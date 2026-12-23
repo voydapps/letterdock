@@ -5,7 +5,7 @@ import type { ContactService } from './contacts/contactService';
 import type { Db } from './db/connection';
 import type { AccountRepo } from './db/repos/accountRepo';
 import type { FolderRepo, FolderRow, ListedFolder } from './db/repos/folderRepo';
-import type { MessageRepo, MessageRow } from './db/repos/messageRepo';
+import type { HeaderInput, MessageRepo, MessageRow } from './db/repos/messageRepo';
 import type { ConnTimings } from './imap/connTimings';
 import type { Logger } from './logger';
 import type { PrefetchResult } from './messages/prefetch';
@@ -177,6 +177,8 @@ export interface PendingOpsApi {
   ): { path: string | null; uid: number | null; uv: number | null; sure: boolean; destPath: string | null; inFlight: boolean } | undefined;
   /** Messages on their way into this folder: they have no number there yet. */
   movingInto?(accountId: string, folderId: number): Set<number>;
+  /** Which of these headers of a folder are mail whose move out of it waits (their uids). A move learns the new number. */
+  leaving?(accountId: string, folderId: number, uv: number, rows: readonly HeaderInput[]): Set<number>;
   /** These folders are gone from the server; their rows are about to be removed. */
   foldersGone?(accountId: string, folders: FolderRow[]): void;
 }

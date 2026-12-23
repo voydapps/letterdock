@@ -145,9 +145,10 @@ describe('the Senders page, the dialog and the job show the same number', () => 
     inbox('marked', { flags: flagged });
     const row = (await box.call<SendersListRes>('senders.list', { period, sort: 'mail', chip: 'all' })).items[0]!;
     const p = await preview({ period });
-    expect(row.toClean).toBe({ 30: 2, 90: 4, all: 6 }[period]);
-    expect(p.total).toBe(row.toClean);
-    expect(await run({ period, asOf: p.asOf })).toMatchObject({ done: row.toClean });
+    expect(row.toClean).toBe(6); // any date
+    expect(row.toCleanInPeriod).toBe({ 30: 2, 90: 4, all: 6 }[period]);
+    expect(p.total).toBe(row.toCleanInPeriod);
+    expect(await run({ period, asOf: p.asOf })).toMatchObject({ done: row.toCleanInPeriod });
   });
 
   it('also when the dialog was open while a mail left the period', async () => {
@@ -428,7 +429,7 @@ describe('"Move all from this sender to Trash" (the menu entry of 0.6)', () => {
     expect(where(kept)).toBe('INBOX');
     const [entry] = await history();
     expect(entry).toMatchObject({ kind: 'clean', address: NEWS, count: 2 });
-    expect(await box.call('cleanupLog.undo', { id: entry!.id })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: entry!.id })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0, unsure: 0 });
     expect([one, two].map(where)).toEqual(['INBOX', 'Archive']);
   });
 });
@@ -475,18 +476,18 @@ describe('an undo says what it knows: asked, restored, not found, not sure yet',
     await after();
     const [entry] = await history();
     const res = await box.call<CleanupUndoRes>('cleanupLog.undo', { id: entry!.id });
-    expect(res).toEqual({ asked: 4, restored: 1, gone: 1, later: 2 });
-    expect(await history()).toMatchObject([{ count: 4, restored: 1, gone: 1, later: 2, undone: false }]);
+    expect(res).toEqual({ asked: 4, restored: 1, gone: 1, later: 2, unsure: 0 });
+    expect(await history()).toMatchObject([{ count: 4, restored: 1, gone: 1, unsure: 2, asked: 4, undone: false }]);
     box.add('a', 'Trash', news('Old row'));
     expect(await box.call<UndoRes>('messages.undo', { undoToken: end.undoToken })).toMatchObject({ asked: 2, gone: 0, later: 1 });
-    expect(await history()).toMatchObject([{ restored: 2, gone: 1, later: 1 }]);
+    expect(await history()).toMatchObject([{ restored: 2, gone: 1, unsure: 1, asked: 4 }]);
   });
 
   it('from the undo button', async () => {
     const { ids, after } = await four();
     const { undoToken } = await box.call<ApplyActionRes>('messages.apply', { messageIds: ids, action: { type: 'delete' } });
     await after();
-    expect(await box.call<UndoRes>('messages.undo', { undoToken })).toEqual({ restored: [ids[0]], asked: 4, gone: 1, later: 2 });
+    expect(await box.call<UndoRes>('messages.undo', { undoToken })).toEqual({ restored: [ids[0]], asked: 4, gone: 1, later: 2, unsure: 0 });
     await expect(box.call<UndoRes>('messages.undo', { undoToken })).rejects.toMatchObject({ appError: { retryable: true } });
     for (const n of ['Old row', 'Old row 2']) box.add('a', 'Trash', news(n));
     expect(await box.call<UndoRes>('messages.undo', { undoToken })).toMatchObject({ asked: 2, gone: 0, later: 0 });

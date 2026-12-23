@@ -189,10 +189,10 @@ export class CleanupMail {
   }
 
   /**
-   * How many messages `of(address, { sinceMs }).movable` has, for many senders at once and without reading the mail
-   * table (everything is in idx_msg_from).
+   * How many messages `of(address).movable` and `of(address, { sinceMs }).movable` have, for many senders at once and
+   * without reading the mail table (everything is in idx_msg_from).
    */
-  counts(addresses: readonly string[], sinceMs?: EpochMs): Map<string, number> {
+  counts(addresses: readonly string[], sinceMs?: EpochMs): Map<string, { all: number; inPeriod: number }> {
     const rows = this.ctx.db
       .prepare(
         `WITH hit AS (
@@ -202,12 +202,12 @@ export class CleanupMail {
                   (m.flag_flagged = 1 OR m.pinned_at IS NOT NULL OR m.snoozed_until IS NOT NULL) AS marked
              FROM json_each(?) s CROSS JOIN message m INDEXED BY idx_msg_from ON m.from_addr = s.value COLLATE NOCASE
              JOIN folder f ON f.id = m.folder_id
-            WHERE m.date_ms >= ? AND m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}),
-         mails AS (SELECT address FROM hit GROUP BY address, acc, one, at, size HAVING MAX(marked) = 0 AND MIN(place) < 3)
-         SELECT address, COUNT(*) AS n FROM mails GROUP BY address`,
+            WHERE m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}),
+         mails AS (SELECT address, at FROM hit GROUP BY address, acc, one, at, size HAVING MAX(marked) = 0 AND MIN(place) < 3)
+         SELECT address, COUNT(*) AS n, SUM(at >= ?) AS late FROM mails GROUP BY address`,
       )
-      .all(JSON.stringify(addresses), sinceMs ?? Number.MIN_SAFE_INTEGER) as { address: string; n: number }[];
-    return new Map(rows.map((r) => [r.address, r.n]));
+      .all(JSON.stringify(addresses), sinceMs ?? Number.MIN_SAFE_INTEGER) as { address: string; n: number; late: number }[];
+    return new Map(rows.map((r) => [r.address, { all: r.n, inPeriod: r.late }]));
   }
 
   /**

@@ -253,7 +253,7 @@ describe('moves and the check for missing mail', () => {
     // After some tries the check goes on without it.
     await waitFor('left out', () => check('Projects').then(() => true, () => false));
     expect(here('Projects')).toEqual(['One', 'Three']);
-    await expect(call('folders.delete', { folderId: folder('Projects') })).rejects.toThrow('not seen here yet');
+    await expect(call('folders.delete', { folderId: folder('Projects') })).rejects.toThrow(/not seen here yet.*website of your mail provider/);
     expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
   });
 
@@ -420,6 +420,59 @@ describe('a folder is deleted before its check for missing mail ever ended', () 
     await expect(remove()).rejects.toThrow('cannot check');
     expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
     expect(h!.eventsOfType('folder:conflict')).toMatchObject([{ op: 'delete', reason: 'notChecked' }]);
+  });
+});
+
+describe('a folder change after one that was refused offline', () => {
+  const offline = async () => {
+    await call('system.networkChanged', { online: false });
+    await waitFor('offline', () => h!.engine.sessions.statuses()[0]?.state === 'offline');
+  };
+  const online = async () => {
+    await call('system.networkChanged', { online: true });
+    await sent();
+    await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+    expect(h!.eventsOfType('folder:conflict')).toHaveLength(1);
+  };
+
+  it('delete: the second one works, and nothing old is said', async () => {
+    await boot({ folders: { Projects: [mail('One')] } });
+    await offline();
+    await call('folders.delete', { folderId: folder('Projects') });
+    server!.deliver('Projects', mail('New'));
+    await online();
+    await waitFor('the folder is back', () => here('Projects').length === 2);
+    await call('folders.delete', { folderId: folder('Projects') });
+    expect(server!.raw.getMailbox('Projects')).toBeUndefined();
+  });
+
+  it('rename and Empty Trash: the same', async () => {
+    await boot({ folders: { Projects: [], Trash: [mail('Old')] } });
+    await offline();
+    await call('folders.rename', { folderId: folder('Projects'), newName: 'Work' });
+    server!.rejectCommands(['RENAME']);
+    await online();
+    server!.allowCommands();
+    await call('folders.rename', { folderId: folder('Projects'), newName: 'Work' });
+    expect(server!.raw.getMailbox('Work')).toBeDefined();
+    h!.events.length = 0;
+    await offline();
+    await call('folders.empty', { folderId: folder('Trash') });
+    server!.rejectCommands(['UID STORE']);
+    await online();
+    server!.allowCommands();
+    await call('folders.empty', { folderId: folder('Trash') });
+    expect(on('Trash')).toEqual([]);
+  });
+
+  it('renamed and deleted before it was sent: a refusal reaches the caller', async () => {
+    await boot({ folders: { Projects: [mail('One')] } });
+    server!.deliver('Projects', mail('New'));
+    // (The rename still waits: a folder change before it is held.)
+    h!.engine.actions.queue.addRaw(acc, 'folderRename', { folderId: folder('Projects'), fromPath: 'Projects', toPath: 'Work' });
+    h!.engine.ctx.folders.renamePath(acc, 'Projects', 'Work', '/');
+    await expect(call('folders.delete', { folderId: folder('Work') })).rejects.toThrow('not seen here yet');
+    expect(on('Projects')).toEqual(['New', 'One']);
   });
 });
 

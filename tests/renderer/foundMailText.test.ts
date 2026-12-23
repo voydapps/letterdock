@@ -33,7 +33,7 @@ describe('a folder that was not deleted because it still holds mail', () => {
       reason: 'notEmpty',
     });
     expect(n).toEqual({
-      text: "'Projects' was not deleted: it still holds mail. Open it to look, then try again.",
+      text: "'Projects' was not deleted: it still holds mail. Open it to look, then try again. If you see no new mail there, delete the folder on the website of your mail provider.",
       tone: 'info',
     });
   });
@@ -47,7 +47,7 @@ describe('a folder that was not deleted because it still holds mail', () => {
       reason: 'notChecked',
     });
     expect(n).toEqual({
-      text: "'Projects' was not deleted: Letterdock could not check if it holds mail that you have not seen.",
+      text: "'Projects' was not deleted: Letterdock could not check if it holds mail that you have not seen. Try again when the account is connected. If that does not help, delete the folder on the website of your mail provider.",
       tone: 'info',
     });
   });

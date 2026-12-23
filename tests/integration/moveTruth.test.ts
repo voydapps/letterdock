@@ -1237,6 +1237,34 @@ describe('the server says "not now" to one change', () => {
     expect(conflicts()).toEqual([['create', 'Fresh']]);
   });
 
+  it.each<['create' | 'rename' | 'delete', string]>([
+    ['create', 'Too many requests.'], ['rename', 'Please try again later.'], ['delete', 'Rate limit hit, slow down.'], ['create', 'The mailbox is temporarily unavailable'],
+  ])('a folder change (%s) that is refused only in words ("%s") waits', async (what, text) => {
+    await boot({ folders: { Projects: [] } });
+    server!.rejectNext(['CREATE', 'RENAME', 'DELETE'], { times: 1000, text });
+    await offline();
+    if (what === 'create') await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    else if (what === 'rename') await call('folders.rename', { folderId: folder('Projects'), newName: 'Fresh' });
+    else await call('folders.delete', { folderId: folder('Projects') });
+    await online();
+    await tried();
+    expect([count(), conflicts()]).toEqual([1, []]);
+    server!.allowCommands();
+    await sent();
+    expect([exists('Fresh'), exists('Projects'), conflicts()]).toEqual([what !== 'delete', what === 'create', []]);
+  });
+
+  it.each(['Too many folders.', 'Cannot create "Temporary, Busy" here', 'Mailbox name not allowed, try again with another one', 'too many requests'])('a folder change does not wait for ever ("%s")', async (text) => {
+    await boot({});
+    server!.rejectNext(['CREATE'], { times: 1000, text });
+    await offline();
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    if (text === 'too many requests') h!.engine.actions.queue.forAccount(acc)[0]!.attempts = 20; // (it has waited for some time)
+    await online();
+    await waitFor('told', () => conflicts().length === 1, 5000);
+    expect(count()).toBe(0);
+  });
+
   it('a folder is not deleted while mail that has to come out of it waits', async () => {
     await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')] } });
     server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Archive') });

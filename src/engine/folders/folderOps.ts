@@ -47,6 +47,20 @@ export interface FolderOpsHost {
   kick(accountId: string): void;
 }
 
+/** After this many tries (more than an hour) words alone do not count any more. */
+const MAX_WORD_TRIES = 20;
+
+/**
+ * Does this refusal of a folder change pass? A change that waits holds up every other folder change, so only clear
+ * answers count: "too many folders" does not pass, "too many requests" does.
+ */
+function isNotNow(said: string, tries: number): boolean {
+  const code = /^\[([A-Z-]+)/i.exec(said)?.[1]?.toUpperCase() ?? '';
+  if (/^(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG|THROTTLED)$/.test(code)) return true;
+  if (tries >= MAX_WORD_TRIES || (code !== '' && code !== 'LIMIT')) return false;
+  return /too many (\w+ ){0,2}(requests|commands|operations|connections)|rate.?limit|throttl|(try|retry)( again)? (later|in )|temporarily|temporary (error|failure|problem)|(server|system|mailbox|is|too) busy\b|(server|service) (is )?unavailable/i.test(said);
+}
+
 const leafOf = (path: string, delimiter: string | null): string =>
   delimiter && path.includes(delimiter) ? path.slice(path.lastIndexOf(delimiter) + delimiter.length) : path;
 
@@ -90,7 +104,7 @@ export class FolderOps {
     this.gens.set(accountId, this.gen(accountId) + 1);
   }
 
-  /** The error that made the server refuse this op for good (read once). */
+  /** The error that made the server refuse this op for good (read once). A new change of the folder forgets it. */
   takeError(key: string | number): AppError | undefined {
     const k = String(key);
     const e = this.errors.get(k);
@@ -202,6 +216,7 @@ export class FolderOps {
     const row = this.ctx.db.transaction(() => {
       const r = this.ctx.folders.insertLocal(accountId, { path, name: leaf, delimiter, role });
       this.queue.addRaw(accountId, 'folderCreate', { folderId: r.id, path });
+      this.errors.delete(String(r.id)); // (a row number is given out again)
       return r;
     })();
     this.changed(accountId);
@@ -212,6 +227,7 @@ export class FolderOps {
   /** Rename: the row (and its children) change at once; the server follows. */
   renameLocal(row: FolderRow, newPath: string, leaf: string): void {
     const accountId = row.account_id;
+    this.errors.delete(String(row.id));
     const create = this.waitingCreate(accountId, row.id);
     this.ctx.db.transaction(() => {
       if (create && !create.inFlight) {
@@ -241,8 +257,11 @@ export class FolderOps {
     this.host.kick(accountId);
   }
 
-  /** Delete: the folder and its messages disappear at once; the server follows. */
-  deleteLocal(row: FolderRow): void {
+  /**
+   * Delete: the folder and its messages disappear at once; the server follows.
+   * Returns the key for `takeError`, null = the server has nothing to do.
+   */
+  deleteLocal(row: FolderRow): string | null {
     const accountId = row.account_id;
     const create = this.waitingCreate(accountId, row.id);
     if (create && !create.inFlight) {
@@ -250,9 +269,10 @@ export class FolderOps {
       for (const child of this.localChildren(accountId, row)) this.cancelLocalNew(child);
       this.cancelLocalNew(row);
       this.changed(accountId);
-      return;
+      return null;
     }
     this.host.leaveFolder(row);
+    let key = '';
     this.queue.atomic(() => {
       const last = this.queue.lastFolderOp(accountId);
       let path = row.path;
@@ -264,6 +284,8 @@ export class FolderOps {
         path = last.p.fromPath;
         this.queue.remove(last);
       }
+      key = `del:${accountId}:${path}`;
+      this.errors.delete(key);
       // Empty ops of this folder are pointless now.
       for (const o of this.queue.folderOps(accountId)) {
         if (o.kind === 'folderEmpty' && !o.inFlight && o.p.folderId === row.id) this.queue.remove(o);
@@ -282,6 +304,7 @@ export class FolderOps {
     });
     this.changed(accountId);
     this.host.kick(accountId);
+    return key;
   }
 
   /** A folder that only exists here: forget it, its create and the moves into it. */
@@ -302,6 +325,7 @@ export class FolderOps {
    */
   emptyLocal(row: FolderRow): number {
     const accountId = row.account_id;
+    this.errors.delete(String(row.id));
     const all = this.ctx.messages.idsForFolder(row.id);
     const visible = this.ctx.messages.list({
       scope: { kind: 'folder', folderId: row.id },
@@ -377,9 +401,8 @@ export class FolderOps {
       }
     } catch (e) {
       const err = toAppError(e);
-      // imapflow throws when a folder command is refused, also for a passing reason. Only the codes that say so count:
-      // "too many folders" does not pass, and it would hold up everything.
-      const notNow = err.code === 'SERVER_REJECTED' && /^\[(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG)\]/i.test(err.details ?? '');
+      // (imapflow throws when a folder command is refused, also for a passing reason.)
+      const notNow = err.code === 'SERVER_REJECTED' && isNotNow(err.details ?? '', op.attempts);
       return this.failed(accountId, op, notNow ? { ...err, retryable: true } : err);
     }
   }
@@ -620,7 +643,7 @@ export class FolderOps {
               );
             }
             if (!seen || !here || Number(uidValidity) !== seen.uv || (await this.holdsUnseen(c, { ...seen, here }, uidNext))) {
-              throw no(NOT_EMPTY, 'The folder was not deleted, because it holds mail that you have not seen here yet.');
+              throw no(NOT_EMPTY, 'The folder was not deleted, because it holds mail that you have not seen here yet. Open it to look, then try again. If you see no new mail there, delete it on the website of your mail provider.');
             }
           }
           await c.mailboxClose();

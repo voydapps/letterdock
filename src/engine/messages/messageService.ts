@@ -21,6 +21,7 @@ import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
 import { clearCommandFailure, takeCommandFailure, type Priority } from '../imap/connectionPool';
 import { mapNetworkError } from '../imap/errors';
+import { forgetRowsChecked, rowsCheckedFor } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
@@ -314,8 +315,9 @@ export class MessageService {
       clearCommandFailure(c);
       const mb = await c.mailboxOpen(loc.path, { readOnly: true });
       // (A row on its way to another folder has no UID; `loc.uv` is about the folder it comes from.)
-      const known = loc.uv ?? (row.uid > 0 ? (this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null) : null);
+      const known = loc.uv ?? (row.uid > 0 ? (this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? rowsCheckedFor(this.ctx, row.folder_id)) : null);
       const rebuilt = known !== null && Number(mb.uidValidity) !== known;
+      if (rebuilt) forgetRowsChecked(this.ctx, row.folder_id);
       if (lane === 'background' && loc.uv === null && rebuilt) {
         // The folder was rebuilt on the server since the last sync: the stored uid may now belong to
         // another message. Do not download it; the next sync of the folder rebuilds the rows.

@@ -15,6 +15,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { checkIfRenumbered } from '../imap/rowCheck';
 import { fetchHeaders, learnContacts, upsertFetched } from '../imap/syncFolder';
 import { chunk } from '../imap/syncDiff';
 import { buildMatch, parseQuery, type ParsedQuery } from './queryParser';
@@ -316,7 +317,7 @@ export class SearchService {
     folder: FolderRow,
     criteria: Record<string, unknown>,
   ): Promise<{ ids: number[]; added: number[] }> {
-    await c.mailboxOpen(folder.path, { readOnly: true });
+    await checkIfRenumbered(this.ctx, c, folder, await c.mailboxOpen(folder.path, { readOnly: true }));
     const hits = ((await c.search(criteria as never, { uid: true })) || [])
       .slice()
       .sort((x, y) => y - x)

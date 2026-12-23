@@ -100,7 +100,7 @@ export async function checkStoredRows(
 ): Promise<RowCheck> {
   const rows = ctx.messages.serverRows(folder.id);
   if (rows.length === 0) return { updated: [], removed: [] };
-  const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
+  const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? rowsCheckedFor(ctx, folder.id);
   const sameNumbers = known !== null && known === Number(mb.uidValidity);
 
   // 1. Ask. Nothing is changed before every answer is there.
@@ -261,9 +261,45 @@ export function joinTwins(ctx: EngineContext, folderId: number): number[] {
   return pairs.map((p) => p.id);
 }
 
-/** For a folder that is not synced (All Mail of Gmail): it can hold pinned mail that a search found. */
+// A folder that is not synced (All Mail of Gmail) can hold rows too: archived mail, and mail that a search found.
+// They are checked once (so also after a repair: table kv is not carried over), and again when the server has
+// numbered the folder again. That is noticed where the folder is opened anyway, not by asking at every connect.
+const checkedKey = (folderId: number): string => `rows_checked:${folderId}`;
+
+/** The UIDVALIDITY for which the rows of an unsynced folder were checked, or null. */
+export function rowsCheckedFor(ctx: EngineContext, folderId: number): number | null {
+  const v = ctx.db.prepare('SELECT v FROM kv WHERE k = ?').pluck().get(checkedKey(folderId)) as string | undefined;
+  return v === undefined ? null : Number(v);
+}
+function setRowsChecked(ctx: EngineContext, folderId: number, uidvalidity: number): void {
+  ctx.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(checkedKey(folderId), String(uidvalidity));
+}
+/** The rows are checked again at the next connect. */
+export function forgetRowsChecked(ctx: EngineContext, folderId: number): void {
+  ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(checkedKey(folderId));
+}
+
 export async function checkUnsyncedFolder(ctx: EngineContext, client: ImapFlow, folder: FolderRow): Promise<RowCheck> {
-  return checkStoredRows(ctx, client, folder, await client.mailboxOpen(folder.path, { readOnly: true }));
+  const { exists, uidValidity } = await client.mailboxOpen(folder.path, { readOnly: true });
+  const res = await checkStoredRows(ctx, client, folder, { exists, uidValidity });
+  setRowsChecked(ctx, folder.id, Number(uidValidity));
+  return res;
+}
+
+/** The folder was just opened, and mail will be listed in it: first the rows we have get their new numbers. */
+export async function checkIfRenumbered(
+  ctx: EngineContext,
+  client: ImapFlow,
+  folder: FolderRow,
+  mb: { exists: number; uidValidity: bigint },
+): Promise<void> {
+  if (folder.uidnext !== null) return; // it is synced
+  const known = rowsCheckedFor(ctx, folder.id);
+  const uidvalidity = Number(mb.uidValidity);
+  if (known === uidvalidity) return;
+  if (known !== null) await checkStoredRows(ctx, client, folder, { exists: mb.exists, uidValidity: mb.uidValidity });
+  else if (ctx.messages.minUid(folder.id) !== null) return; // the check after the connect does it
+  setRowsChecked(ctx, folder.id, uidvalidity);
 }
 
 /**

@@ -958,6 +958,11 @@ svg.i.fill {
   border-radius: 2px;
   background: var(--accent);
 }
+/* The mail on screen while other rows are ticked: a tall bar, no selection tint. */
+.row.open::before {
+  height: 36px;
+  margin-top: -18px;
+}
 .row.focus {
   box-shadow:
     inset 0 0 0 2px var(--ring-o),
@@ -1004,6 +1009,8 @@ svg.i.fill {
 .row .slot .cb.checked {
   background: var(--accent);
   border-color: var(--accent);
+  /* A ticked box stays visible without hover: it says what the actions will apply to. */
+  opacity: 1;
 }
 .row .slot .cb svg.i {
   width: 12px;

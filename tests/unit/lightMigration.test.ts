@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 
 describe('migration 013 (light features)', () => {
   it('upgrades a database with mail in it and leaves every message unpinned, unmuted and visible', () => {
@@ -16,7 +16,7 @@ describe('migration 013 (light features)', () => {
              INSERT INTO body (message_pk,text_plain,html,fetched_at,size_bytes) VALUES (1,'t',NULL,1,1);`);
     expect(db.pragma('user_version', { simple: true })).toBe(12);
 
-    expect(migrate(db)).toBe(MIGRATIONS.length);
+    expect(migrate(db)).toBe(LATEST_VERSION);
     const m = db.prepare('SELECT pinned_at, muted, snoozed_until, snooze_returned_at FROM message').get();
     expect(m).toEqual({ pinned_at: null, muted: 0, snoozed_until: null, snooze_returned_at: null });
     expect(db.prepare('SELECT list_headers FROM body').get()).toEqual({ list_headers: null });
@@ -59,7 +59,7 @@ describe('migration 014 (account.in_unified)', () => {
              INSERT INTO message (account_id,folder_id,uid,subject,date_ms,internal_ms) VALUES ('a',1,1,'old mail',5,5);`);
     expect(db.pragma('user_version', { simple: true })).toBe(13);
 
-    expect(migrate(db)).toBe(MIGRATIONS.length);
+    expect(migrate(db)).toBe(LATEST_VERSION);
     expect(db.prepare('SELECT id, in_unified FROM account ORDER BY id').all()).toEqual([
       { id: 'a', in_unified: 1 },
       { id: 'b', in_unified: 1 },

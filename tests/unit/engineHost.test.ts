@@ -37,6 +37,7 @@ const make = () => {
     onEvent: () => undefined,
     handleEngineRequest: async () => undefined,
     onFatal: () => undefined,
+    onDbProblem: async () => ({ action: 'quit' }),
     log: log as never,
   });
   h.start();

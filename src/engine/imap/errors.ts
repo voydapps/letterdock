@@ -1,5 +1,6 @@
 import type { AppError } from '../../shared/ipc';
 import { AppException, isAppError, makeError } from '../../shared/errors';
+import { DISK_FULL_TEXT, isDiskFull, noteDbError } from '../db/dbErrors';
 
 const TLS_CODES = new Set([
   'CERT_HAS_EXPIRED',
@@ -136,6 +137,8 @@ export function classifyLoginError(e: unknown, protocol: 'imap' | 'smtp' = 'imap
 export function mapNetworkError(e: unknown, protocol: 'imap' | 'smtp' = 'imap'): AppError {
   if (e instanceof AppException) return e.appError;
   if (isAppError(e)) return e;
+  noteDbError(e);
+  if (isDiskFull(e)) return makeError('DB_ERROR', DISK_FULL_TEXT, { retryable: true });
   const err = (e ?? {}) as LooseError;
   const code = err.code ?? '';
   // Server reply first (e.g. "[AUTHENTICATIONFAILED] Invalid credentials (Failure)"). Never holds credentials.

@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { migrate, openDatabase } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 import { header, makeAccount, makeCtx } from '../helpers';
 
 describe('migrations', () => {
   it('apply once, set user_version, are idempotent', () => {
     const db = new Database(':memory:');
-    expect(migrate(db)).toBe(MIGRATIONS.length);
-    expect(migrate(db)).toBe(MIGRATIONS.length);
+    expect(migrate(db)).toBe(LATEST_VERSION);
+    expect(migrate(db)).toBe(LATEST_VERSION);
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type IN ('table') ORDER BY name")
       .all()
@@ -33,9 +33,9 @@ describe('migrations', () => {
     migrate(db);
     const next = [
       ...MIGRATIONS,
-      { version: MIGRATIONS.length + 1, sql: 'CREATE TABLE extra (a INTEGER);' },
+      { version: LATEST_VERSION + 1, sql: 'CREATE TABLE extra (a INTEGER);' },
     ];
-    expect(migrate(db, next)).toBe(MIGRATIONS.length + 1);
+    expect(migrate(db, next)).toBe(LATEST_VERSION + 1);
     expect(() => migrate(new Database(':memory:'), [MIGRATIONS[0], MIGRATIONS[0]])).toThrow(
       /Duplicate/,
     );
@@ -57,7 +57,7 @@ describe('migrations', () => {
     bad.forEach((sn, i) => ins.run(i + 1, sn, 'none'));
     ins.run(10, 'Lunch on Friday? Pizza or sushi.', 'none');
     ins.run(11, '<https://claude.ai> kept because the body is cached', 'cached');
-    expect(migrate(db, MIGRATIONS)).toBe(MIGRATIONS.length);
+    expect(migrate(db, MIGRATIONS)).toBe(LATEST_VERSION);
     const rows = db
       .prepare('SELECT uid, snippet, snippet_checked AS c FROM message ORDER BY uid')
       .all() as {
@@ -92,7 +92,7 @@ describe('migrations', () => {
       "INSERT INTO draft_state (draft_id, account_id, mode, message_id, updated_at) VALUES ('d1','a','new','<d@x>',1)",
     ).run();
 
-    expect(migrate(db)).toBe(MIGRATIONS.length);
+    expect(migrate(db)).toBe(LATEST_VERSION);
     const rows = db
       .prepare(
         'SELECT id, attempts, last_error, state, subject, send_after FROM outbox ORDER BY id',
@@ -372,7 +372,7 @@ describe('repos', () => {
       },
       123,
     );
-    expect(ctx.messages.getBody(id)).toEqual({ text: 'hello zebra', html: '<p>hello zebra</p>' });
+    expect(ctx.messages.getBody(id)).toEqual({ text: 'hello zebra', html: '<p>hello zebra</p>', incomplete: false });
     expect(ctx.messages.attachments(id)).toHaveLength(1);
     const [h] = ctx.messages.headers([id]);
     expect(h.bodyCached).toBe(true);

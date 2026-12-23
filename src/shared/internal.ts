@@ -23,6 +23,10 @@ export interface OAuthSessionInfo {
 
 /** Engine asks main (main owns safeStorage). */
 export interface EngineToMainMethods {
+  /** Blocking work starts or ends: the watchdog must be patient (handled by EngineHost). */
+  'engine.longTask': { req: { running: boolean; label: string }; res: void };
+  /** The running engine found damage in the mail database (handled by EngineHost). */
+  'engine.dbProblem': { req: DbProblem; res: void };
   'secrets.getCredential': {
     req: { accountId: string; forceRefresh?: boolean };
     res: Credential;
@@ -38,7 +42,50 @@ export interface EngineToMainMethods {
   };
 }
 
+/** Why the mail database cannot be used (see engine/db/dbErrors.ts). */
+export type DbProblemKind = 'corrupt' | 'newer' | 'missing' | 'full' | 'locked' | 'other';
+
+export interface DbProblem {
+  kind: DbProblemKind;
+  /** Technical text for the log and the small print of the dialog. */
+  detail: string;
+  /** When the newest backup was made (epoch ms), if there is one. */
+  backupAt?: number | null;
+}
+
+/**
+ * What the engine does with the database before it opens it (the user chose it in a dialog).
+ * 'repair': build a new database from what is readable and the newest backup; the old file is moved aside.
+ * 'fresh': the database is gone and the user does not want the backup: start with an empty one.
+ */
+export type DbRecovery = 'repair' | 'fresh';
+
+/** What a repair kept. */
+export interface DbRepairSummary {
+  /** Where the old database file is now. Null when there was none. */
+  movedTo: string | null;
+  /** Date of the backup that filled in for damaged parts (epoch ms), or null when it was not needed. */
+  backupAt: number | null;
+  accounts: number;
+  rules: number;
+  scheduled: number;
+  drafts: number;
+  /** Unsent messages. They wait in the Outbox until the user sends them again. */
+  outbox: number;
+  /** Messages with a pin or a snooze. */
+  marked: number;
+  /** Files of unsent or scheduled messages whose entry was lost, and the folder they were moved to. */
+  looseFiles: number;
+  looseDir: string | null;
+}
+
+export interface EngineInitResult {
+  repaired?: DbRepairSummary;
+}
+
 export interface EngineInit {
+  /** Set after a database problem, when the user chose what to do. */
+  recovery?: DbRecovery;
   dataDir: string;
   settings: AppSettings;
   appVersion: string;
@@ -74,7 +121,9 @@ export interface PreparedAttachment {
 
 /** Main asks the engine (not in the public contract). */
 export interface MainToEngineMethods {
-  'engine.init': { req: EngineInit; res: void };
+  'engine.init': { req: EngineInit; res: EngineInitResult };
+  /** Is the engine alive? Answered as soon as its event loop runs. */
+  'engine.ping': { req: void; res: void };
   'engine.settings': { req: AppSettings; res: void };
   'quit.info': { req: void; res: QuitInfo };
   /** Quitting: send what waits for its undo delay or a retry now, and wait `limitMs` at most. */

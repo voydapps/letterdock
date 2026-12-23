@@ -80,7 +80,8 @@ async function peekGroup(
       const part = own(r.uid);
       if (!buf || id === undefined || !part) continue;
       const truncated = buf.length >= maxLength;
-      const snippet = await snippetOf(part, buf, truncated).catch(() => '');
+      // A server may send more than we asked for.
+      const snippet = await snippetOf(part, buf.subarray(0, maxLength), truncated).catch(() => '');
       if (snippet) got.push({ id, uid: r.uid, snippet });
       else if (
         truncated &&

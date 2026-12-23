@@ -35,6 +35,7 @@ import { relayUndoToMain } from './undoRelay';
 import { APP_NAME, readEnv, resolveAppUserModelId } from './buildConfig';
 import { createComposeWindow } from './composeWindow';
 import { EngineHost } from './engineHost';
+import { DbDialogs } from './dbDialogs';
 import { createEngineBridge } from './engineBridge';
 import { createMainHandlers } from './handlers';
 import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
@@ -389,6 +390,13 @@ async function boot(): Promise<void> {
     reconnect: (accountId) => engineRef!.request('accounts.reconnect', { accountId }),
   });
 
+  const dbDialogs = new DbDialogs({
+    show: (o) => dialog.showMessageBox(o),
+    openUrl: (url) => shell.openExternal(url),
+    showFile: (path) => shell.showItemInFolder(path),
+    quit: () => app.quit(),
+    dataDir,
+  });
   /** What the engine was told about the network (at its start, or by the check below). */
   let engineOnline = true;
   const engine = new EngineHost({
@@ -411,7 +419,12 @@ async function boot(): Promise<void> {
       );
     },
     handleEngineRequest: createEngineBridge({ secrets, tokens, oauth }),
+    onDbProblem: (problem, running) => dbDialogs.problem(problem, running),
+    onSlowStart: (done) => void dbDialogs.slowStart(done),
+    onRepaired: (summary) => void dbDialogs.repaired(summary),
+    watchdog: !isDev,
   });
+  powerMonitor.on('resume', () => engine.resumed());
   engineRef = engine;
   /** Tell the engine something. A failure is logged: nobody waits for the answer. */
   const tellEngine = (channel: string, payload?: unknown): void =>

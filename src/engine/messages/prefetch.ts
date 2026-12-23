@@ -33,6 +33,8 @@ export type PrefetchResult =
   | { kind: 'gone' }
   /** The server said "too many requests" or similar. Pause the account. */
   | { kind: 'rateLimited' }
+  /** The disk is full. Pause the account. */
+  | { kind: 'diskFull' }
   /** The connection broke. The session reconnects and starts the prefetch again. */
   | { kind: 'offline' }
   | { kind: 'error' };
@@ -224,6 +226,7 @@ export class Prefetcher {
           this.skipped.add(key);
           break;
         case 'rateLimited':
+        case 'diskFull':
           this.pause();
           return;
         case 'offline':

@@ -10,6 +10,7 @@ import type {
   SendersListRes,
   UndoRes,
 } from '../../src/shared/ipc';
+import { PART } from '../../src/engine/messages/actionService';
 import { changedIds, FOLDERS, mulberry32, offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
 
 const DAY = 86_400_000;
@@ -177,13 +178,9 @@ describe('cleanup.run', () => {
       { address: NEWS, count: 700, protected: false },
       { address: 'ana@x.example', count: 1, protected: true },
     ]);
-    const off = setInterval(() => {
-      if (box.events.some((e) => e.type === 'job:progress' && e.done > 0)) box.engine.actions.markReplied(ids[0]!, 'answered');
-    }, 0);
+    box.afterFirstPart(() => box.engine.actions.markReplied(ids[0]!, 'answered'));
     const end = await run({ addresses: [NEWS, 'ana@x.example'] });
-    clearInterval(off);
-    expect(end.done).toBeGreaterThan(0);
-    expect(end.done).toBeLessThan(700);
+    expect(end.done).toBe(PART);
     expect(end.total).toBe(end.done);
     expect(roleOf(ana)).toBe('inbox');
     expect(await run({ addresses: ['ana@x.example'], includeProtected: true })).toMatchObject({ done: 1 });
@@ -195,10 +192,7 @@ describe('cleanup.run', () => {
     const ids = Array.from({ length: 600 }, (_, i) => box.add('a', 'INBOX', news({ messageId: `<n${i}@x>` })));
     const label = news({ messageId: '<both@x>' });
     const [inbox, copy] = [box.add('g', 'INBOX', label), box.add('g', 'Projects', label)];
-    let done = false;
-    const wait = setInterval(() => {
-      if (done || !box.events.some((e) => e.type === 'job:progress' && e.done > 0)) return;
-      done = true;
+    box.afterFirstPart(() => {
       const set = (sql: string, id: number) => box.db.prepare(`UPDATE message SET ${sql} WHERE id = ?`).run(id);
       set('flag_flagged = 1', ids[590]!);
       set('pinned_at = 1', ids[591]!);
@@ -206,9 +200,8 @@ describe('cleanup.run', () => {
       set(`folder_id = ${box.folder('a', 'Projects')}`, ids[593]!);
       box.engine.ctx.messages.deleteById(ids[594]!);
       set('pinned_at = 1', copy);
-    }, 0);
+    });
     const end = await run();
-    clearInterval(wait);
     expect(end).toMatchObject({ done: 595, total: 595, failed: 0 });
     expect([590, 591, 592, 593].map((i) => roleOf(ids[i]!))).toEqual(['inbox', 'inbox', 'inbox', null]);
     expect(roleOf(inbox)).toBe('inbox');

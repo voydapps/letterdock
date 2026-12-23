@@ -53,16 +53,6 @@ const synced = (role: 'inbox' | 'sent' = 'inbox', added: number[] = []) =>
   box.engine.senders.afterSync(box.engine.ctx.folders.rowByRole('a', role)!, { added });
 const act = (id: number, action: MessageAction) => box.call<ApplyActionRes>('messages.apply', { messageIds: [id], action });
 const mark = (id: number, column: 'pinned_at' | 'snoozed_until') => box.db.prepare(`UPDATE message SET ${column} = ? WHERE id = ?`).run(t + DAY, id);
-/** Run `fn` once, as soon as `when` is true, between two parts of a job. */
-function once(when: () => boolean, fn: () => void): () => void {
-  const timer = setInterval(() => {
-    if (!when()) return;
-    clearInterval(timer);
-    fn();
-  }, 0);
-  return () => clearInterval(timer);
-}
-
 describe('"Select all" on Gmail, where one message is in several folders', () => {
   const create = (o: object) => box.call<SelectionSnapshot>('selection.create', { unreadOnly: false, grouped: false, ...o });
   const apply = (s: SelectionSnapshot, o: object = {}): Promise<JobProgress> =>
@@ -366,12 +356,8 @@ describe('"Keep only the newest" is checked again when the mail moves', () => {
   it('a clean-up: the newest was deleted during the job, so another one stays', async () => {
     fresh();
     const ids = many(1300);
-    const off = once(
-      () => subjects('Trash').length > 0,
-      () => box.engine.ctx.messages.deleteById(ids[0]!),
-    );
+    box.afterFirstPart(() => box.engine.ctx.messages.deleteById(ids[0]!));
     const end = await run({ keepNewest: true });
-    off();
     expect(subjects('INBOX')).toHaveLength(1);
     expect(end.done).toBe(1298);
   });
@@ -380,12 +366,8 @@ describe('"Keep only the newest" is checked again when the mail moves', () => {
     fresh();
     const ids = many(1300);
     await choose({ mode: 'newest' });
-    const off = once(
-      () => subjects('Trash').length > 0,
-      () => void act(ids[0]!, { type: 'archive' }),
-    );
+    box.afterFirstPart(() => void act(ids[0]!, { type: 'archive' }));
     await pass();
-    off();
     expect(subjects('Archive')).toEqual(['m0']);
     expect(subjects('INBOX')).toHaveLength(1);
   });

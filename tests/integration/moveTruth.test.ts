@@ -821,6 +821,27 @@ describe('an undo said "restored", and the server refused the way back', () => {
     expect(told()).toHaveLength(1);
     await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
   });
+
+  it.each(['delete', 'clean-up'])('pressed again while the same pass still runs: every message is counted once (%s)', async (what) => {
+    await boot({ inbox: [mail('One'), mail('Two'), mail('Other', { from: 'Ana <ana@x.example>' })] });
+    const ids = ['One', 'Two'].map((s) => idOf('INBOX', s));
+    const undoToken = (what === 'delete' ? await act(ids, { type: 'delete' }) : await clean()).undoToken!;
+    await sent();
+    await sync('Trash');
+    server!.rejectNext(['UID MOVE'], { code: 'NOPERM', times: 2 });
+    const hold = server!.holdCommands(['UID STORE']); // (the pass goes on with this one)
+    expect((await undo(undoToken)).restored).toHaveLength(2);
+    await act([idOf('INBOX', 'Other')], { type: 'flag', flagged: true });
+    await waitFor('refused, and the pass still runs', () => hold.held() === 1 && here('Trash').length === 2);
+    expect((await undo(undoToken)).restored).toHaveLength(2);
+    hold.release();
+    await sent();
+    await waitFor('told', () => told().length > 0);
+    expect(told()).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 0 }] }]);
+    expect(await undo(undoToken)).toMatchObject({ asked: 2 });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Other', 'Two'], []]);
+  });
 });
 
 describe('without the MOVE command: the server never lets us delete the first one, also not on the way back', () => {

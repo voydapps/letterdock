@@ -28,6 +28,8 @@
   --flag: #c42b1c;
   --scrim: rgba(0, 0, 0, 0.3);
   --mark: #fff3a3;
+  --av-bg: #e6e6e6;
+  --av-text: #424242;
   --e1: 0 1px 2px rgba(0, 0, 0, 0.1);
   --e2: 0 4px 12px rgba(0, 0, 0, 0.14);
   --e3: 0 8px 28px rgba(0, 0, 0, 0.2), 0 0 2px rgba(0, 0, 0, 0.12);
@@ -67,6 +69,8 @@
   --flag: #ff7b6e;
   --scrim: rgba(0, 0, 0, 0.55);
   --mark: #5c4b00;
+  --av-bg: #474747;
+  --av-text: #ececec;
   --e1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --e2: 0 4px 12px rgba(0, 0, 0, 0.5);
   --e3: 0 8px 28px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.4);
@@ -926,14 +930,14 @@ svg.i.fill {
 .row {
   position: relative;
   height: 100%;
-  padding: 8px 12px 8px 44px;
+  padding: 8px 12px 8px 52px;
   cursor: default;
   outline: none;
 }
 .row::after {
   content: '';
   position: absolute;
-  left: 12px;
+  left: 52px;
   right: 0;
   bottom: 0;
   height: 1px;
@@ -974,19 +978,19 @@ html[data-kb] .msg-scroll:focus .row.focus {
 .row .ud {
   position: absolute;
   left: 4px;
-  top: 14px;
+  top: 18px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--accent);
 }
-/* The tick strip: the whole left 44px of a row ticks; the box is drawn where it always was. */
+/* The tick strip: the whole left 52px of a row ticks. The initials circle sits there; the box takes its place. */
 .row .slot {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: 44px;
+  width: 52px;
 }
 .row .slot .cb {
   position: absolute;
@@ -1010,7 +1014,7 @@ html[data-kb] .msg-scroll:focus .row.focus {
 }
 .row .slot .cb .box {
   position: absolute;
-  left: 24px;
+  left: 22px;
   top: 14px;
   opacity: 0;
   transition: opacity 0.1s;
@@ -1022,9 +1026,63 @@ html[data-kb] .msg-scroll:focus .row.focus {
 }
 /* A ticked box stays visible without hover: it says what the actions will apply to. */
 .row .slot .cb.checked .box,
-.row:hover .slot .cb .box,
 .select-mode .row .slot .cb .box {
   opacity: 1;
+}
+/* The circle and the box swap with no movement: box on hover, on a ticked row, and on every row while ticking. */
+.row .slot .ini {
+  position: absolute;
+  left: 16px;
+  top: 8px;
+  pointer-events: none;
+}
+.row .slot .cb.checked ~ .ini,
+.select-mode .row .slot .ini {
+  visibility: hidden;
+}
+@media (hover: hover) {
+  .row:hover .slot .cb .box {
+    opacity: 1;
+  }
+  .row:hover .slot .ini {
+    visibility: hidden;
+  }
+}
+.row.sel .ini {
+  box-shadow: inset 0 0 0 1px var(--ctrl);
+}
+.row.d-roomy .slot .ini,
+.row.d-compact .slot .ini {
+  top: 14px;
+}
+.row.d-roomy .slot .cb .box,
+.row.d-compact .slot .cb .box {
+  top: 20px;
+}
+/* One sender circle for the whole app (DESIGN-SPEC 0.9 A). Grey for everyone: colour means the account. */
+.ini {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--av-bg);
+  color: var(--av-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+.ini.lg {
+  width: 40px;
+  height: 40px;
+  font-size: 14px;
+}
+@media (forced-colors: active) {
+  .ini {
+    border: 1px solid CanvasText;
+    color: CanvasText;
+  }
 }
 .row .slot .cb:hover .box {
   border-color: var(--accent);
@@ -1070,7 +1128,7 @@ html[data-kb] .msg-scroll:focus .row.focus {
   flex: 1;
 }
 .lhead .hcheck {
-  margin-right: -12px;
+  margin: 0 -2px;
 }
 .lhead-toggle + .hcheck {
   margin-left: -4px;
@@ -1167,20 +1225,16 @@ html[data-kb] .msg-scroll:focus .row.focus {
 .row.d-roomy .snp {
   margin-top: 2px;
 }
-.row.d-comfortable .ud {
-  top: 12px;
-}
-.row.d-roomy .ud {
-  top: 18px;
+.row.d-roomy .ud,
+.row.d-compact .ud {
+  top: 24px;
 }
 /* Compact (56px): two lines only. The snippet is hidden; the badge sits at the end of line 2. */
 .row.d-compact {
   padding-top: 9px;
   padding-bottom: 9px;
 }
-.row.d-compact .ud {
-  top: 15px;
-}
+
 .row .snp {
   align-items: center;
   height: 16px;
@@ -1302,7 +1356,7 @@ mark {
   container-type: inline-size;
 }
 .sel-bar .hcheck {
-  margin-right: -4px;
+  margin: 0 -4px 0 -2px;
 }
 .sel-bar .cntl {
   font-weight: 600;
@@ -1353,10 +1407,27 @@ mark {
   }
 }
 .skel-row {
-  padding: 10px 12px 10px 40px;
+  position: relative;
+  padding: 10px 12px 10px 52px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.skel-row::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  top: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--hover);
+}
+.skel-row.sch {
+  padding-left: 16px;
+}
+.skel-row.sch::before {
+  display: none;
 }
 
 /* ---------- reading ---------- */
@@ -1427,17 +1498,6 @@ mark {
 .rhead {
   display: flex;
   gap: 12px;
-}
-.rhead .av {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--accent-sub);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-weight: 600;
-  flex: none;
 }
 .rhead .who {
   flex: 1;
@@ -3149,17 +3209,6 @@ kbd {
   align-items: center;
   gap: 10px;
   padding: 0 8px 8px;
-}
-.cpop-av {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--accent-sub);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-weight: 600;
 }
 .cpop-who {
   min-width: 0;

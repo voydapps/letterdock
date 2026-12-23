@@ -13,6 +13,7 @@ import {
 import { create } from 'zustand';
 import { Icon, type IconName } from './Icon';
 import { onColor } from '../lib/colors';
+import { initials } from '../lib/format';
 import { useToasts } from '../store/toasts';
 
 // ---------- buttons ----------
@@ -918,5 +919,17 @@ export function ResizeHandle({
         e.preventDefault();
       }}
     />
+  );
+}
+
+/**
+ * The sender circle, one look for the whole app (DESIGN-SPEC 0.9 A). `name` is a display name or an address;
+ * without letters it shows the person icon. Decoration only: the text beside it says who it is.
+ */
+export function Initials({ name, className = '' }: { name: string; className?: string }) {
+  return (
+    <span className={`ini ${className}`} aria-hidden="true">
+      {initials(name) || <Icon name="person" />}
+    </span>
   );
 }

@@ -1,6 +1,6 @@
 import type { Account, MessageBody, MessageHeader } from '../../../../shared/ipc';
-import { AccountBadge } from '../../components/ui';
-import { fullDate, initials, senderName } from '../../lib/format';
+import { AccountBadge, Initials } from '../../components/ui';
+import { fullDate, senderName } from '../../lib/format';
 import { canMakeRuleFrom } from '../rules/ruleActions';
 import { AddressButton, AddressLinks } from '../../components/ContactPopover';
 import { UnsubscribeButton, type UnsubscribeState } from './notices';
@@ -29,7 +29,7 @@ export function HeaderBlock({
   const allowRule = canMakeRuleFrom(header);
   return (
     <div className="rhead">
-      <div className="av" aria-hidden="true">{initials(name)}</div>
+      <Initials name={from?.name?.trim() || from?.address || ''} className="lg" />
       <div className="who">
         <div>
           {from ? (

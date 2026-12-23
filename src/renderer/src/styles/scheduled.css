@@ -309,6 +309,9 @@
 .row.sch {
   padding-left: 16px;
 }
+.row.sch::after {
+  left: 12px;
+}
 .row.sch.d-compact {
   height: 56px;
 }

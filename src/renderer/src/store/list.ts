@@ -65,7 +65,7 @@ export function conversationItem(row: ConversationRow, folderId: number): ListIt
     messageIdHeader: null,
     subject: row.latest.title,
     from: row.latest.from,
-    to: [],
+    to: row.latest.to ?? [],
     cc: [],
     date: row.latest.date,
     snippet: row.latest.snippet,

@@ -8,6 +8,7 @@ import {
   Button,
   EmptyState,
   IconButton,
+  Initials,
   Skeleton,
   openMenuAt,
   useMenu,
@@ -1014,6 +1015,10 @@ export const MessageRow = memo(function MessageRow({
   const outgoing = !conv && (folder?.role === 'sent' || folder?.role === 'drafts' || m.draft);
   // Half-typed text in an old draft ("To: dm") is not a recipient.
   const firstTo = outgoing ? m.to.find((a) => isValidEmail(a.address)) : undefined;
+  // Who the circle stands for: the sender; the recipient for your own mail; in a conversation the newest other sender.
+  const other = conv?.participants.find((p) => !p.isMe);
+  const person = other ?? (conv || outgoing ? (conv ? m.to.find((a) => isValidEmail(a.address)) : firstTo) : m.from);
+  const circle = person ? person.name?.trim() || person.address : '';
   const who = conv
     ? participantText(conv.participants)
     : outgoing
@@ -1094,6 +1099,7 @@ export const MessageRow = memo(function MessageRow({
         >
           <span className="box">{checked ? <Icon name="check" /> : null}</span>
         </button>
+        <Initials name={circle} />
       </span>
       <div className="l1">
         <span className={`snd ${conv ? 'conv' : ''}`} title={conv ? who : outgoing ? undefined : m.from?.address}>

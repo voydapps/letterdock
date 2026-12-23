@@ -148,22 +148,9 @@ html[data-kb] .chead:focus-visible {
   border-radius: 50%;
   background: var(--accent);
 }
-.cav {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--accent-sub);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 600;
-}
 .ccard.open .cav {
   width: 32px;
   height: 32px;
-  font-size: 13px;
 }
 .cmain {
   flex: 1;

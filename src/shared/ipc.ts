@@ -267,6 +267,8 @@ export interface ConversationRow {
     date: EpochMs;
     fromMe: boolean;
     from: Address | null;
+    /** Recipients of that message, for the "To:" text and the initials of your own mail. */
+    to?: Address[];
   };
   /** The messages that are in the folder being viewed (what actions change). Oldest first. */
   folderMessageIds: MessageId[];

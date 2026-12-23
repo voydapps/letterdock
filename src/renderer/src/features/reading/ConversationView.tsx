@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent a
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
-import { AccountBadge, Banner, Button, IconButton, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
+import { AccountBadge, Banner, Button, IconButton, Initials, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
@@ -12,7 +12,7 @@ import { applyToMessages, applyToRealMessages, deleteMessages, editDraft, noteTh
 import { printMessage } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
-import { fullDate, initials, senderName } from '../../lib/format';
+import { fullDate, senderName } from '../../lib/format';
 import { toastError } from '../../store/toasts';
 import type { ColorToggle } from './colorChoice';
 import { CardBody, MessageView, SourceDialog, cleanUpEntry } from './ReadingPane';
@@ -580,6 +580,8 @@ function Card({
 }) {
   const h = m.header;
   const name = m.fromMe ? 'You' : senderName(h.from);
+  // Your own card shows the initials of your account, not of the word "You".
+  const ownName = useApp((s) => s.accounts.find((a) => a.id === h.accountId)?.displayName ?? '');
   const unread = !h.seen && !m.isDraft;
   const [details, setDetails] = useState(false);
   const ref = useRef<HTMLElement>(null);
@@ -681,7 +683,7 @@ function Card({
             onKeyDown={onHeadKey}
           />
           {isUnread ? <i className="ud" aria-hidden="true" /> : null}
-          <span className="cav" aria-hidden="true">{initials(name)}</span>
+          <Initials name={m.fromMe ? ownName : h.from?.name?.trim() || h.from?.address || ''} className="cav" />
           <span className="cmain">
             <span className="cl1">
               {open && !m.isDraft && !m.fromMe && h.from ? (

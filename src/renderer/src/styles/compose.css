@@ -333,18 +333,6 @@
 .rsug-row.removing {
   opacity: 0;
 }
-.rsug-av {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  flex: none;
-  display: grid;
-  place-items: center;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--t1);
-  background: color-mix(in srgb, var(--tint) 18%, var(--bg-elev));
-}
 .rsug-tx {
   flex: 1;
   min-width: 0;

@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE } from 'react';
 import type { Account, Address, MessageBody, ScheduledDetail, ScheduledItem } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
-import { AccountBadge, Banner, Button, Dialog, EmptyState, IconButton, Skeleton, useMenu, type MenuEntry } from '../../components/ui';
+import { AccountBadge, Banner, Button, Dialog, EmptyState, IconButton, Initials, Skeleton, useMenu, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useScheduled } from '../../store/scheduled';
 import { useUi } from '../../store/ui';
 import { useAccountColor, useAccountMap } from '../../lib/hooks';
 import { asAppError, call } from '../../lib/api';
-import { addressList, fileKind, fileSize, initials } from '../../lib/format';
+import { addressList, fileKind, fileSize } from '../../lib/format';
 import { agoText, relText, rowWhenText, scheduledGroup, whenText } from '../../lib/schedule';
 import {
   askDeleteScheduled,
@@ -149,7 +149,7 @@ export function ScheduledList() {
       {!loaded ? (
         <div aria-busy="true" aria-label="Loading scheduled messages">
           {Array.from({ length: 4 }, (_, i) => (
-            <div key={i} className="skel-row" style={{ height: 68 }}>
+            <div key={i} className="skel-row sch" style={{ height: 68 }}>
               <Skeleton w="45%" h={12} />
               <Skeleton w="80%" h={12} />
               <Skeleton w="95%" h={10} />
@@ -345,7 +345,7 @@ function ScheduledMessage({ item }: { item: ScheduledItem }) {
         <ScheduledBanner item={item} now={now} />
         <div className="rsub">{item.subject || '(no subject)'}</div>
         <div className="rhead">
-          <div className="av" aria-hidden="true">{initials(account?.displayName ?? '?')}</div>
+          <Initials name={account?.displayName ?? ''} className="lg" />
           <div className="who">
             <dl className="rdetails always">
               <dt>From</dt>

@@ -300,6 +300,7 @@ export class WorkPool {
     },
   ) {}
 
+  /** Jobs of `sync` and `background` may run more than once (see `look`), so they must only read on the server. */
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
     if (this.closed) return Promise.reject(poolClosed());
     return new Promise<T>((resolve, reject) => {
@@ -442,6 +443,7 @@ export class WorkPool {
       this.running.set(job, { client, bytes: client.stats?.().received ?? 0, at: performance.now(), asked: false, ended: false });
       if (!this.lookTimer) this.look();
       const result = await job.run(client);
+      if (this.running.get(job)?.ended) throw poolClosed(); // (some commands answer "nothing" then, instead of an error)
       job.resolve(result);
       this.giveBack(client);
     } catch (e) {

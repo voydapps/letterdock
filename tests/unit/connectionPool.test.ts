@@ -550,6 +550,16 @@ describe('a click has no place because other jobs are silent', () => {
     await s.pool.close();
   });
 
+  it('a job whose command just ends when its connection is closed (without an error) is done again too', async () => {
+    const s = slowServer(1);
+    let runs = 0;
+    const job = s.pool.run('sync', (c) => s.command(c, runs++ === 0 ? Infinity : 5).then(() => 'answer', () => 'nothing'));
+    await s.click();
+    expect(await job).toBe('answer');
+    expect(runs).toBe(2);
+    await s.pool.close();
+  });
+
   it('a background job goes before a sync', async () => {
     const s = slowServer();
     const ended: string[] = [];

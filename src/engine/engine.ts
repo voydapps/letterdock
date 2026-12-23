@@ -14,7 +14,7 @@ import { FolderService } from './folders/folderService';
 import type { ConnTimings } from './imap/connTimings';
 import { SessionManager } from './imap/sessionManager';
 import type { Logger } from './logger';
-import { ComposeService } from './smtp/composeService';
+import { ComposeService, within } from './smtp/composeService';
 import { ScheduledService } from './smtp/scheduledService';
 import { SearchService } from './search/searchService';
 import { ActionService } from './messages/actionService';
@@ -88,7 +88,11 @@ export interface Engine {
   /** The settings changed (the settings() callback now returns the new values). */
   applySettings(): Promise<void>;
   start(): void;
-  shutdown(): Promise<void>;
+  /**
+   * Stop everything and close the database. Without a limit it waits for a send that is running, however
+   * long that takes; with one it gives up in time (the next start goes on from what the database says).
+   */
+  shutdown(limitMs?: number): Promise<void>;
   /** Test hook: resolves when messages stored before conversations existed are threaded. */
   threadsReady(): Promise<void>;
   /** Test hook: resolves when list snippets that showed code are rebuilt from stored bodies. */
@@ -310,6 +314,8 @@ export function createEngine(opts: EngineOptions): Engine {
       | 'unsubscribe.sendMailto'
       | 'notifications.action'
       | 'notifications.check'
+      | 'quit.info'
+      | 'quit.sendNow'
       | 'scheduled.recheck'
       | 'system.powerChanged']: (
       req: MainToEngineMethods[K]['req'],
@@ -360,6 +366,8 @@ export function createEngine(opts: EngineOptions): Engine {
       const res = await actions.apply({ messageIds: [row.id], action: { type: 'archive' } });
       return { done: res.succeeded.length > 0, undoToken: res.undoToken };
     },
+    'quit.info': () => ({ scheduled: scheduled.dueSoon(), ...compose.unsent() }),
+    'quit.sendNow': (r) => compose.sendNow(r.limitMs),
     'notifications.check': (r) => ({ same: notified(r) !== null }),
     // The PC woke up or was unlocked: clocks may have jumped, so look at the schedule and the snoozed mail again.
     // The network connections are most likely dead after sleep: connect again now, not after the backoff.
@@ -459,7 +467,7 @@ export function createEngine(opts: EngineOptions): Engine {
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');
     },
-    async shutdown() {
+    async shutdown(limitMs) {
       if (firstCleanTimer) clearTimeout(firstCleanTimer);
       firstCleanTimer = null;
       if (cacheTimer) clearInterval(cacheTimer);
@@ -469,11 +477,28 @@ export function createEngine(opts: EngineOptions): Engine {
       scheduled.stop();
       snooze.stop();
       ctx.contacts.stop();
+      if (limitMs !== undefined) {
+        const end = Date.now() + limitMs;
+        const left = (max = Infinity) => Math.max(0, Math.min(max, end - Date.now()));
+        // Little patience for work that goes on at the next start anyway, then cut the connections.
+        await compose.shutdown(left(3000));
+        actions.stop();
+        await within(actions.drain(), left(1000));
+        await within(sessions.shutdown(), left());
+        const rest = Promise.allSettled([compose.drain(), actions.drain(), cacheCleaning]);
+        const finished = (await within(rest, left())) !== undefined;
+        ctx.hub.close();
+        // Something still runs: leave the database open for it. The process ends now, and what was
+        // written is safe without a clean close.
+        if (finished) db.close();
+        else ctx.log.warn('closing with work in progress');
+        return;
+      }
       await compose.shutdown().catch(() => undefined);
       actions.stop();
       await actions.drain().catch(() => undefined);
       await sessions.shutdown();
-      // A body-cache cleanup may still be deleting files and reading the database.[
+      // A body-cache cleanup may still be deleting files and reading the database.
       await cacheCleaning?.catch(() => undefined);
       ctx.hub.close();
       db.close();

@@ -26,6 +26,7 @@ import { AppException, makeError, toAppError } from '../../shared/errors';
 import { replaceControlChars } from '../../shared/safety';
 import { findProviderByHost } from '../../shared/providers';
 import { isValidEmail } from '../accounts/autodiscover';
+import type { SendNowResult } from '../../shared/internal';
 import type { DraftsApi, EngineContext, SendPoint } from '../context';
 import { draftContent, outboxLink, outboxMeta, parseColumn } from '../db/json';
 import { ComposeRepo, type DraftStateRow, type OutboxRow } from '../db/repos/composeRepo';
@@ -1407,18 +1408,24 @@ export class ComposeService implements DraftsApi {
 
   /**
    * Quit: send what still waits (undo delay, a retry) now, if its account is online, and wait for it and
-   * for sends that run already, `limitMs` at most. Returns how many messages have not left.
+   * for sends that run already, `limitMs` at most.
    */
-  async sendNow(limitMs: number): Promise<{ unsent: number }> {
+  async sendNow(limitMs: number): Promise<SendNowResult> {
     const runs: Promise<void>[] = [];
+    const tried: number[] = [];
     for (const row of this.repo.listOutbox()) {
       const running = this.running.get(row.id);
       if (running) runs.push(running);
       else if (row.state === 'queued' && this.online(row.account_id)) runs.push(this.run(row.id));
+      else continue;
+      if (row.state !== 'failed') tried.push(row.id);
     }
     await within(Promise.allSettled(runs), limitMs);
     const left = this.unsent();
-    return { unsent: left.ready + left.waiting };
+    return {
+      unsent: left.ready + left.waiting,
+      failed: tried.filter((id) => this.repo.outbox(id)?.state === 'failed').length,
+    };
   }
 
   // ---------- the steps of an Outbox row ----------

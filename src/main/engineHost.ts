@@ -59,7 +59,9 @@ export class EngineHost {
   private onExit(child: UtilityProcess, peer: RpcPeer, code: number): void {
     if (child !== this.child) return;
     peer.failAll(
-      makeError('INTERNAL', 'The mail engine stopped. Restarting.', { retryable: true }),
+      this.stopping
+        ? makeError('INTERNAL', 'Letterdock is closing.')
+        : makeError('INTERNAL', 'The mail engine stopped. Restarting.', { retryable: true }),
     );
     this.child = null;
     this.peer = null;
@@ -83,10 +85,36 @@ export class EngineHost {
     return this.peer.request<T>(channel, payload);
   }
 
-  stop(): void {
+  /**
+   * Let the engine finish and close its database, then end its process; after `limitMs` it is ended
+   * anyway. Never fails: the database is safe either way, the next start goes on from there.
+   */
+  async shutdown(limitMs: number): Promise<void> {
+    this.stopping = true; // its exit is no crash any more
+    if (this.restartTimer) clearTimeout(this.restartTimer);
+    const peer = this.peer;
+    if (peer) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<'late'>((r) => {
+        timer = setTimeout(() => r('late'), limitMs);
+      });
+      // The engine gets a little less, so that it can still answer.
+      const limit = { limitMs: Math.max(0, limitMs - 1500) };
+      const done = this.ready
+        .then(() => peer.request('engine.shutdown', limit))
+        .catch((e) => this.opts.log.warn({ err: toAppError(e) }, 'the engine did not shut down cleanly'));
+      if ((await Promise.race([done, late])) === 'late') this.opts.log.warn('the engine did not shut down in time');
+      clearTimeout(timer);
+    }
+    this.stop();
+  }
+
+  private stop(): void {
     this.stopping = true;
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.child?.kill();
     this.child = null;
+    this.peer?.failAll(makeError('INTERNAL', 'Letterdock is closing.'));
+    this.peer = null;
   }
 }

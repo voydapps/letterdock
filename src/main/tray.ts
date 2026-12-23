@@ -50,6 +50,7 @@ export interface TrayActions {
 export class AppTray {
   private tray: Tray | null = null;
   private unread = 0;
+  private closing = false;
   private dotWanted = false;
   private normalImage: NativeImage | null = null;
   private dotImage: NativeImage | null = null;
@@ -101,7 +102,17 @@ export class AppTray {
 
   setUnread(n: number): void {
     this.unread = n;
-    if (this.available) this.tray!.setToolTip(trayTooltip(n));
+    this.refreshTooltip();
+  }
+
+  /** Letterdock closes as soon as the last mail has left: say so in the tooltip. */
+  setClosing(on: boolean): void {
+    this.closing = on;
+    this.refreshTooltip();
+  }
+
+  private refreshTooltip(): void {
+    if (this.available) this.tray!.setToolTip(this.closing ? 'Letterdock - sending, then closing' : trayTooltip(this.unread));
   }
 
   /** Show (or hide) the red unread dot. The tooltip is not touched. */

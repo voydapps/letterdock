@@ -7,7 +7,7 @@ import { useList } from '../store/list';
 import { resolveAccountColor } from './colors';
 import { call } from './api';
 import { handleOutboxEvent, useOutbox } from '../store/outbox';
-import { toast, toastError } from '../store/toasts';
+import { toast, toastError, useToasts } from '../store/toasts';
 import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
 import { undoWithToken, useUndo } from '../store/undo';
@@ -110,6 +110,8 @@ export function useAppEvents(): void {
         call('compose.openWindow', { mode: 'new', mailto: e.mailto }).catch((err) =>
           toastError((err as { message?: string }).message ?? 'Could not open the message.'),
         );
+      } else if (e.type === 'app:closing') {
+        showClosing(e.sending);
       } else if (e.type === 'ui:emlNotice') {
         // A .eml file opened from outside (Open with, double-click) could not be opened, or only the first 5 were.
         if (e.tone === 'error') toastError(e.message);
@@ -183,6 +185,19 @@ export function useAppEvents(): void {
       window.removeEventListener('offline', offline);
     };
   }, []);
+}
+
+/** Quitting while mail still leaves: say why the window is still here. */
+let closingToast: string | null = null;
+function showClosing(sending: number): void {
+  if (closingToast !== null) {
+    const { items, dismiss } = useToasts.getState();
+    for (const t of items) if (t.message === closingToast) dismiss(t.id);
+    closingToast = null;
+  }
+  if (sending === 0) return;
+  closingToast = `Sending ${sending === 1 ? 'your message' : `${sending} messages`}. Letterdock closes right after that.`;
+  toast(closingToast, { duration: 0 });
 }
 
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;

@@ -30,6 +30,22 @@
 
 !macro customUnInstall
   DeleteRegKey HKCU "Software\Classes\Letterdock.Url.mailto"
+  ; The running app also registers itself for mailto: links (Electron writes Software\Classes\mailto). Remove
+  ; that command, but only when it starts THIS Letterdock: another mail app may have taken it over. Not
+  ; during an update, where the new version stays in the same place. The marker file goes too, so that a
+  ; later install of the same version registers again.
+  ${ifNot} ${isUpdated}
+    ReadRegStr $R0 HKCU "Software\Classes\mailto\shell\open\command" ""
+    StrCpy $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+    StrLen $R2 $R1
+    StrCpy $R3 $R0 $R2
+    ${if} $R3 == $R1
+      DeleteRegKey HKCU "Software\Classes\mailto\shell\open\command"
+      DeleteRegKey /ifempty HKCU "Software\Classes\mailto\shell\open"
+      DeleteRegKey /ifempty HKCU "Software\Classes\mailto\shell"
+      Delete "$APPDATA\${PRODUCT_NAME}\mailto-registered.txt"
+    ${endIf}
+  ${endIf}
   DeleteRegKey HKCU "Software\Letterdock\Capabilities"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Letterdock"
   ; .eml: remove only what we added. The default value of .eml and UserChoice are never touched.

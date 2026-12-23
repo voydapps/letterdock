@@ -295,6 +295,12 @@ export class ScheduledService implements SchedulerApi {
     return { count, nextSendAt: next };
   }
 
+  /** Messages due within 24 hours that are not in the Outbox yet (asked when the user quits). */
+  dueSoon(): number {
+    const horizon = this.ctx.now() + DAY_MS;
+    return this.repo.byStatus('scheduled').filter((r) => r.send_at <= horizon).length;
+  }
+
   // ---------- changes ----------
 
   private changed(): void {

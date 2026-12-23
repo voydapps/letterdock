@@ -4,7 +4,8 @@
 # 4) assert it succeeded, the app files were replaced, the uninstall entry still exists, and the mailto: and
 # .eml registration is written (.eml must NOT become the default); 5) run the uninstaller and assert the
 # registration is gone. Between 4 and 5 the installed app is really started (packaged start test) with a
-# throwaway data folder and no accounts.
+# throwaway data folder and no accounts; that run must not register anything with Windows. The uninstaller runs
+# twice: the mailto: command of another app must survive it, the one of this install must not.
 param([string]$ReleaseDir = 'release')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This script replaces the installed Letterdock. It runs on GitHub Actions only.' }
@@ -165,14 +166,43 @@ function Assert-EmlDefaultNotTaken {
 Assert-EmlRegistered
 Assert-EmlDefaultNotTaken
 
-Write-Host '== Step 4b: start the installed app'
-Test-AppStart
+# The command that Electron writes when the running app registers itself for mailto: links.
+$mailtoCommand = 'HKCU:\Software\Classes\mailto\shell\open\command'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function Set-MailtoCommand([string]$Value) {
+  New-Item -Path $mailtoCommand -Force | Out-Null
+  Set-Item -LiteralPath $mailtoCommand -Value $Value
+}
+function Get-RunNames {
+  $item = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue
+  if (-not $item) { return '' }
+  return (@($item.GetValueNames()) | Sort-Object) -join '|'
+}
+function Uninstall-Silent {
+  # _?= makes the NSIS uninstaller run in place, so -Wait really waits for it.
+  $u = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
+  if ($u.ExitCode -ne 0) { throw "Uninstaller exited with $($u.ExitCode)" }
+  Stop-App
+}
 
-Write-Host '== Step 5: uninstall removes the registration'
-# _?= makes the NSIS uninstaller run in place, so -Wait really waits for it.
-$u = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
-if ($u.ExitCode -ne 0) { throw "Uninstaller exited with $($u.ExitCode)" }
-Stop-App
+Write-Host '== Step 4b: start the installed app'
+$otherApp = '"C:\Program Files\OtherMail\other.exe" "%1"'
+Set-MailtoCommand $otherApp
+$runBefore = Get-RunNames
+Test-AppStart
+if ((Get-RegValueOrNull $mailtoCommand '') -ne $otherApp) { throw 'the test run changed the mailto: command' }
+if ((Get-RunNames) -ne $runBefore) { throw 'the test run changed the programs that start at sign-in' }
+
+Write-Host '== Step 5a: uninstall leaves the mailto: command of another app alone'
+Uninstall-Silent
+if ((Get-RegValueOrNull $mailtoCommand '') -ne $otherApp) { throw 'uninstall removed the mailto: command of another app' }
+$code = Install-Silent
+if ($code -ne 0) { throw "Install after uninstall exited with $code" }
+
+Write-Host '== Step 5b: uninstall removes the registration'
+Set-MailtoCommand "`"$exe`" `"%1`""
+Uninstall-Silent
+if ($null -ne (Get-RegValueOrNull $mailtoCommand '')) { throw 'mailto: command of this install still there after uninstall' }
 if (Test-Path 'HKCU:\Software\Classes\Letterdock.eml') { throw '.eml ProgID still there after uninstall' }
 if ($null -ne (Get-RegValueOrNull 'HKCU:\Software\Letterdock\Capabilities\FileAssociations' '.eml')) { throw '.eml capability entry still there after uninstall' }
 $open = Get-Item -LiteralPath 'HKCU:\Software\Classes\.eml\OpenWithProgids' -ErrorAction SilentlyContinue

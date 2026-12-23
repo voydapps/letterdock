@@ -30,6 +30,11 @@ const peer: RpcPeer = new RpcPeer(
       if (log) log.level = settings.verboseLogging ? 'debug' : 'info';
       return engine.handle(channel, payload);
     }
+    if (channel === 'engine.shutdown') {
+      const closing = engine;
+      engine = null; // later requests get a clear error instead of a closed database
+      return closing.shutdown((payload as { limitMs: number }).limitMs);
+    }
     return engine.handle(channel, payload);
   },
 );

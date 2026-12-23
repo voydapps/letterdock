@@ -306,8 +306,9 @@ export function rightItems(update: UpdateStatus | null, outbox: OutboxItem[], no
   const unclear = items.filter((x) => x.maybeSent).length;
   const sending = items.filter((x) => x.state === 'sending').length;
   const queued = items.filter((x) => x.state === 'queued').length;
-  if (failed > 0 && unclear === failed) {
-    const text = `${unclear} ${plural(unclear, 'message', 'messages')} may have been sent`;
+  if (unclear > 0) {
+    // Never "couldn't be sent" for one that may be with the receiver already.
+    const text = unclear === failed ? `${unclear} ${plural(unclear, 'message', 'messages')} may have been sent` : `${failed} messages need your attention`;
     out.push({ id: 'outbox', state: 'failed', text, announce: text });
   } else if (failed > 0) {
     out.push({ id: 'outbox', state: 'failed', text: `${failed} ${plural(failed, 'message', 'messages')} couldn't be sent`, announce: `${failed} ${plural(failed, 'message', 'messages')} couldn't be sent` });

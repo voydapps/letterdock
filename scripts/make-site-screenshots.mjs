@@ -135,7 +135,7 @@ shot({ name: 'light', size: [1600, 1000], theme: 'light', state: async (page) =>
   await openMessage(page, 'Invoice #1187', 1500);
 } });
 
-shot({ name: 'unified-inbox', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Team lunch') });
+shot({ name: 'unified-inbox', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Invoice #1187') });
 shot({ name: 'conversations', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Weekend plans', 1800) });
 shot({ name: 'rules', size: [1000, 700], theme: 'light', state: (page) => openSettings(page, 'Rules') });
 shot({ name: 'offline', size: [1000, 700], theme: 'light', state: async (page) => {
@@ -147,7 +147,8 @@ shot({ name: 'offline', size: [1000, 700], theme: 'light', state: async (page) =
 } });
 shot({ name: 'email-dark', size: [1000, 700], theme: 'dark', state: (page) => openMessage(page, 'Pinewood Bakery', 1800) });
 shot({ name: 'image-privacy', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Northfield Library', 1800) });
-shot({ name: 'search', size: [1000, 700], theme: 'light', state: async (page) => {
+// (A slightly larger window with a wide list, scaled down: the "Search results" heading is whole.)
+shot({ name: 'search', size: [1000, 700], theme: 'light', viewport: [1120, 784], ui: { sidebarCollapsed: true, listW: 460 }, state: async (page) => {
   const box = page.getByPlaceholder(/Search/).first();
   await box.click();
   await box.fill('invoice');
@@ -193,6 +194,23 @@ shot({
   },
 });
 
+// 0.8: the Senders page, counted on the demo mail, and the clean-up dialog of one sender.
+const openSenders = async (page) => {
+  // (The sidebar is a narrow rail of icons at this width.)
+  await page.locator('.rail-tile[title="Senders"], nav.sidebar .srow:has-text("Senders")').first().click();
+  await page.locator('.snd-page').waitFor();
+  await sleep(1200);
+  await page.mouse.move(5, 5);
+};
+shot({ name: 'senders', size: [1000, 700], theme: 'light', state: openSenders });
+shot({ name: 'clean-up', size: [1000, 700], theme: 'light', state: async (page) => {
+  await openSenders(page);
+  await page.getByRole('button', { name: /^Clean up Pinewood Bakery/ }).click();
+  await page.locator('.dlg').waitFor();
+  await sleep(1500);
+  await page.mouse.move(5, 5);
+} });
+
 /** The light scenario's test mail has dev labels ("Fixture: ..."). Pictures show normal names and subjects instead. */
 const FIXTURE_TEXT = {
   'Fixture Sender': 'Hollow Books',
@@ -225,10 +243,10 @@ const cleanFixtures = (page) =>
   }, FIXTURE_TEXT);
 // 0.6.0 pictures (DESIGN-SPEC 3.13). They use the "light" scenario of the fake backend.
 // The Snooze menu, opened with the alarm-clock button of the reading toolbar. That button needs a reading pane of
-// 700 px or more (light.css), so this picture is wider and has the sidebar collapsed.
+// 520 px or more (toolbarBits.tsx), so this picture is wider and has the sidebar collapsed.
 shot({ name: 'snooze', size: [1100, 700], theme: 'light', scenario: 'light', ui: { sidebarCollapsed: true, listW: 300 }, state: async (page) => {
   await openMessage(page, 'designed newsletter', 1800);
-  await page.locator('button.snooze-btn').click();
+  await page.locator('#pane-reading .rtool button[aria-label="Snooze"]').click();
   await sleep(600);
   await cleanFixtures(page);
   await page.mouse.move(5, 5);

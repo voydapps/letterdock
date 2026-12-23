@@ -399,7 +399,7 @@ describe('rows and the reading pane while ticking', () => {
   }
 
   it('ticking opens nothing, shows "1 selected", and starts no mark-read timer', async () => {
-    const { list, marked, box, click, bar, row } = await screen(20);
+    const { marked, box, click, bar, row } = await screen(20);
     await click(box(3));
     await wait(60);
     expect(bar()).toBe('1 selected');

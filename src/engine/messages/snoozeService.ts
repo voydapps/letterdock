@@ -27,7 +27,7 @@ const MAX_AHEAD_MS = 366 * 24 * 3600_000;
 /** setTimeout cannot wait longer than 2^31-1 ms; wait at most a day and look again. */
 const MAX_TIMER_MS = 24 * 3600_000;
 /** Snooze works in the Inbox and in the user's own folders. */
-const SNOOZE_ROLES = new Set<string | null>([null, 'inbox']);
+export const SNOOZE_ROLES = new Set<string | null>([null, 'inbox']);
 const NOTIFY_MAX = 50;
 
 export class SnoozeService {

@@ -118,7 +118,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FROM + i))(
     /** Made since the last sync. */
     const fresh = new Set<number>();
     // Pins and snoozes end when the user moves the mail; they are there again when it goes back because its new folder
-    // is deleted. A star stays.
+    // is deleted, but for what he pinned or snoozed there since. A star stays.
     interface Marks {
       pin: number | null;
       until: number | null;
@@ -137,8 +137,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FROM + i))(
     };
     const wentBack = (m: string, to: number) => {
       const o = origin.get(m);
+      const now = marks.get(m) ?? none;
       marks.delete(m);
-      if (o?.box === to) marks.set(m, { pin: o.pin, until: o.until });
+      const inTrash = boxes.get(to)?.path === 'Trash'; // (nothing new follows it there)
+      if (o?.box === to) marks.set(m, inTrash ? { pin: o.pin, until: o.until } : { pin: now.pin ?? o.pin, until: now.until ?? o.until });
       origin.delete(m);
     };
     const folderGone = (id: number) => {

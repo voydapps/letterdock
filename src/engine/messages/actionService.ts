@@ -53,6 +53,7 @@ import {
   type RepliedOp,
   type WaitingMark,
 } from './pendingQueue';
+import { SNOOZE_ROLES } from './snoozeService';
 
 const UNDO_KEEP_MS = UNDO_WINDOW_MS + 30_000;
 const SERVER_BATCH = 500;
@@ -261,11 +262,17 @@ const marksOf = (folderId: FolderId): string => `marks_wait:${folderId}`;
 const marksAt = (accountId: string, path: string): string => `${MARKS_AT}${accountId}:${path}`;
 /** Mail that did not come back in this time does not come back. */
 const KEEP_MARKS_MS = 30 * 86_400_000;
-/** The pin and the snooze of a mail that comes back from a move. `was`: what it had before the move. */
-const marksNow = (row: MessageRow, was: MovePayload['marks']): [pinnedAt: number | null, snoozedUntil: number | null] => [
-  row.pinned_at ?? was?.pinnedAt ?? null,
-  row.snoozed_until ?? was?.snoozedUntil ?? null,
-];
+/**
+ * The pin and the snooze of a mail that comes back to a folder. `row`: how it was up to now; `was`: what it had in this
+ * folder before its move. A new snooze comes along only where a mail can be snoozed, and no new pin goes to Trash.
+ * (`to` null: one of the user's own folders.)
+ */
+function marksNow(row: MessageRow, was: MovePayload['marks'], to: FolderRow | null): [pinnedAt: number | null, snoozedUntil: number | null] {
+  const same = to === null || row.folder_id === to.id;
+  const pin = same || to.role !== 'trash' ? row.pinned_at : null;
+  const snooze = same || SNOOZE_ROLES.has(to.role) ? row.snoozed_until : null;
+  return [pin ?? was?.pinnedAt ?? null, snooze ?? was?.snoozedUntil ?? null];
+}
 
 /** What tells this mail from another one on the server. */
 function mailId(row: MessageRow): MailId {
@@ -799,11 +806,11 @@ export class ActionService implements PendingOpsApi {
 
   /**
    * This mail is in its old folder again, and that is not what the user asked for: it is as it was before, but for what
-   * he did with it since. `row`: how it was in the other folder.
+   * he did with it since (`marksNow`). `row`: how it was in the other folder.
    */
   private markAgain(row: MessageRow, { srcFolderId, marks }: MovePayload): void {
     if (this.ctx.messages.row(row.id)?.folder_id !== srcFolderId) return;
-    const [pinnedAt, snoozed] = marksNow(row, marks);
+    const [pinnedAt, snoozed] = marksNow(row, marks, this.ctx.folders.row(srcFolderId));
     if (pinnedAt === null && snoozed === null) return;
     const until = snoozed !== null && snoozed > this.ctx.now() ? snoozed : null;
     this.ctx.messages.setMarks(row.id, pinnedAt, until);
@@ -848,7 +855,7 @@ export class ActionService implements PendingOpsApi {
     }
     const at = uid !== null && valid ? uid : this.sameMailIn(folder.id, row);
     if (at === null) {
-      this.keepMarks(marksOf(folder.id), this.marksOn(row, marks));
+      this.keepMarks(marksOf(folder.id), this.marksOn(row, marks, folder));
       this.ctx.messages.deleteById(row.id);
       removed.push(row.id);
       this.fetchAgain(folder, mailId(row));
@@ -901,12 +908,12 @@ export class ActionService implements PendingOpsApi {
   // ---------- what the user put on a mail whose row is gone for the moment ----------
 
   /** Take it over: waiting changes leave the queue (nothing could find their mail). */
-  private marksOn(row: MessageRow, was?: MovePayload['marks']): WaitingMark[] {
+  private marksOn(row: MessageRow, was?: MovePayload['marks'], to: FolderRow | null = null): WaitingMark[] {
     const mail = remember(row);
     const changes = this.queue.flagChanges(row.account_id, row.id, mail);
     this.queue.removeMany(changes.filter((o) => !o.inFlight));
     const out = changes.map((o): WaitingMark => (o.kind === 'flag' ? { mail, col: o.p.col, value: o.p.value } : { mail, flag: o.p.flag }));
-    const [pinnedAt, snoozedUntil] = marksNow(row, was);
+    const [pinnedAt, snoozedUntil] = marksNow(row, was, to);
     if (pinnedAt !== null || snoozedUntil !== null) out.push({ mail, pinnedAt, snoozedUntil });
     return out;
   }

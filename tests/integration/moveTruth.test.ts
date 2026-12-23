@@ -2071,6 +2071,23 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     });
   }
 
+  it.each([['Trash', 'is still there'], ['Trash', 'is rebuilt'], ['Archive', 'is still there'], ['Archive', 'is rebuilt']])('a mail that could not leave %s is not hidden there by its new snooze (the folder %s)', async (from, what) => {
+    const one = mail('One');
+    await boot({ folders: { [from]: [one], P: [] } });
+    const id = idOf(from, 'One');
+    await offline();
+    await move([id], folder('P'));
+    await snooze(2)(id);
+    await pin(true)(id);
+    if (what === 'is rebuilt') server!.resetMailbox(from, [one]);
+    server!.rejectNext(['UID MOVE'], { code: 'NOPERM' });
+    await online();
+    await sent();
+    const marks = () => h!.engine.ctx.db.prepare('SELECT pinned_at IS NOT NULL, snoozed_until FROM message WHERE folder_id = ?').raw().get(folder(from));
+    await waitFor('it is here', () => marks() !== undefined);
+    expect([on(from), marks()]).toEqual([['One'], [from === 'Trash' ? 0 : 1, null]]);
+  });
+
   // ----- no MOVE command, and the server never lets us delete the first one -----
   const refuse = () => server!.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6, when: (c) => JSON.stringify(c.attributes).includes('\\\\Deleted') });
   const failed = () => h!.eventsOfType('action:failed');

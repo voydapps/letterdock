@@ -1,5 +1,5 @@
 import { useEffect, type KeyboardEvent } from 'react';
-import { useUi, type SettingsSection } from '../../store/ui';
+import type { SettingsSection } from '../../store/ui';
 import { searchSettings, type SettingEntry } from './settingsIndex';
 
 /** What the Settings page shows while the search field has text. */
@@ -61,7 +61,6 @@ const FOCUSABLE = 'input:not([disabled]), select:not([disabled]), textarea:not([
  * moment later (quick replies load on demand), so it looks again for a short time.
  */
 export function useJumpToSetting(jump: Jump | null): void {
-  const section = useUi((s) => s.settingsSection);
   useEffect(() => {
     if (!jump) return;
     let tries = 0;
@@ -70,8 +69,7 @@ export function useJumpToSetting(jump: Jump | null): void {
     const look = () => {
       const el = document.querySelector<HTMLElement>(`.scont [data-setting="${jump.id}"]`);
       const control = el?.querySelector<HTMLElement>('input[type="radio"]:checked:not([disabled])') ?? el?.querySelector<HTMLElement>(FOCUSABLE);
-      // A control that is switched off (dark mode mail in the light theme) is there: do not wait for it.
-      if (!el?.querySelector('input, select, textarea, button, a[href]') && ++tries < 20) {
+      if (!el?.textContent && ++tries < 20) {
         timer = window.setTimeout(look, 40);
         return;
       }
@@ -90,6 +88,6 @@ export function useJumpToSetting(jump: Jump | null): void {
       window.clearTimeout(timer);
       marked?.classList.remove('found');
     };
-    // The page under the results changes with the section.
-  }, [jump, section]);
+    // Only a new choice runs this: coming back to the page later must not jump or mark again.
+  }, [jump]);
 }

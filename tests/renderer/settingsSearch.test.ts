@@ -86,6 +86,13 @@ describe('settings search', () => {
     expect(target.classList.contains('found')).toBe(true);
     expect(document.activeElement).toBe(target.querySelector('select'));
 
+    // Going to another page and back does not jump or mark again.
+    await act(async () => useUi.getState().openSettings('general', null));
+    await act(async () => useUi.getState().openSettings('writing', null));
+    const again = host.querySelector('[data-setting="undo-send"]')!;
+    expect(again.classList.contains('found')).toBe(false);
+    expect(document.activeElement).not.toBe(again.querySelector('select'));
+
     await type(host, 'xyz');
     expect(host.querySelector('.scount')?.textContent).toBe('No setting matches "xyz".');
     expect(host.querySelector('.scont .link')?.textContent).toBe('Clear search');

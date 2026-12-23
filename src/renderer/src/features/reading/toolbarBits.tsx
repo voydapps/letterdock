@@ -5,11 +5,14 @@ import { useList } from '../../store/list';
 
 /** Below this width Move, Snooze, Flag and Read live in "More" (the CSS hides their buttons). */
 export const TOOLBAR_FOLDS_BELOW = 480;
+/** The same for a draft, whose row also has "Edit draft". */
+export const DRAFT_TOOLBAR_FOLDS_BELOW = 560;
 
 /** True when the toolbar of this button is too narrow to show the folded buttons. */
 export function toolbarFolded(el: Element): boolean {
-  const w = el.closest<HTMLElement>('.rtool-in')?.clientWidth ?? 0;
-  return w > 0 && w < TOOLBAR_FOLDS_BELOW;
+  const row = el.closest<HTMLElement>('.rtool-in');
+  const w = row?.clientWidth ?? 0;
+  return w > 0 && w < (row!.classList.contains('draft') ? DRAFT_TOOLBAR_FOLDS_BELOW : TOOLBAR_FOLDS_BELOW);
 }
 
 /** Delete comes first and always shows its word. It acts on the open mail, not on ticked rows. */

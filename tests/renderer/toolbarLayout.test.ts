@@ -32,6 +32,12 @@ describe('reading toolbar', () => {
     expect(toolbarFolded(button)).toBe(true);
     width(480);
     expect(toolbarFolded(button)).toBe(false);
+    row.classList.add('draft');
+    width(559);
+    expect(toolbarFolded(button)).toBe(true);
+    width(560);
+    expect(toolbarFolded(button)).toBe(false);
+    expect(css).toContain('@container rtool (max-width: 559px) {\n  .rtool-in.draft .fold {');
     width(0); // not laid out
     expect(toolbarFolded(button)).toBe(false);
   });

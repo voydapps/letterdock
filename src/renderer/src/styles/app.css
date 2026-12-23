@@ -2658,6 +2658,12 @@ table.keys td:first-child {
 .sin table.keys td {
   padding-top: 1px;
   padding-bottom: 1px;
+  line-height: 18px;
+}
+.sin table.keys kbd {
+  line-height: 14px;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 .sin table.keys th.kgroup {
   padding-top: 8px;
@@ -2812,6 +2818,9 @@ kbd {
   max-width: none;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .vload {
   margin: auto;
@@ -3179,6 +3188,12 @@ kbd {
     display: none;
   }
 }
+/* A draft has one word more ("Edit draft"), so its row folds earlier. */
+@container rtool (max-width: 559px) {
+  .rtool-in.draft .fold {
+    display: none;
+  }
+}
 /* Narrow: Move, Snooze, Flag and Read are in "More". */
 @container rtool (max-width: 479px) {
   .rtool .fold {
@@ -3191,6 +3206,11 @@ kbd {
 @media (max-width: 700px) {
   .snav {
     width: 140px;
+  }
+  /* "Search settings" and the clear button both fit in the narrow column. */
+  .snav .ssearch {
+    padding: 0 4px;
+    font-size: 13px;
   }
   .scont {
     padding: 16px;

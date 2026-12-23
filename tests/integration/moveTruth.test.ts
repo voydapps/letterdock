@@ -926,6 +926,21 @@ describe('the server says "not now" to one change', () => {
     expect([on('INBOX'), on('Trash'), on('Fresh')]).toEqual([[], [], ['One']]);
   });
 
+  it('a folder that cannot be made now is not given up: mail for it waits, the rest goes on', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    server!.rejectNext(['CREATE'], { code: 'INUSE', times: 1000 });
+    await offline();
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await online();
+    await tried();
+    expect([on('INBOX'), on('Trash'), exists('Fresh')]).toEqual([['One'], ['Two'], false]);
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Fresh'), conflicts()]).toEqual([[], ['One'], []]);
+  });
+
   it('a folder is not deleted while mail that has to come out of it waits', async () => {
     await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')] } });
     server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Archive') });

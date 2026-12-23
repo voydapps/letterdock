@@ -17,8 +17,15 @@ export class FakeImap {
   uidValidity = 100n;
   condstore = false;
   usable = true;
+  /** What the server says about UIDNEXT, given the right number. */
+  tellUidNext: (right: number) => number | undefined = (right) => right;
+  /** Mail that cannot be read: the whole FETCH is answered with NO, or this mail is left out of the answer. */
+  refuses = new Set<number>();
+  silent = new Set<number>();
   /** Every question that was asked, with the UIDs it named. */
   asked: string[] = [];
+  /** The range of every FETCH. */
+  fetched: string[] = [];
   modseq = 1n;
   calls: string[] = [];
   failFetchAfter: number | null = null;
@@ -77,7 +84,7 @@ export class FakeImap {
     const mailbox = {
       path: 'INBOX',
       uidValidity: this.uidValidity,
-      uidNext: this.top + 1,
+      uidNext: this.tellUidNext(this.top + 1) as number,
       exists: this.msgs.length,
       highestModseq: this.condstore ? this.modseq : undefined,
     };
@@ -116,6 +123,10 @@ export class FakeImap {
     if (this.failFetchAfter !== null && this.fetches > this.failFetchAfter) {
       throw new Error('connection lost');
     }
+    this.fetched.push(range);
+    if (query.envelope && this.msgs.some((m) => this.refuses.has(m.uid) && this.expand(range).has(m.uid))) {
+      throw Object.assign(new Error('Command failed'), { responseStatus: 'NO', responseText: 'Some messages could not be FETCHed (Failure)' });
+    }
     const call = opts.changedSince !== undefined ? 'fetch-changedsince' : query.envelope ? 'fetch' : 'fetch-flags';
     return this.answer(call, () => this.rows(range, query, opts));
   }
@@ -124,7 +135,8 @@ export class FakeImap {
     const set = this.expand(range);
     const found = this.msgs
       .filter((m) => set.has(m.uid))
-      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince);
+      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince)
+      .filter((m) => !query.envelope || !this.silent.has(m.uid));
     for (const m of found) {
       const mb = this.mailbox;
       if (!mb) continue;

@@ -131,6 +131,11 @@ function nextUid(mb: Mailbox, fetched: number[]): number {
   return fetched.reduce((max, uid) => Math.max(max, uid + 1), mb.uidNext || 1);
 }
 
+/** The highest UID of the folder, for a server that does not tell UIDNEXT. */
+async function highestUid(client: ImapFlow): Promise<number> {
+  return answered(await client.search({ all: true }, { uid: true })).reduce((a, b) => Math.max(a, b), 0);
+}
+
 function emptyResult(kind: SyncResult['kind']): SyncResult {
   return { added: [], updated: [], removed: [], newUnread: [], kind };
 }
@@ -202,10 +207,12 @@ async function initialSync(
   // After a UIDVALIDITY change: the rows that stayed have their new UIDs now.
   if (folder.uidvalidity !== null) ctx.folders.saveSyncState(folder.id, { uidvalidity: Number(mb.uidValidity) });
   const since = new Date(ctx.now() - syncDays * 86_400_000);
+  // (Else all mail older than the window looks new to the next sync.)
+  const top = mb.exists > 0 && !mb.uidNext ? await highestUid(client) : 0;
   const found = mb.exists > 0 ? answered(await client.search({ since }, { uid: true })) : [];
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
   const picks = pickInitialUids(found, max);
-  const next = nextUid(mb, picks);
+  const next = nextUid(mb, [...picks, top]);
   let done = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const fetched = await fetchHeaders(client, batch);
@@ -282,6 +289,10 @@ async function incrementalSync(
       })) as unknown as FetchedLike[]
     ).filter((m) => m.uid >= fromUid);
     next = Math.max(next, nextUid(mb, rows.map((m) => m.uid)));
+    await takeNew(rows);
+  }
+
+  async function takeNew(rows: FetchedLike[]): Promise<void> {
     const { added, updated } = upsertFetched(ctx, folder, rows);
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);
@@ -354,6 +365,13 @@ async function incrementalSync(
   if (flagUpdates.length > 0) {
     res.updated.push(...ctx.messages.applyFlags(folder.id, flagUpdates));
   }
+  // The list has mail that step 1 did not: it came in a moment ago, or the UIDNEXT of the server is too low.
+  // Exactly these UIDs are fetched: what comes in now is not in the list, and must not move the cursor.
+  const late = [...(serverUids ?? [])].filter((uid) => uid >= next);
+  for (const part of chunk(late, FETCH_BATCH)) {
+    await takeNew((await fetchHeaders(client, part)).filter((m) => part.includes(m.uid)));
+  }
+  next = nextUid({ ...mb, uidNext: next }, late);
   if (serverUids) {
     // Rows from `next` on are not in our picture of the folder: an upload or a move of ours that ran on
     // another connection meanwhile has just put them there.

@@ -58,7 +58,12 @@ const LATIN1_BY_NAME = new Map<string, string>(
 );
 for (const [n, c] of [['OElig', 0x152], ['oelig', 0x153], ['Scaron', 0x160], ['scaron', 0x161], ['Yuml', 0x178]] as const)
   LATIN1_BY_NAME.set(n, String.fromCharCode(c));
-const WINDOWS_1252 = new TextDecoder('windows-1252');
+// Windows-1252 for 0x80..0x9f (a table: not every runtime decodes these the same way).
+const WINDOWS_1252 = [
+  0x20ac, 0x0081, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030, 0x0160,
+  0x2039, 0x0152, 0x008d, 0x017d, 0x008f, 0x0090, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022,
+  0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0x009d, 0x017e, 0x0178,
+];
 
 /** The character for the inside of "&...;" ("eacute", "#233", "#xe9"), or null when it is not a known code. */
 function entityChar(body: string): string | null {
@@ -67,7 +72,7 @@ function entityChar(body: string): string | null {
   let code = body[1]!.toLowerCase() === 'x' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
   if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return null;
   // Old mail programs wrote the Windows number (&#146; is an apostrophe), and browsers show it that way.
-  if (code >= 0x80 && code <= 0x9f) code = WINDOWS_1252.decode(new Uint8Array([code])).charCodeAt(0);
+  if (code >= 0x80 && code <= 0x9f) code = WINDOWS_1252[code - 0x80]!;
   // Dashes and quotes become plain ASCII; other characters stay as they are.
   if (code === 0x2013 || code === 0x2014) return '-';
   if (code === 0x2018 || code === 0x2019) return "'";

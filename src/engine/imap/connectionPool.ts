@@ -150,14 +150,16 @@ export class Semaphore {
   constructor(private readonly max: number) {}
 
   async acquire(urgent = false): Promise<() => void> {
-    if (this.used >= this.max) await new Promise<void>((res) => (urgent ? this.urgent : this.waiters).push(res));
-    this.used++;
+    if (this.used < this.max) this.used++;
+    else await new Promise<void>((res) => (urgent ? this.urgent : this.waiters).push(res));
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      this.used--;
-      (this.urgent.shift() ?? this.waiters.shift())?.();
+      // The next one takes over the place. (Free for a moment, somebody else could take it as well.)
+      const next = this.urgent.shift() ?? this.waiters.shift();
+      if (next) next();
+      else this.used--;
     };
   }
 }

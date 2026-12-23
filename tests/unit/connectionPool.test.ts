@@ -301,6 +301,23 @@ it('tells how a job got its connection', async () => {
   await s.pool.close();
 });
 
+it('the limit over all accounts holds, also when a new job comes at the moment a place gets free', async () => {
+  const sem = new Semaphore(1);
+  let now = 0;
+  let most = 0;
+  const job = (r: () => void) => {
+    most = Math.max(most, ++now);
+    return quiet(5).then(() => (now--, r()));
+  };
+  const first = await sem.acquire();
+  const waiting = sem.acquire().then(job);
+  first();
+  const late = sem.acquire().then(job);
+  await Promise.all([waiting, late]);
+  expect(most).toBe(1);
+  (await sem.acquire())(); // no place got lost
+});
+
 it('the limit over all accounts: a job of a user goes before the ones that waited longer', async () => {
   const sem = new Semaphore(1);
   const release = await sem.acquire();

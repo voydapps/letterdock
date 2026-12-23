@@ -26,6 +26,7 @@ import {
   allCount,
   allOf,
   askFirst,
+  forGoodCount,
   messageCountOf,
   needsQuestion,
   runInParts,
@@ -92,7 +93,7 @@ function describe(action: MessageAction, n: number, permanent: boolean): string 
     case 'delete':
       return permanent ? `${what} deleted for good` : `${what} deleted`;
     case 'deletePermanent':
-      return `${what} deleted permanently`;
+      return `${what} deleted for good`;
     case 'archive':
       return `${what} archived`;
     case 'spam':
@@ -256,10 +257,12 @@ export async function applyToMessages(ids: MessageId[], action: MessageAction, o
   if (action.type === 'deletePermanent' && !opts.confirm) return askPermanent(ids, conversationRows(ids));
   const all = allOf(ids);
   const permanent = action.type === 'deletePermanent' || (action.type === 'delete' && ids.length > 0 && allInTrash(ids));
-  if (!permanent && !opts.agreed && LEAVING.includes(action.type) && needsQuestion(action, messageCountOf(ids))) {
+  if (!permanent && !opts.agreed && LEAVING.includes(action.type) && (needsQuestion(action, messageCountOf(ids)) || (action.type === 'delete' && forGoodCount(ids) > 0))) {
     const dest = action.type === 'move' ? folderTitle(folderById(action.destFolderId)) : '';
+    const forGood = action.type === 'delete' && forGoodCount(ids) > 0;
     askFirst(ids, action, dest, (rest, keepFlaggedPinned) => {
-      void applyToMessages(rest, action, { agreed: true, keepFlaggedPinned });
+      // The question named the mail that is deleted for good: that yes is the engine's `confirm`.
+      void applyToMessages(rest, action, { agreed: true, keepFlaggedPinned, ...(forGood ? { confirm: true } : {}) });
     });
     return false;
   }
@@ -409,7 +412,7 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
   // Deleted for good is not part of the undo toast: it names the conversations.
   const label =
     gone && !(rows.length === 1 && n <= 1)
-      ? `${rows.length === 1 ? 'Conversation' : `${rows.length} conversations`} deleted ${action.type === 'deletePermanent' ? 'permanently' : 'for good'} (${countMessages(n)})`
+      ? `${rows.length === 1 ? 'Conversation' : `${rows.length} conversations`} deleted for good (${countMessages(n)})`
       : describe(action, n, gone);
   if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: res.undoCount ?? n, kind: undoKindOf(action) });
   else toast(label);

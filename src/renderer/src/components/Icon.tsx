@@ -36,6 +36,10 @@ const P = {
   image:
     '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.8"/><path d="m21 16-5-5-9 9"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.8-3.6 3.4-5.4 7-5.4s6.2 1.8 7 5.4"/>',
+  people:
+    '<circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3.2 2.7-4.8 5.5-4.8s4.9 1.6 5.5 4.8"/><path d="M15.5 5.2a3.1 3.1 0 0 1 0 5.8M16.8 14.6c2.1.6 3.4 2.1 3.8 4.4"/>',
+  broom: '<path d="M14.5 3.5 11 10.6"/><path d="M8.2 10.4l7.4 3.4-1 2.6H7z"/><path d="M7 16.4 5.4 20.5h8.8l.4-4.1M9.6 20.5v-2.4"/>',
   'check-sq': '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8 12 3 3 5-6"/>',
   eye: '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   'eye-off':

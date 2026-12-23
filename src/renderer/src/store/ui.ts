@@ -13,6 +13,10 @@ export type View =
   | { kind: 'scheduled'; accountId: AccountId | null }
   /** Snoozed mail, soonest wake time first (DESIGN-SPEC 3.13.2). `accountId` null = every account (command box only). */
   | { kind: 'snoozed'; accountId: AccountId | null }
+  /** The Senders page (DESIGN-SPEC 0.8 C2): it takes the place of the list and the reading pane. */
+  | { kind: 'senders' }
+  /** "Mail from this sender": the normal list and reading pane, opened from the Senders page. */
+  | { kind: 'sender'; address: string; name: string | null; includeTrash: boolean }
   | { kind: 'search'; query: string; accountId: AccountId | null };
 
 /** How the list of conversations is ordered (DESIGN-SPEC 3.5, 3.10.2). One choice for every folder. */
@@ -75,8 +79,8 @@ export interface UnsubscribeRequest {
   info: UnsubscribeInfo;
   /** The method being used (the first one the sender check allows). */
   method: UnsubscribeMethodKind;
-  /** Which dialog is on screen: the extra confirm, the mailto or page confirm, or "move all from this sender to Trash". */
-  step: 'unknown' | 'mailto' | 'page' | 'trash';
+  /** Which dialog is on screen: the extra confirm, or the mailto or page confirm. */
+  step: 'unknown' | 'mailto' | 'page';
   /** Called with the result so the button can show its state. */
   onDone: (r: { ok: boolean; method: UnsubscribeMethodKind }) => void;
   onBusy: (busy: boolean) => void;
@@ -121,6 +125,8 @@ interface UiState {
   view: View;
   /** The view to return to when a search ends. */
   prevView: View;
+  /** The mail view that was left for the Senders page. */
+  sendersBack: View;
   unreadOnly: boolean;
   mode: LayoutMode;
   drawerOpen: boolean;
@@ -191,6 +197,7 @@ export const useUi = create<UiState>()(
       settingsAnchor: null,
       view: { kind: 'all' },
       prevView: { kind: 'all' },
+      sendersBack: { kind: 'all' },
       unreadOnly: false,
       mode: 'wide',
       drawerOpen: false,
@@ -215,7 +222,14 @@ export const useUi = create<UiState>()(
       snoozeCount: 0,
 
       set: (p) => set(p),
-      setView: (view) => set({ view, page: 'mail', drawerOpen: false, readerOpen: false }),
+      setView: (view) =>
+        set((s) => ({
+          view,
+          page: 'mail',
+          drawerOpen: false,
+          readerOpen: false,
+          ...(view.kind === 'senders' && s.view.kind !== 'senders' && s.view.kind !== 'sender' ? { sendersBack: s.view } : {}),
+        })),
       toggleExpanded: (id, value) =>
         set((s) => ({ expanded: { ...s.expanded, [id]: value ?? !s.expanded[id] } })),
       openSettings: (section, accountId, anchor) =>
@@ -297,6 +311,8 @@ export function scopeOf(view: View): ListScope {
       return { kind: 'accountInbox', accountId: view.accountId };
     case 'folder':
       return { kind: 'folder', folderId: view.folderId };
+    case 'sender':
+      return { kind: 'sender', address: view.address, ...(view.includeTrash ? { includeTrash: true } : {}) };
     default:
       // Outbox, Scheduled, Snoozed and search have their own data; the list store handles them separately.
       return { kind: 'unifiedInbox' };
@@ -308,6 +324,7 @@ export function isUnified(view: View): boolean {
     view.kind === 'all' ||
     view.kind === 'unread' ||
     view.kind === 'flagged' ||
+    view.kind === 'sender' ||
     view.kind === 'search'
   );
 }

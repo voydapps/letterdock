@@ -168,26 +168,42 @@ function BulkQuestionDialog({ q }: { q: BulkQuestion }) {
   const [keep, setKeep] = useState(true);
   const close = () => useBulk.getState().ask(null);
   const count = q.total - (keep ? q.flaggedPinned : 0);
+  const forGood = Math.max(0, Math.min(count, q.forGood - (keep ? q.forGoodFlagged : 0)));
+  // Some or all of it cannot go to Trash: the title and the button must not say "Trash".
+  const allForGood = forGood > 0 && forGood === count;
+  const title = !forGood ? q.title(count) : `Delete ${countMessages(count)}${allForGood ? ' for good' : ''}?`;
   return (
-    <Dialog title={q.title(count)} size="sm" onClose={close} initialFocus=".foot .btn:not(.primary)">
+    <Dialog title={title} size="sm" onClose={close} initialFocus=".foot .btn:not(.primary)">
       {q.perAccount.length > 1 ? (
-        <p className="dlg-p">{q.perAccount.map((a) => `${a.name} ${a.count.toLocaleString('en-US')}`).join(', ')}.</p>
+        <p className="dlg-p">{q.perAccount
+            .map((a) => `${a.name} ${(a.count - (keep ? a.flaggedPinned : 0)).toLocaleString('en-US')}`)
+            .join(', ')}
+          .</p>
       ) : null}
-      {takesLong(count) ? <p className="dlg-p">This can take a few minutes. You can undo it.</p> : null}
+      {allForGood ? (
+        <p className="dlg-p">There is no Trash folder for this mail. You cannot undo this.</p>
+      ) : forGood > 0 ? (
+        <p className="dlg-p">
+          <b>{countMessages(forGood)}</b> in an account without a Trash folder will be deleted for good. The rest goes to Trash.
+        </p>
+      ) : null}
+      {takesLong(count) ? (
+        <p className="dlg-p">{forGood ? 'This can take a few minutes.' : 'This can take a few minutes. You can undo it.'}</p>
+      ) : null}
       {q.flaggedPinned > 0 ? (
-        <Checkbox checked={keep} onChange={setKeep} label={`Keep the ${q.flaggedPinned.toLocaleString('en-US')} flagged or pinned`} />
+        <Checkbox checked={keep} onChange={setKeep} label={`Keep ${countMessages(q.flaggedPinned)} that ${q.flaggedPinned === 1 ? 'is' : 'are'} flagged or pinned`} />
       ) : null}
       <div className="foot">
         <Button onClick={close}>Cancel</Button>
         <Button
-          variant="primary"
+          variant={forGood ? 'danger' : 'primary'}
           disabled={count <= 0}
           onClick={() => {
             close();
             q.onYes(keep && q.flaggedPinned > 0);
           }}
         >
-          {q.button}
+          {forGood ? 'Delete for good' : q.button}
         </Button>
       </div>
     </Dialog>
@@ -201,8 +217,8 @@ function ConfirmPermanentHost() {
   const close = () => useUi.getState().set({ confirmPermanent: null });
   const { ids, count: n } = req;
   return (
-    <Dialog title="Delete permanently?" size="sm" onClose={close} initialFocus=".foot .btn:not(.danger)">
-      <p>Delete {countMessages(n)} permanently? This can&apos;t be undone.</p>
+    <Dialog title="Delete for good?" size="sm" onClose={close} initialFocus=".foot .btn:not(.danger)">
+      <p>Delete {countMessages(n)} for good? This can&apos;t be undone.</p>
       <div className="foot">
         <Button onClick={close}>Cancel</Button>
         <Button
@@ -212,7 +228,7 @@ function ConfirmPermanentHost() {
             void applyToMessages(ids, { type: 'deletePermanent' }, { confirm: true });
           }}
         >
-          Delete permanently
+          Delete for good
         </Button>
       </div>
     </Dialog>

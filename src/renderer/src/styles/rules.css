@@ -50,6 +50,16 @@
     inset 0 0 0 3px var(--ring-i);
 }
 
+/* High contrast paints clear borders too: only the chosen tab keeps its line. */
+@media (forced-colors: active) {
+  .rtabs button {
+    border-bottom-color: Canvas;
+  }
+  .rtabs button.on {
+    border-bottom-color: Highlight;
+  }
+}
+
 /* ---------- rule rows ---------- */
 .rlist {
   position: relative;

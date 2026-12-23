@@ -4,6 +4,7 @@ import type { Account, Folder, MessageHeader } from '../../../../shared/ipc';
 import type { IconName } from '../../components/Icon';
 import { useApp, accountInbox } from '../../store/app';
 import { selectAllStep } from '../list/SelectAll';
+import { cleanUpRows, sendersOfRows } from '../../store/cleanup';
 import { targetIds, useList, type ListItem } from '../../store/list';
 import { useUi, type SettingsSection, type View } from '../../store/ui';
 import { useThemeState } from '../../lib/hooks';
@@ -124,7 +125,7 @@ function messageCommands(): Command[] {
     add({ id: 'archive', label: 'Archive', icon: 'archive', hint: 'E', run: () => void applyToMessages(ids, { type: 'archive' }) });
   }
   add({ id: 'delete', label: 'Delete', icon: 'trash', hint: 'Delete', run: () => deleteMessages(ids) });
-  add({ id: 'deletePermanent', label: 'Delete permanently...', icon: 'trash', hint: 'Shift+Delete', run: () => deleteMessagesPermanently(ids) });
+  add({ id: 'deletePermanent', label: 'Delete for good...', icon: 'trash', hint: 'Shift+Delete', run: () => deleteMessagesPermanently(ids) });
   if (sameAccount) add({ id: 'move', label: 'Move to...', icon: 'folder', hint: 'Ctrl+Shift+M', run: () => useUi.getState().set({ moveDialog: ids }) });
   if (rows.some((r) => !r.seen)) {
     add({ id: 'markRead', label: 'Mark as read', icon: 'mail-open', hint: 'Ctrl+Q', run: () => void applyToMessages(ids, { type: 'markRead', read: true }) });
@@ -153,6 +154,10 @@ function messageCommands(): Command[] {
         openSnoozeMenu(ids, a.x, a.y, ui.view.kind === 'snoozed');
       },
     });
+  }
+  if (sendersOfRows(ids).length > 0) {
+    const many = sendersOfRows(ids).length > 1;
+    add({ id: 'cleanUp', label: many ? 'Clean up these senders...' : 'Clean up this sender...', icon: 'broom', run: () => cleanUpRows(ids) });
   }
   if (one && !drafts) {
     add({
@@ -196,6 +201,7 @@ function goCommands(): Command[] {
   if (ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled' && useList.getState().items.length > 0) {
     out.push({ id: 'selectAll', label: 'Select all', icon: 'check-sq', hint: 'Ctrl+A', run: selectAllStep });
   }
+  out.push({ id: 'go:senders', label: 'Go to Senders', icon: 'people', run: () => useUi.getState().setView({ kind: 'senders' }) });
   out.push({ id: 'go:all', label: 'Go to All inboxes', icon: 'stack', run: go({ kind: 'all' }) });
   role('inbox', 'Inbox');
   role('drafts', 'Drafts');

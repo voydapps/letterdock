@@ -7,6 +7,7 @@ import type {
   JobProgress,
   MessageAction,
   MessageId,
+  SelectionSnapshot,
   UndoKind,
 } from '../../../shared/ipc';
 import { asAppError, call } from './api';
@@ -41,12 +42,29 @@ const messagesInRow = (m: ListItem) => m.conv?.folderMessageIds.length ?? 1;
 
 export interface BulkQuestion {
   /** Accounts and their message counts. Shown only when there is more than one. */
-  perAccount: { name: string; count: number }[];
+  perAccount: { name: string; count: number; flaggedPinned: number }[];
   total: number;
   flaggedPinned: number;
   title: (count: number) => string;
   button: string;
+  /** Of them: messages of an account without a Trash folder, so they are deleted for good. */
+  forGood: number;
+  /** Of `forGood`: flagged or pinned, so they stay when the user keeps those. */
+  forGoodFlagged: number;
   onYes: (keepFlaggedPinned: boolean) => void;
+}
+
+/** The parts of a "Select all" that sit in accounts without a Trash folder. */
+function withoutTrash(ids: MessageId[]): SelectionSnapshot['perAccount'] {
+  const folders = useApp.getState().folders;
+  return (allOf(ids)?.snap.perAccount ?? []).filter(
+    (a) => !folders.some((f) => f.accountId === a.accountId && f.role === 'trash'),
+  );
+}
+
+/** "Select all" delete: how many of the messages have no Trash folder to go to. */
+export function forGoodCount(ids: MessageId[]): number {
+  return withoutTrash(ids).reduce((n, a) => n + a.messages, 0);
 }
 
 interface BulkState {
@@ -59,8 +77,14 @@ interface BulkState {
   event: (e: JobProgress) => void;
 }
 
-// The "Select all" job that is running: how its end reaches the code that started it.
-let waiting: { jobId: string; done: (e: JobProgress) => void } | null = null;
+// Jobs that are waited for, by id: several can run at once (a server search beside a clean-up).
+const listeners = new Map<string, (e: JobProgress) => void>();
+
+/** Hear every `job:progress` of one job. Returns the way to stop listening. */
+export function watchJob(jobId: string, on: (e: JobProgress) => void): () => void {
+  listeners.set(jobId, on);
+  return () => void listeners.delete(jobId);
+}
 
 export const useBulk = create<BulkState>((set, get) => ({
   question: null,
@@ -71,15 +95,15 @@ export const useBulk = create<BulkState>((set, get) => ({
     const p = get().progress;
     if (!p || get().stopping) return;
     set({ stopping: true });
-    if (waiting?.jobId === p.jobId) {
+    if (listeners.has(p.jobId)) {
       call('job.cancel', { jobId: p.jobId }).catch((e) => toastError(asAppError(e).message));
     }
   },
   event: (e) => {
     const p = get().progress;
-    if (!p || p.jobId !== e.jobId) return;
-    if (!e.finished) set({ progress: { ...p, done: e.done, total: e.total } });
-    else if (waiting?.jobId === e.jobId) waiting.done(e);
+    if (p?.jobId === e.jobId && !e.finished)
+      set({ progress: { ...p, done: e.done, total: e.total } });
+    listeners.get(e.jobId)?.(e);
   },
 }));
 
@@ -154,20 +178,28 @@ export function askFirst(
   dest: string,
   run: (ids: MessageId[], keepFlaggedPinned: boolean) => void,
 ): void {
+  const forGood = action.type === 'delete' ? forGoodCount(ids) : 0;
   const all = allOf(ids);
   const accounts = useApp.getState().accounts;
   const name = (id: string) => accounts.find((a) => a.id === id)?.displayName ?? 'Account';
   const counts = new Map<string, number>();
+  const kept = new Map<string, number>();
   let flaggedPinned = 0;
   let rows: ListItem[] = [];
   if (all) {
-    for (const a of all.snap.perAccount) counts.set(a.accountId, a.messages);
+    for (const a of all.snap.perAccount) {
+      counts.set(a.accountId, a.messages);
+      kept.set(a.accountId, a.flaggedPinned);
+    }
     flaggedPinned = all.snap.flaggedPinned;
   } else {
     rows = rowsOf(ids);
     for (const m of rows) {
       counts.set(m.accountId, (counts.get(m.accountId) ?? 0) + messagesInRow(m));
-      if (isFlaggedOrPinned(m)) flaggedPinned += messagesInRow(m);
+      if (isFlaggedOrPinned(m)) {
+        flaggedPinned += messagesInRow(m);
+        kept.set(m.accountId, (kept.get(m.accountId) ?? 0) + messagesInRow(m));
+      }
     }
   }
   const total = messageCountOf(ids);
@@ -176,9 +208,15 @@ export function askFirst(
     perAccount:
       all && all.excludedMessages > 0
         ? []
-        : [...counts].map(([id, count]) => ({ name: name(id), count })),
+        : [...counts].map(([id, count]) => ({
+            name: name(id),
+            count,
+            flaggedPinned: kept.get(id) ?? 0,
+          })),
     total,
     flaggedPinned: Math.min(flaggedPinned, total),
+    forGood,
+    forGoodFlagged: forGood > 0 ? withoutTrash(ids).reduce((n, a) => n + a.flaggedPinned, 0) : 0,
     ...questionWords(action, dest),
     onYes: (keep) => {
       const kept = keep && !all ? new Set(rows.filter(isFlaggedOrPinned).map((m) => m.id)) : null;
@@ -217,9 +255,8 @@ function busy(): boolean {
   return true;
 }
 
-function begin(jobId: string, action: MessageAction, permanent: boolean, total: number): void {
-  if (total <= PROGRESS_OVER && !waiting) return;
-  const verb = verbOf(action, permanent);
+function begin(jobId: string, verb: string, total: number): void {
+  if (total <= PROGRESS_OVER) return;
   useBulk.setState({ progress: { jobId, verb, done: 0, total }, stopping: false });
   useUndo.setState({ announce: `${verb}, ${countMessages(total)}` });
 }
@@ -252,22 +289,31 @@ interface Outcome {
   stopped: boolean;
   error: string | null;
   retry: (() => void) | null;
+  /** Part of it was deleted for good: what has no undo. */
+  forGood?: boolean;
 }
 
 function report(action: MessageAction, permanent: boolean, o: Outcome): void {
-  if (o.done > 0 && permanent) toast(`${countMessages(o.done)} deleted permanently`);
+  if (o.done > 0 && permanent) toast(`${countMessages(o.done)} deleted for good`);
   else if (o.done > 0 && o.tokens.length > 0) {
     const kind: UndoKind =
       action.type === 'delete' || action.type === 'archive' || action.type === 'spam'
         ? action.type
         : 'move';
+    const gone = o.forGood ? o.done - o.undoable : 0;
+    const note =
+      gone > 0
+        ? `${countMessages(o.undoable)} moved to Trash. ${countMessages(gone)} deleted for good.`
+        : o.stopped
+          ? `${countMessages(o.done)} ${DONE_WORDS[kind]}.`
+          : null;
     useUndo.getState().push({
       tokens: o.tokens,
       count: o.undoable,
       kind,
-      ...(o.stopped ? { note: `${countMessages(o.done)} ${DONE_WORDS[kind]}. Stopped.` } : {}),
+      ...(note ? { note: o.stopped ? `${note} Stopped.` : note } : {}),
     });
-  }
+  } else if (o.done > 0 && o.forGood) toast(`${countMessages(o.done)} deleted for good`);
   // A long read or flag change has no toast: say that it ended.
   if (o.total > PROGRESS_OVER && !LEAVING.includes(action.type)) {
     useUndo.setState({ announce: `${countMessages(o.done)} changed.` });
@@ -310,7 +356,7 @@ export async function runInParts(
   };
   const again: MessageId[] = [];
 
-  begin(jobId, action, opts.permanent, total);
+  begin(jobId, verbOf(action, opts.permanent), total);
   if (leaving) {
     const gone = new Set(ids);
     hideRows((id) => gone.has(id));
@@ -371,6 +417,34 @@ export async function runInParts(
   return out.done > 0;
 }
 
+/** True when another big action runs; says so. */
+export function jobBusy(): boolean {
+  return busy();
+}
+
+/**
+ * Start an engine job and wait for its end, with the progress toast (and Stop) when it is big.
+ * An Error: the job never started.
+ */
+export async function waitForJob(
+  jobId: string,
+  verb: string,
+  total: number,
+  start: () => Promise<unknown>,
+): Promise<JobProgress | Error> {
+  let settle: (e: JobProgress | Error) => void = () => undefined;
+  const ended = new Promise<JobProgress | Error>((resolve) => (settle = resolve));
+  const stopListening = watchJob(jobId, (e) => e.finished && settle(e));
+  begin(jobId, verb, total);
+  start().catch((e) => settle(new Error(asAppError(e).message)));
+  try {
+    return await ended;
+  } finally {
+    stopListening();
+    if (useBulk.getState().progress?.jobId === jobId) end();
+  }
+}
+
 /** "Select all" past the loaded rows: one job in the engine, followed by `job:progress` events. */
 export async function runSelection(
   all: AllSelected,
@@ -391,12 +465,18 @@ export async function runSelection(
     ...(opts.confirm ? { confirm: true } : {}),
   };
 
+  // A delete can also remove mail for good (accounts without a Trash folder): say what happens.
+  const folders = useApp.getState().folders;
+  const forGood =
+    action.type === 'delete' && !opts.permanent
+      ? snap.perAccount
+          .filter((a) => !folders.some((f) => f.accountId === a.accountId && f.role === 'trash'))
+          .reduce((n, a) => n + a.messages - (opts.keepFlaggedPinned ? a.flaggedPinned : 0), 0)
+      : 0;
+  const permanent = opts.permanent || (forGood > 0 && forGood >= total);
+
   const run = async (): Promise<boolean> => {
     if (busy()) return false;
-    let settle: (e: JobProgress | Error) => void = () => undefined;
-    const ended = new Promise<JobProgress | Error>((resolve) => (settle = resolve));
-    waiting = { jobId, done: settle };
-    begin(jobId, action, opts.permanent, total);
     const list = useList.getState();
     const ticked = list.selectedIds;
     if (leaving) {
@@ -405,21 +485,21 @@ export async function runSelection(
       takeAway(ticked);
     } else if (action.type === 'markRead') list.patch(ticked, { seen: action.read });
     else if (action.type === 'flag') list.patch(ticked, { flagged: action.flagged });
-    call('selection.apply', req).catch((e) => settle(new Error(asAppError(e).message)));
     let end_: JobProgress | Error;
     try {
-      end_ = await ended;
+      end_ = await waitForJob(jobId, verbOf(action, permanent || forGood > 0), total, () =>
+        call('selection.apply', req),
+      );
     } finally {
-      waiting = null;
       hideRows(null);
-      end();
     }
     await useList.getState().refresh();
     if (end_ instanceof Error) {
       toastError(end_.message);
       return false;
     }
-    report(action, opts.permanent, {
+    report(action, permanent, {
+      forGood: forGood > 0,
       tokens: end_.undoToken ? [end_.undoToken] : [],
       done: end_.done,
       undoable: end_.undoCount ?? end_.done,

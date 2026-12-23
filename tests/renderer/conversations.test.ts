@@ -209,6 +209,6 @@ describe('actions on conversation rows (3.10.3)', () => {
     await actions.applyToMessages([10], { type: 'deletePermanent' }, { confirm: true });
     expect(calls[1]!.req).toMatchObject({ confirm: true });
     expect(list.getState().items).toHaveLength(0);
-    expect(toasts.getState().items.at(-1)!.message).toBe('Conversation deleted permanently (4 messages)');
+    expect(toasts.getState().items.at(-1)!.message).toBe('Conversation deleted for good (4 messages)');
   });
 });

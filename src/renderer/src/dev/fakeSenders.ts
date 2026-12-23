@@ -2,7 +2,7 @@
 // The rules are the engine's, in a simple form. See `seedSenders` and `state=` for the states to look at:
 //   ?fake=1&scenario=senders                 33 senders, choices (one paused), a History
 //   ...&state=counting | empty | error | slow | offline | serverMore | serverFails
-//   window.__fakeSenders('offer' | 'withdraw' | 'auto' | 'counting' | 'ok')
+//   window.__fakeSenders('offer' | 'withdraw' | 'auto' | 'counting' | 'ok' | 'undoGone' | 'undoUnsure')
 import type {
   Account,
   AppEvent,
@@ -59,6 +59,8 @@ export function fakeSenders(d: FakeSendersDeps) {
   const offered = new Set<string>();
   const unopened = new Map<string, Set<number>>();
   const cancelled = new Set<string>();
+  /** The next Undo brings back only half: the rest is gone, or not confirmed by the server yet. */
+  let halfUndo: 'gone' | 'unsure' | null = null;
   let counting: { done: number; total: number } | null = null;
   let broken = state === 'error';
   let logId = 1;
@@ -201,10 +203,24 @@ export function fakeSenders(d: FakeSendersDeps) {
   function undoEntry(e: Entry): { asked: number; restored: number; gone: number; later: number; unsure: number; ids: number[] } {
     const back: { m: Mail; folderId: number }[] = [];
     let gone = 0;
+    let later = 0;
+    let unsure = 0;
+    const waiting = e.items.filter((x) => !x.back);
     // `state=offline`: the first undo cannot look up every third message; "Undo" again finds them.
-    const unsure = state === 'offline' && e.unsure === 0 ? e.items.filter((x, n) => !x.back && n % 3 === 0) : [];
-    e.unsure = unsure.length;
-    for (const i of e.items.filter((x) => !x.back && !unsure.includes(x))) {
+    const offline = state === 'offline' && e.unsure === 0;
+    for (const [at, i] of waiting.entries()) {
+      if (offline && at % 3 === 0) {
+        later++;
+        continue;
+      }
+      if (halfUndo && at >= Math.ceil(waiting.length / 2)) {
+        if (halfUndo === 'unsure') unsure++;
+        else {
+          i.back = true;
+          gone++;
+        }
+        continue;
+      }
       const m = d.messages.find((x) => x.id === i.id);
       i.back = true;
       if (m && role(m) === 'trash') {
@@ -215,10 +231,12 @@ export function fakeSenders(d: FakeSendersDeps) {
     moveTo(back);
     e.restored += back.length;
     e.gone += gone;
+    e.unsure = later + unsure;
     e.undone = e.unsure === 0;
     e.asked = e.restored + e.gone + e.unsure;
+    halfUndo = null;
     told();
-    return { asked: back.length + gone + e.unsure, restored: back.length, gone, later: e.unsure, unsure: 0, ids: back.map((b) => b.m.id) };
+    return { asked: back.length + gone + later + unsure, restored: back.length, gone, later, unsure, ids: back.map((b) => b.m.id) };
   }
 
   /** A choice moved mail of this sender (as if it just arrived). */
@@ -265,6 +283,7 @@ export function fakeSenders(d: FakeSendersDeps) {
       mail: l.length,
       neverOpened: l.filter((m) => !m.seen).length,
       toClean: pick(address, {}).movable.length,
+      // Asked of the engine: how many can move in the chosen period.
       toCleanInPeriod: pick(address, { period: r.period }).movable.length,
       lastMs: Math.max(0, ...l.map((m) => m.date)),
       accountIds: [...new Set(l.map((m) => m.accountId))],
@@ -458,6 +477,8 @@ export function fakeSenders(d: FakeSendersDeps) {
     else if (name === 'withdraw') d.emit({ type: 'cleanup:offerWithdrawn', address: 'news@brightloop.example' });
     else if (name === 'auto') auto('deals@quickcart.example', 1);
     else if (name === 'counting') startCounting();
+    else if (name === 'undoGone') halfUndo = 'gone';
+    else if (name === 'undoUnsure') halfUndo = 'unsure';
     else if (name === 'ok') {
       broken = false;
       d.emit({ type: 'senders:changed' });

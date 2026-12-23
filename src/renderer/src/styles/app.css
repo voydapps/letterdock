@@ -1063,6 +1063,18 @@ svg.i.fill {
   height: 2px;
   background: var(--on-accent);
 }
+.lhead-sender {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 12px 4px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.lhead-sender .grow {
+  flex: 1;
+}
 .lhead .hcheck {
   margin-right: -12px;
 }
@@ -2185,6 +2197,42 @@ select.inp {
   align-items: stretch;
   width: clamp(280px, calc(var(--reader-w, 452px) - 32px), 420px);
   max-width: calc(100vw - 32px);
+}
+/* The quiet offer: above the undo toast. */
+.toast.offer {
+  display: block;
+  max-width: 400px;
+  align-self: flex-end;
+  width: 100%;
+}
+.offer-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.offer-top .tx {
+  overflow-wrap: anywhere;
+}
+.offer-top .tx b {
+  font-weight: 600;
+}
+.offer-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.undo-dock .toast.offer {
+  max-width: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 8px 16px;
+}
+.toast.undo .tx {
+  white-space: pre-line;
 }
 .toast.undo {
   min-width: min(320px, 100%);
@@ -3314,5 +3362,25 @@ kbd {
   .eml-drop-box {
     border-color: Highlight;
     color: CanvasText;
+  }
+}
+
+/* Text buttons of Clean up, the Senders page and the toasts are at least 24 px high. */
+.cl-dlg .link,
+.cl-bulk .link,
+.snd-wrap .link,
+.toast .link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+/* High contrast: a text button must still look like a link. */
+@media (forced-colors: active) {
+  .link {
+    color: LinkText;
+    text-decoration: underline;
+  }
+  .link:disabled {
+    color: GrayText;
   }
 }

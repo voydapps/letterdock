@@ -14,7 +14,7 @@ import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
 import { fullDate, initials, senderName } from '../../lib/format';
 import { toastError } from '../../store/toasts';
-import { CardBody, MessageView, SourceDialog } from './ReadingPane';
+import { CardBody, MessageView, SourceDialog, cleanUpEntry } from './ReadingPane';
 import { MutedNotice, RepliedNote } from './notices';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { AddressButton, AddressLinks } from '../../components/ContactPopover';
@@ -808,6 +808,7 @@ function conversationMenu(row: ListItem, folded: boolean, canSnooze: boolean): M
       onSelect: () => void setMuted([row.id], !row.muted),
     });
   }
+  out.push(...cleanUpEntry(row));
   out.push({
     label: inJunk ? 'Not spam' : 'Report spam',
     icon: 'spam',

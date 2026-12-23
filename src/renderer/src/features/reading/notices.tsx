@@ -101,7 +101,7 @@ export function UnsubscribeMemory({ header, u }: { header: MessageHeader; u: Uns
   const info = u.info;
   const prev = info?.previous;
   if (!info || !prev) return null;
-  const asyncFlow = (fn: 'askTrashFromSender' | 'createUnsubscribeRule') =>
+  const asyncFlow = (fn: 'cleanUpAfter' | 'createUnsubscribeRule') =>
     void import('../light/unsubscribeFlow').then((m) => m[fn](header, info));
   return (
     <div className="rnotice" role="status">
@@ -113,8 +113,8 @@ export function UnsubscribeMemory({ header, u }: { header: MessageHeader; u: Uns
       </span>
       {prev.method !== 'page' ? (
         <>
-          <button type="button" className="link" onClick={() => asyncFlow('askTrashFromSender')}>
-            Move to Trash
+          <button type="button" className="link" onClick={() => asyncFlow('cleanUpAfter')}>
+            Clean up...
           </button>
           <button type="button" className="link" onClick={() => asyncFlow('createUnsubscribeRule')}>
             Create rule

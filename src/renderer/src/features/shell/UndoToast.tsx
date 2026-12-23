@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { IconButton, ToastHost } from '../../components/ui';
 import { useBulk } from '../../lib/bulk';
+import { OfferCard, useOfferOpen } from '../senders/OfferCard';
 import { useUi } from '../../store/ui';
 import { countMessages, registerUndoHost, summarize, undoShown, useUndo } from '../../store/undo';
 
@@ -15,7 +16,8 @@ const ANNOUNCE_AFTER_MS = 1000;
 export function useUndoToastOpen(): boolean {
   const undo = useUndo((s) => s.shown.length > 0 || s.result !== null);
   const bulk = useBulk((s) => s.progress !== null);
-  return undo || bulk;
+  const offer = useOfferOpen();
+  return undo || bulk || offer;
 }
 
 /** A big action that is running: how far it is, and Stop. */
@@ -155,11 +157,32 @@ export function ToastStack() {
     };
   }, [narrow, open]);
 
+  // Any toast, also a plain "Saved.": how much of the bottom of the window it covers. The Senders
+  // page keeps its bar and last rows above that.
+  useEffect(() => {
+    const el = ref.current;
+    const root = document.documentElement;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      const box = el.getBoundingClientRect();
+      root.style.setProperty(
+        '--toasts-cover',
+        el.childElementCount && box.height ? `${window.innerHeight - box.top}px` : '0px',
+      );
+    });
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty('--toasts-cover');
+    };
+  }, []);
+
   return (
     <>
       <ToastHost corner aboveDock={narrow && open} ref={ref}>
         {narrow ? null : (
           <>
+            <OfferCard />
             <BulkToast />
             <UndoToast />
           </>
@@ -177,6 +200,7 @@ export function UndoDock() {
   if (!narrow || !open) return null;
   return (
     <div className="undo-dock">
+      <OfferCard />
       <BulkToast />
       <UndoToast />
     </div>

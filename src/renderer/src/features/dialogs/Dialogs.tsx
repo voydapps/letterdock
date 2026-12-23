@@ -116,7 +116,7 @@ function DeleteFolderDialog({ folderId, name, accountId, onClose }: { folderId: 
   return (
     <Dialog title="Delete folder?" size="sm" onClose={onClose} busy={busy} initialFocus=".foot .btn:not(.danger)">
       <p>
-        Delete <b>{name}</b> and every message in it from the server? This cannot be undone.
+        Delete <b>{name}</b> and every message in it from the server, for good? This cannot be undone.
       </p>
       {error ? <Banner tone="danger" className="dlg-banner" role="alert">{error.message}</Banner> : null}
       <div className="foot">

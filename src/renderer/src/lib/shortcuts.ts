@@ -223,7 +223,7 @@ export const SHORTCUTS: Shortcut[] = [
   {
     id: 'deletePermanent',
     group: 'Message list and reading',
-    label: 'Delete permanently',
+    label: 'Delete for good',
     keys: 'Shift+Delete',
     match: [k('Delete', { shift: true })],
   },

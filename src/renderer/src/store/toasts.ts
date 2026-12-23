@@ -22,7 +22,7 @@ type NewToast = Pick<ToastItem, 'message'> &
 
 interface ToastState {
   items: ToastItem[];
-  push: (t: NewToast) => void;
+  push: (t: NewToast) => number;
   dismiss: (id: number) => void;
 }
 
@@ -40,6 +40,7 @@ export const useToasts = create<ToastState>((set, get) => ({
     // At most 3 toasts, newest last. The same message replaces its older copy.
     const rest = get().items.filter((x) => x.message !== item.message);
     set({ items: [...rest, item].slice(-3) });
+    return item.id;
   },
   dismiss: (id) => set({ items: get().items.filter((x) => x.id !== id) }),
 }));

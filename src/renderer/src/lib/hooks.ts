@@ -12,6 +12,7 @@ import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
 import { useUndo } from '../store/undo';
 import { useBulk } from './bulk';
+import { showOffer, useCleanup, withdrawOffer } from '../store/cleanup';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
@@ -82,6 +83,12 @@ export function useAppEvents(): void {
     void useScheduled.getState().refetch();
     void useSnooze.getState().refetch();
     void useRules.getState().refetchRules();
+    // "12 cleaned today" in the status bar. After the start, so it delays nothing.
+    const todayTimer = setTimeout(() => {
+      call('cleanupLog.list', { limit: 1 })
+        .then((r) => useCleanup.setState({ today: r.today }))
+        .catch(() => undefined);
+    }, 3000);
     call('updates.status')
       .then((s) => useUpdates.getState().setStatus(s))
       .catch(() => undefined);
@@ -103,6 +110,14 @@ export function useAppEvents(): void {
       } else if (e.type === 'folder:conflict') {
         // A folder change from the offline queue met a difference on the server.
         reportFolderConflict(e);
+      } else if (e.type === 'cleanup:offer') {
+        if (useApp.getState().settings?.offerCleanup !== false) {
+          showOffer({ address: e.address, name: e.name, count: e.count, accountId: e.accountId });
+        }
+      } else if (e.type === 'cleanup:offerWithdrawn') {
+        withdrawOffer(e.address);
+      } else if (e.type === 'cleanup:logChanged') {
+        useCleanup.setState({ today: e.today });
       } else if (e.type === 'job:progress') {
         useBulk.getState().event(e);
       } else if (e.type === 'ui:undoAvailable') {
@@ -180,6 +195,7 @@ export function useAppEvents(): void {
     window.addEventListener('online', online);
     window.addEventListener('offline', offline);
     return () => {
+      clearTimeout(todayTimer);
       off();
       window.removeEventListener('online', online);
       window.removeEventListener('offline', offline);

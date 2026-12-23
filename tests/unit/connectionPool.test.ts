@@ -49,16 +49,43 @@ describe('a connection that rested', () => {
     await s.pool.close();
   });
 
-  it('is not asked right after it was used, nor for a sync or background job', async () => {
+  it('is not asked right after it was used; after a rest it is asked for a sync or background job too', async () => {
     const s = setup();
     await s.pool.run('user', s.nameOf);
     await s.pool.run('user', s.nameOf);
+    expect(s.made[0]!.noops).toBe(0);
     await quiet(80);
     await s.pool.run('sync', s.nameOf);
     await quiet(80);
     await s.pool.run('background', s.nameOf);
     expect(s.made).toHaveLength(1);
-    expect(s.made[0]!.noops).toBe(0);
+    expect(s.made[0]!.noops).toBe(2);
+    await s.pool.close();
+  });
+
+  it('is dead: a sync gets a new one after the last chance of the old one, never both at once', async () => {
+    const s = setup();
+    await s.pool.run('user', s.nameOf);
+    s.made[0]!.dead = true;
+    await quiet(80);
+    const job = s.pool.run('sync', s.nameOf);
+    await quiet(200); // later than checkMs: a job of a user would have opened a second one by now
+    expect(s.made).toHaveLength(1);
+    expect(await job).toBe(2);
+    expect(s.made[0]!.closed).toBe(true);
+    expect(s.silent()).toBe(1);
+    await s.pool.close();
+  });
+
+  it('is asked for a sync while everything is dropped: that ends at once', async () => {
+    const s = setup({ afterMs: 0, checkMs: 2000, graceMs: 2000 });
+    await s.pool.run('user', s.nameOf);
+    s.made[0]!.dead = true;
+    const job = s.pool.run('sync', s.nameOf).catch((e: Error) => e.message);
+    await quiet(20);
+    s.pool.dropAll();
+    expect(await Promise.race([job, quiet(500).then(() => 'still waiting')])).toBe('pool closed');
+    expect(s.made).toHaveLength(1);
     await s.pool.close();
   });
 

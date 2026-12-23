@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { deflate as deflateCb, inflate as inflateCb } from 'node:zlib';
+import type { ImapFlow } from 'imapflow';
 import type {
   FolderId,
   ListMessagesReq,
@@ -53,10 +54,14 @@ interface Fetching {
   /** The connection job has begun. A prefetch that has not begun yet is replaced by a user open. */
   started: boolean;
   aborted: boolean;
+  /** The user waits for it (not a background download that nobody opened yet). */
+  wanted: boolean;
+  /** The connection that is reading the message now. */
+  client?: ImapFlow | null;
   /** Bytes the cache holds for the saved body (for the cache size count). */
   savedBytes: number;
   /** Where the time went (for the log line about a slow open). */
-  times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
+  times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; /** Silence: asked for on a second connection after this time. */ askedAgainMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
 }
 
 /** An open that took longer than this gets a line in the log. */
@@ -193,6 +198,7 @@ export class MessageService {
       if (running.started || running.auto) {
         // A download that does not count as an open is running: wait for it (one download), and
         // then count this one.
+        running.wanted = true;
         return this.timed(row, running).then((b) => {
           opened();
           return b;
@@ -260,6 +266,7 @@ export class MessageService {
       auto,
       started: false,
       aborted: false,
+      wanted: lane === 'user',
       savedBytes: 0,
       times: {},
     };
@@ -350,10 +357,52 @@ export class MessageService {
     };
   }
 
+  /**
+   * The source for an open. When the server sends nothing for a while, the connection may be dead: the message is
+   * read over another one too, and the first that brings it wins. The silent one is not closed before that,
+   * because it may only be slow, and the server may refuse a new login. (Only the read is done twice, once.)
+   */
+  private async fetchWatched(row: MessageRow, lane: Priority, ctl: Fetching): Promise<Buffer> {
+    const session = this.sessions.get(row.account_id);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const t0 = performance.now();
+    const again = { started: false, aborted: false, times: {} };
+    const first = this.fetchSource(row, lane, ctl).finally(() => (ctl.client = null));
+    const silent = new Promise<ImapFlow>((res) => {
+      let seen: { client: ImapFlow; bytes: number; at: number } | null = null;
+      const look = () => {
+        const { client } = ctl;
+        const now = performance.now();
+        const bytes = client ? client.stats().received : 0;
+        if (!client) seen = null;
+        else if (!seen || seen.client !== client || seen.bytes !== bytes) seen = { client, bytes, at: now };
+        else if (ctl.wanted && now - seen.at >= session.openSilenceMs) return res(client);
+        timer = setTimeout(look, session.openSilenceMs / 10);
+      };
+      look();
+    });
+    try {
+      const got = await Promise.race([first, silent]);
+      if (Buffer.isBuffer(got)) return got;
+      const before = got.stats().received;
+      ctl.times.askedAgainMs = performance.now() - t0;
+      session.doubtResting();
+      const second = this.fetchSource(row, 'user', again);
+      const winner = await Promise.any([first, second.then((s) => ({ s }))]).catch(() => null);
+      if (winner === null) return await first; // both failed
+      if (Buffer.isBuffer(winner)) return winner;
+      if (got.stats().received === before) session.giveUp(got);
+      return winner.s;
+    } finally {
+      clearTimeout(timer);
+      again.aborted = true; // when it still waits for a connection: no login for nothing
+    }
+  }
+
   private async fetchSource(
     row: MessageRow,
     lane: Priority = 'user',
-    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times'>,
+    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times' | 'client'>,
   ): Promise<Buffer> {
     const asked = performance.now();
     const loc = await this.sourceLocation(row);
@@ -361,7 +410,10 @@ export class MessageService {
     return session.run(lane, async (c) => {
       if (ctl?.aborted) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
       const times: Fetching['times'] = ctl?.times ?? {};
-      if (ctl) ctl.started = true;
+      if (ctl) {
+        ctl.started = true;
+        ctl.client = c;
+      }
       const start = jobStartOf(c);
       Object.assign(times, start);
       if (start) times.beforeMs = Math.max(0, performance.now() - asked - start.queueMs - start.connectMs);
@@ -420,7 +472,7 @@ export class MessageService {
     if ((row.size ?? 0) >= WORKER_MIN_BYTES) this.reader.warm();
     // A message that could only be read partly has its source stored: no new download for a new try.
     const source =
-      (row.body_state === 'cached' ? await this.storedSource(row.id) : null) ?? (await this.fetchSource(row, lane, ctl));
+      (row.body_state === 'cached' ? await this.storedSource(row.id) : null) ?? (await this.fetchWatched(row, lane, ctl));
     // Deleted or moved away while the download ran: drop it (and write no files for it).
     if (!this.ctx.messages.row(row.id)) {
       throw new AppException('NOT_FOUND', 'This message is no longer available.');

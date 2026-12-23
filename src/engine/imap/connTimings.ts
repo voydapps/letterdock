@@ -42,11 +42,18 @@ export interface ConnTimings {
   workIdleCloseMs: number;
   workIdleCloseNoIdleMs: number;
   /**
-   * Before a job the user waits for: a work connection that was unused for `afterMs` must answer within
-   * `checkMs`, or a new one is opened. (A dead one would keep the user waiting for `workSilenceMs`.) When the
-   * new one cannot be opened, the old one has `graceMs` more to answer before the job fails.
+   * A work connection that was unused for `afterMs` is asked before the next job. (A dead one would keep the
+   * job waiting for `workSilenceMs`.) The user waits: no answer within `checkMs`, and a new one is opened as
+   * well; when that fails, the old one has `graceMs` more. A sync or background job gives the old one both
+   * times, and only then opens a new one: no login more than before.
    */
   workRest: { afterMs: number; checkMs: number; graceMs: number };
+
+  /**
+   * The server sends nothing for this long while the user waits for a message: it is asked for on a second work
+   * connection too (never more than the limit allows), and the first answer counts.
+   */
+  openSilenceMs: number;
 
   /** Wait before the first reconnect after a connection that worked was lost. */
   lostRetryMs: number;
@@ -102,6 +109,7 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   workIdleCloseMs: MIN,
   workIdleCloseNoIdleMs: 150 * SEC,
   workRest: { afterMs: 10 * SEC, checkMs: 5 * SEC, graceMs: 10 * SEC },
+  openSilenceMs: 5 * SEC,
   lostRetryMs: SEC,
   backoffMs: backoffDelayMs,
   busyDelaysMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN],

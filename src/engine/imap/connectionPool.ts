@@ -284,8 +284,8 @@ export class WorkPool {
         throw poolClosed(); // closed while waiting for a slot: do not connect
       }
       if (!old) client = await this.create();
-      else if (job.priority === 'user' && got - pooled!.since >= this.rest.afterMs) client = await this.checked(old);
-      else client = old;
+      else if (got - pooled!.since < this.rest.afterMs) client = old;
+      else client = await (job.priority === 'user' ? this.checked(old) : this.checkedAlone(old));
       const newConnection = client !== old;
       if (this.closed) throw poolClosed(); // closed while connecting: do not start work
       this.busy.add(client);
@@ -375,6 +375,47 @@ export class WorkPool {
         if ('client' in o) this.keepOrClose(o.client, drops);
       });
     }
+  }
+
+  /**
+   * The same for a sync or background job, which has time: the old one gets all of it, and only then a new one
+   * is opened. A server that is only slow gets no login more.
+   */
+  private async checkedAlone(old: ImapFlow): Promise<ImapFlow> {
+    this.busy.add(old);
+    let cut: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const answer = await Promise.race([
+        old.noop().then(
+          () => old.usable,
+          () => false,
+        ),
+        new Promise<null>((res) => (timer = setTimeout(() => res(null), this.rest.checkMs + this.rest.graceMs))),
+        new Promise<never>((_, no) => this.cuts.add((cut = () => no(poolClosed())))),
+      ]);
+      if (answer) return old;
+      if (answer === null) this.dead(old);
+      else this.gone(old);
+    } finally {
+      clearTimeout(timer);
+      if (cut) this.cuts.delete(cut);
+      this.busy.delete(old);
+    }
+    if (this.closed) throw poolClosed();
+    return this.create();
+  }
+
+  /** A connection is silent in the middle of a job: the resting ones are checked before their next job. */
+  doubt(): void {
+    for (const i of this.idle) i.since = -Infinity;
+  }
+
+  /** It never answered, and another one did: end its job, and ask the main connection whether it is alive. */
+  giveUp(client: ImapFlow): void {
+    if (!this.busy.has(client)) return;
+    this.discard(client);
+    this.onSilent();
   }
 
   /** The connection ended while it was asked. Closed by the server says nothing about the others; silence does. */

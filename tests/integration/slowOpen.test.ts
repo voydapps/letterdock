@@ -61,6 +61,57 @@ it('a dead connection: a new one is used after a short check', async () => {
   expect(Date.now() - t0).toBeLessThan(4000);
 });
 
+/** Real proportions, only shorter: the rest check is far away, so only the silence during the read counts. */
+const QUICK = { openSilenceMs: 300, workRest: { afterMs: 10_000, checkMs: 300, graceMs: 1000 }, workSilenceMs: 8000 };
+
+it('the connection died right after it was used: the mail comes over another one', async () => {
+  const ids = await boot({ connTimings: QUICK });
+  await open(ids[0]!);
+  goSilent();
+  const t0 = Date.now();
+  expect((await open(ids[1]!)).text).toContain('Hello');
+  expect(Date.now() - t0).toBeLessThan(4000);
+});
+
+it('the background download of the same mail died: the open does not wait for it', async () => {
+  const ids = await boot({ connTimings: QUICK });
+  const held = imap.holdCommands(['UID FETCH']);
+  const download = h.engine.ctx.prefetchMessage!(ids[0]!);
+  await waitFor('downloading', () => held.held() === 1);
+  goSilent();
+  held.release();
+  const t0 = Date.now();
+  expect((await open(ids[0]!)).text).toContain('Hello');
+  expect(Date.now() - t0).toBeLessThan(4000);
+  expect(await download).toMatchObject({ kind: 'ok' });
+});
+
+it('a server that is only slow: never more connections than allowed, one login at most, and the first answer counts', async () => {
+  for (const refuse of [false, true]) {
+    const ids = await boot({ connTimings: QUICK });
+    await open(ids[0]!);
+    if (refuse) imap.onLogin(() => ({ code: 'ALERT', text: 'Too many simultaneous connections. (Failure)' }));
+    const logins = imap.loginCount();
+    const held = imap.holdCommands(['UID FETCH']);
+    let most = 0;
+    const watch = setInterval(() => (most = Math.max(most, imap.connectionCount())), 5);
+    const opening = open(ids[1]!);
+    await waitFor('held', () => held.held() >= 1);
+    await quiet(1500); // five times the limit
+    held.release();
+    expect((await opening).text).toContain('Hello');
+    clearInterval(watch);
+    expect(imap.loginCount() - logins).toBeLessThanOrEqual(1);
+    expect(most).toBeLessThanOrEqual(3); // the main one and two for work
+    expect(h.engine.sessions.statuses()[0]).toMatchObject({ state: 'online' });
+    if (!refuse) {
+      await h.cleanup();
+      proxy?.close();
+      await imap.close();
+    }
+  }
+});
+
 it('a slow line, and the server takes no more logins: the connection that works is used', async () => {
   const ids = await boot({ connTimings: { workRest: { afterMs: 0, checkMs: 150, graceMs: 3000 } } });
   await open(ids[0]!);

@@ -738,6 +738,17 @@ export class AccountSession {
     await this.bootstrap(gen);
   }
 
+  /** See `ConnTimings.openSilenceMs`, `WorkPool.doubt` and `WorkPool.giveUp`. */
+  get openSilenceMs(): number {
+    return this.t.openSilenceMs;
+  }
+  doubtResting(): void {
+    this.pool?.doubt();
+  }
+  giveUp(client: ImapFlow): void {
+    this.pool?.giveUp(client);
+  }
+
   /** The connection is up and can take commands (queued changes are only sent then). */
   isReady(): boolean {
     return !this.stopped && this.pool !== null && (this.state === 'online' || this.state === 'syncing');

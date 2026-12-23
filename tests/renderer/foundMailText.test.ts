@@ -38,7 +38,7 @@ describe('a new folder that the server refuses', () => {
     const text = "your account refused to create the folder 'D', so the change was undone.";
     expect(folderConflictNotice(e).text).toBe(text);
     expect(folderConflictNotice({ ...e, mailTo: 7 }).text).toBe(
-      `${text} The mail from the folder you deleted is now in Trash.`,
+      `${text} Mail that you moved into it from a deleted folder is now in Trash.`,
     );
   });
 });

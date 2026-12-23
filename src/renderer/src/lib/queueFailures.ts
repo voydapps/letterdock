@@ -121,7 +121,7 @@ type FolderConflict = Extract<AppEvent, { type: 'folder:conflict' }>;
 function mailNow(folderId: number | undefined): string {
   if (folderId === undefined) return '';
   const inbox = useApp.getState().folders.find((f) => f.id === folderId)?.role === 'inbox';
-  return ` The mail from the folder you deleted is now in ${inbox ? 'the Inbox' : 'Trash'}.`; // (it is always one of the two)
+  return ` Mail that you moved into it from a deleted folder is now in ${inbox ? 'the Inbox' : 'Trash'}.`; // (it is always one of the two)
 }
 
 /** The words and tone of the notice for a folder change that met a difference on the server. */

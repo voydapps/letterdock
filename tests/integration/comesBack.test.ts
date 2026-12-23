@@ -139,19 +139,21 @@ for (const how of HOW) {
       });
     }
 
-    it('Delete folder: the move is next in the queue when the folder is deleted', async () => {
+    it.each([1, Infinity])('Delete folder: the move is next in the queue when the folder is deleted (refused times: %s)', async (times) => {
       await boot({ folders: { Projects: [mail('One'), mail('Two')], Archive: [mail('Three')] }, plugins: how.plugins });
       const hold = server!.holdCommands(['UID STORE']);
       await act('Archive', ['Three'], { type: 'markRead', read: true });
       await waitFor('the server is at work', () => hold.held() > 0);
-      server!.rejectNext([how.command], { times: Infinity, code: how.code, text: 'No' });
+      let sentTimes = 0;
+      server!.rejectNext([how.command], { times, code: how.code, text: 'No', before: () => sentTimes++ });
       await act('Projects', ['Two'], { type: 'move', destFolderId: folder('INBOX') });
       const done = call('folders.delete', { folderId: folder('Projects') });
       done.catch(() => undefined);
       hold.release();
       await expect(done).rejects.toThrow();
       await sent();
-      expect(on('Projects')).toEqual(['One', 'Two']);
+      expect(sentTimes).toBe(1); // (a refusal for good is not tried again)
+      expect([on('Projects'), on('INBOX')]).toEqual([['One', 'Two'], []]);
       await waitFor('shown', () => here('Projects').length === 2);
     });
 

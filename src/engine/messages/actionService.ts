@@ -2002,7 +2002,10 @@ export class ActionService implements PendingOpsApi {
     rebuilt = false,
   ): void {
     if (list.length === 0) return;
-    const { src, dest } = at;
+    // (A folder can be deleted here while the server is at work: its path was written down then.)
+    const { srcPath, destPath } = list[0]!.op.p;
+    const src = at.src && srcPath === undefined ? this.ctx.folders.row(at.src.id) : null;
+    const dest = at.dest && destPath === undefined ? this.ctx.folders.row(at.dest.id) : null;
     const touched = new Set<FolderId>();
     if (src) touched.add(src.id);
     if (dest) touched.add(dest.id);

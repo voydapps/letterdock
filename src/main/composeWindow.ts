@@ -2,7 +2,7 @@
 // (DESIGN-SPEC 3.7, ARCHITECTURE section 0 item 6). It loads the second renderer entry
 // (compose.html); the request that describes what to open travels in the URL hash.
 import { join } from 'node:path';
-import { BrowserWindow, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, nativeTheme, shell } from 'electron';
 import type { PrepareComposeReq } from '../shared/ipc';
 import { isSafeExternalUrl } from '../shared/safety';
 import { appIconPath } from './appIcon';
@@ -54,6 +54,7 @@ export function createComposeWindow(opts: {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
       webSecurity: true,
       allowRunningInsecureContent: false,
       spellcheck: true,

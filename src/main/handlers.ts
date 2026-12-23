@@ -289,7 +289,7 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       if (!isSafeExternalUrl(r.url)) {
         throw new AppException('INVALID_INPUT', 'Only web and email links can be opened.');
       }
-      await shell.openExternal(r.url);
+      await shell.openExternal(new URL(r.url).href); // exactly the address that was checked
     },
     'app.mailtoStatus': () =>
       computeMailtoStatus({

@@ -4,6 +4,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  Menu,
   nativeTheme,
   nativeImage,
   net,
@@ -41,7 +42,6 @@ import { createComposeWindow } from './composeWindow';
 import { EngineHost } from './engineHost';
 import { createEngineBridge } from './engineBridge';
 import { createMainHandlers } from './handlers';
-import { isSafeExternalUrl } from '../shared/safety';
 import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
 import { IMAGE_SCHEME } from '../shared/imageProxy';
 import { ImageDiskCache } from './imageCache/store';
@@ -58,6 +58,8 @@ import { APP_CSP } from '../shared/appCsp';
 import { TokenManager } from './oauth/tokenManager';
 import { SecretStore } from './secrets/secretStore';
 import { SettingsStore } from './settings';
+import { guardContents } from './navigation';
+import { useSafeWorkingDirectory } from './systemPaths';
 import { createMainWindow } from './window';
 import { AppUpdater, type UpdaterLike } from './updater';
 import { findMailtoArg } from './mailto';
@@ -67,6 +69,7 @@ import { cleanPrintTemp } from './print/printWindow';
 import { ViewerWindows } from './viewerWindow';
 import { BoundsStore, COMPOSE_RULES } from './windowBounds';
 
+useSafeWorkingDirectory();
 app.setName(APP_NAME);
 // Development runs use their own data folder (Letterdock-dev), like they use their own
 // AppUserModelID, so they never touch the installed app's data.
@@ -82,7 +85,9 @@ protocol.registerSchemesAsPrivileged([
   { scheme: IMAGE_SCHEME, privileges: { standard: true, secure: true } },
 ]);
 
-const isDev = !app.isPackaged && !!process.env['ELECTRON_RENDERER_URL'];
+// The address of the development server. An installed app never reads it: it always shows its own files.
+const rendererUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL'] || undefined;
+const isDev = !!rendererUrl;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -98,6 +103,7 @@ async function boot(): Promise<void> {
   log.info({ version: app.getVersion() }, 'starting');
 
   await app.whenReady();
+  Menu.setApplicationMenu(null); // the app has its own buttons; zoom keys are in navigation.ts
   nativeTheme.themeSource = settings.get().theme;
 
   const secrets = new SecretStore(join(dataDir, 'secrets.bin'), safeStorage);
@@ -372,7 +378,6 @@ async function boot(): Promise<void> {
   engineRef = engine;
 
   const preload = join(__dirname, '../preload/index.js');
-  const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
   const composeBounds = new BoundsStore(join(dataDir, 'compose-window-state.json'), COMPOSE_RULES);
   const composeWindows = new Set<BrowserWindow>();
   const openCompose = (req: PrepareComposeReq) => {
@@ -746,19 +751,15 @@ function hardenSessions(dev: boolean): void {
     });
   }
 
-  app.on('web-contents-created', (_e, contents) => {
-    contents.on('will-attach-webview', (ev) => ev.preventDefault());
-    contents.on('will-navigate', (ev, url) => {
-      const allowed = dev ? process.env['ELECTRON_RENDERER_URL'] : undefined;
-      const isApp = url.startsWith('file://') || (allowed !== undefined && url.startsWith(allowed));
-      if (!isApp) {
-        ev.preventDefault();
-        if (/^https?:/i.test(url) && isSafeExternalUrl(url)) void shell.openExternal(url);
-      }
-    });
-    contents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/i.test(url) && isSafeExternalUrl(url)) void shell.openExternal(url);
-      return { action: 'deny' };
-    });
-  });
+  app.on('web-contents-created', (_e, contents) =>
+    guardContents(contents, {
+      own: { rendererUrl, rendererDir: join(__dirname, '../renderer') },
+      isPackaged: app.isPackaged,
+      openExternal: (url) => shell.openExternal(url),
+      toggleFullScreen: (c) => {
+        const w = BrowserWindow.fromWebContents(c);
+        if (w && !w.isDestroyed()) w.setFullScreen(!w.isFullScreen());
+      },
+    }),
+  );
 }

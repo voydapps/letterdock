@@ -2,6 +2,7 @@
 // Toasts follow SystemUsesLightTheme, not Letterdock's own Theme setting. The value is read once with
 // reg.exe (async) and again whenever nativeTheme reports a change, so showing a toast never waits.
 import { execFile } from 'node:child_process';
+import { system32Dir, system32File } from './systemPaths';
 
 const KEY = String.raw`HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`;
 
@@ -22,8 +23,11 @@ export class WindowsMode {
   constructor(
     private readonly query: () => Promise<string> = () =>
       new Promise((resolve, reject) =>
-        execFile('reg.exe', ['query', KEY, '/v', 'SystemUsesLightTheme'], { windowsHide: true, timeout: 5000 }, (e, out) =>
-          e ? reject(e) : resolve(out),
+        execFile(
+          system32File('reg.exe'),
+          ['query', KEY, '/v', 'SystemUsesLightTheme'],
+          { windowsHide: true, timeout: 5000, cwd: system32Dir() },
+          (e, out) => (e ? reject(e) : resolve(out)),
         ),
       ),
   ) {}

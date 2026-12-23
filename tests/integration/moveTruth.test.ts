@@ -523,16 +523,18 @@ describe('an undo says "gone" only when that is known', () => {
   });
 
   it('the same when its row is a new one by now', async () => {
-    await boot({ inbox: [mail('One')] });
+    await boot({ inbox: [mail('One'), mail('Two')] });
     server!.rejectCommands(['UID MOVE']);
-    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'delete' });
+    const old = Math.min(...rows('INBOX').map((m) => m.id)); // (the highest id would be given out again)
+    const { undoToken } = await act([old], { type: 'delete' });
     await sent();
     server!.allowCommands();
     const { messages, folders } = h!.engine.ctx;
-    messages.deleteById(idOf('INBOX', 'One'));
+    messages.deleteById(old);
     folders.saveSyncState(folder('INBOX'), { uidvalidity: null, uidnext: null, highestmodseq: null });
     await sync('INBOX');
-    expect(here('INBOX')).toEqual(['One']);
+    expect(here('INBOX')).toEqual(['One', 'Two']);
+    expect(rows('INBOX').map((m) => m.id)).not.toContain(old);
     expect(await undo(undoToken)).toEqual(NOTHING);
   });
 

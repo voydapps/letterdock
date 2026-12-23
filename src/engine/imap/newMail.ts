@@ -41,7 +41,9 @@ interface Note {
 const NAME = 'new_mail';
 
 function read(ctx: EngineContext, folderId: number): Note | null {
-  const uidvalidity = ctx.folders.syncState(folderId)?.uidvalidity ?? null;
+  const s = ctx.folders.syncState(folderId);
+  // (0: the folder is synced, and its server gives no UIDVALIDITY.)
+  const uidvalidity = s?.uidvalidity ?? (s && s.uidnext !== null ? 0 : null);
   if (uidvalidity === null) return null;
   const n = readFolderNote<Note>(ctx.db, NAME, folderId);
   return n?.uidvalidity === uidvalidity && n.waits && n.news ? n : { uidvalidity, waits: {}, news: {} };

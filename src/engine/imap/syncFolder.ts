@@ -233,13 +233,24 @@ async function initialSync(
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
   const picks = pickInitialUids(found, max);
   const next = nextUid(mb, [...picks, top]);
+  // Without UIDVALIDITY every sync is a first one. What is behind the cursor of the last one is new mail all the same.
+  // (Known mail that only has a new number was found by checkStoredRows, so it is not added again.)
+  const newFrom = folder.uidvalidity === null && Number.isNaN(Number(mb.uidValidity)) ? (folder.uidnext ?? Infinity) : Infinity;
   let done = 0;
   const missed = new Set(picks);
   const tries = new Tries(ctx, client, folder.id, 'first');
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const fetched = await tries.fetch(batch);
     for (const m of fetched) missed.delete(m.uid);
-    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), fetched);
+    const added: number[] = [];
+    const updated: number[] = [];
+    for (const fresh of [false, true]) {
+      const part = fetched.filter((m) => m.uid >= newFrom === fresh);
+      if (part.length === 0) continue;
+      const r = upsertFetched(ctx, folder, Number(mb.uidValidity), part, fresh);
+      added.push(...r.added);
+      updated.push(...r.updated);
+    }
     learnContacts(ctx, added);
     res.added.push(...added);
     res.updated.push(...updated);

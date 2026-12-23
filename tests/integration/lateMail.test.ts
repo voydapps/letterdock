@@ -423,6 +423,35 @@ describe('a folder is deleted before its check for missing mail ever ended', () 
   });
 });
 
+describe('a server without UIDVALIDITY', () => {
+  const told = () => h!.eventsOfType('notify:newMail').flatMap((e) => e.messages.map((m) => m.subject));
+  const sync = () => h!.engine.sessions.get(acc).syncFolderById(folder('INBOX'));
+
+  it('new mail is announced once, and mail that was there before is not', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] }, {}, () => server!.leaveOut('UIDVALIDITY'));
+    await sync();
+    expect(told()).toEqual([]);
+    server!.deliver('INBOX', mail('New'));
+    await sync();
+    await sync();
+    expect(told()).toEqual(['New']);
+    // The folder was rebuilt: the same mail has other numbers. That is no new mail.
+    server!.resetMailbox('INBOX', ['x', 'y', 'New', 'Two', 'One'].map((s) => mail(s, s.length === 1 ? 5 : 0)));
+    await sync();
+    expect(here('INBOX')).toEqual(['New', 'One', 'Two', 'x', 'y']);
+    expect(told()).toEqual(['New']);
+  });
+
+  it('a choice for the sender is applied to new mail', async () => {
+    await boot({ inbox: [mail('One')] }, {}, () => server!.leaveOut('UIDVALIDITY'));
+    await call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'trash' } });
+    server!.deliver('INBOX', mail('New'));
+    await sync();
+    await waitFor('moved', () => on('Trash').includes('New'));
+    expect([on('INBOX'), told()]).toEqual([['One'], []]);
+  });
+});
+
 describe('a folder that is never synced (All Mail)', () => {
   // For the engine this server is Gmail.
   const gmail = KNOWN_PROVIDERS.find((p) => p.id === 'gmail')!;

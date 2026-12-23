@@ -1,7 +1,7 @@
 import Database from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { migrate } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 
 describe('migration 019 (body.opened_at)', () => {
   it('upgrades a 018 database: every downloaded body counts as opened when it was downloaded', () => {
@@ -17,8 +17,8 @@ describe('migration 019 (body.opened_at)', () => {
              INSERT INTO body (message_pk,text_plain,html,fetched_at,size_bytes) VALUES (1,'t',NULL,4242,1);`);
     expect(db.pragma('user_version', { simple: true })).toBe(18);
 
-    expect(migrate(db)).toBe(MIGRATIONS.length);
-    expect(db.pragma('user_version', { simple: true })).toBe(19);
+    expect(migrate(db)).toBe(LATEST_VERSION);
+    expect(db.pragma('user_version', { simple: true })).toBe(LATEST_VERSION);
     expect(db.prepare('SELECT fetched_at, opened_at FROM body').get()).toEqual({
       fetched_at: 4242,
       opened_at: 4242,

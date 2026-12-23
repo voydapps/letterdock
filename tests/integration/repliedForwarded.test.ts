@@ -4,7 +4,7 @@
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { migrate } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 import { rowToHeader } from '../../src/engine/db/repos/messageRepo';
 import type { ComposeDraft, ListConversationsRes, SendReq, SendRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, type Harness, type HarnessOptions } from '../fakes/engineHarness';
@@ -102,7 +102,7 @@ describe('migration 015 (message.flag_forwarded)', () => {
              INSERT INTO folder (id,account_id,path,name,role) VALUES (1,'a','INBOX','INBOX','inbox');
              INSERT INTO message (account_id,folder_id,uid,subject,date_ms,internal_ms,flag_answered) VALUES ('a',1,1,'old mail',5,5,1);`);
     expect(db.pragma('user_version', { simple: true })).toBe(14);
-    expect(migrate(db)).toBe(MIGRATIONS.length);
+    expect(migrate(db)).toBe(LATEST_VERSION);
     expect(db.prepare('SELECT flag_answered, flag_forwarded FROM message').get()).toEqual({
       flag_answered: 1,
       flag_forwarded: 0,

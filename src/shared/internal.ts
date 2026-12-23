@@ -38,6 +38,9 @@ export interface EngineToMainMethods {
   };
 }
 
+/** Why the mail database cannot be used (see engine/db/dbErrors.ts). */
+export type DbProblemKind = 'corrupt' | 'newer' | 'missing' | 'full' | 'locked' | 'other';
+
 export interface EngineInit {
   dataDir: string;
   settings: AppSettings;

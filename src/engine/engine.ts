@@ -19,6 +19,7 @@ import { ScheduledService } from './smtp/scheduledService';
 import { SearchService } from './search/searchService';
 import { ActionService } from './messages/actionService';
 import { MessageService } from './messages/messageService';
+import { MailReader } from './messages/mailReader';
 import { EmlService } from './messages/emlService';
 import { ConversationService } from './messages/conversationService';
 import { RulesService } from './messages/rulesService';
@@ -70,6 +71,12 @@ export interface EngineOptions {
   online?: boolean;
   /** Test-only: other waits, or another clock, for the connection logic. */
   connTimings?: Partial<ConnTimings>;
+  /** The app version (a new version may try mail that could not be read once more). */
+  appVersion?: string;
+  /** The built messages/parseSource file, started as a worker thread for big mail. Default: no worker. */
+  parseWorkerFile?: string;
+  /** Test-only: how long one message may take to read (default 12000). */
+  parseLimitMs?: number;
 }
 
 type Handlers = { [C in EngineChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C> };
@@ -125,14 +132,16 @@ export function createEngine(opts: EngineOptions): Engine {
   ctx.contacts = new ContactService(ctx);
   const sessions = new SessionManager(ctx, opts.online ?? true);
   const accounts = new AccountService(ctx, sessions, opts.discoverDeps ?? makeNetworkDeps());
-  const messages = new MessageService(ctx, sessions);
+  ctx.messages.appVersion = opts.appVersion ?? '';
+  const reader = new MailReader(opts.parseWorkerFile ?? null, ctx.log, opts.parseLimitMs);
+  const messages = new MessageService(ctx, sessions, reader);
   ctx.prefetchMessage = (id) => messages.prefetch(id);
   const actions = new ActionService(ctx, sessions);
   const folderSvc = new FolderService(ctx, sessions, actions);
   const search = new SearchService(ctx, sessions);
   const compose = new ComposeService(ctx, sessions, messages, actions);
   const scheduled = new ScheduledService(ctx, sessions, compose);
-  const eml = new EmlService(ctx, (src, mode, files) => compose.prepareFromParsed(src, mode as Exclude<ComposeMode, 'new'>, files));
+  const eml = new EmlService(ctx, (src, mode, files) => compose.prepareFromParsed(src, mode as Exclude<ComposeMode, 'new'>, files), reader);
   const rules = new RulesService(ctx, actions);
   const conversations = new ConversationService(ctx, messages, actions);
   const lightUndo = new LightUndo(() => ctx.now());
@@ -456,6 +465,7 @@ export function createEngine(opts: EngineOptions): Engine {
       snippetRepair.stop();
       scheduled.stop();
       snooze.stop();
+      messages.close();
       ctx.contacts.stop();
       await compose.shutdown().catch(() => undefined);
       actions.stop();

@@ -1,8 +1,7 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { deflate as deflateCb, inflate as inflateCb } from 'node:zlib';
-import { simpleParser, type Attachment } from 'mailparser';
 import type {
   FolderId,
   ListMessagesReq,
@@ -16,6 +15,8 @@ import type {
 } from '../../shared/ipc';
 import type { PreparedAttachment } from '../../shared/internal';
 import { AppException } from '../../shared/errors';
+import { isDiskFull } from '../db/dbErrors';
+import { MAX_BODY_TRIES } from '../db/repos/messageRepo';
 import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
 import { clearCommandFailure, takeCommandFailure, type Priority } from '../imap/connectionPool';
@@ -25,14 +26,14 @@ import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
 import { readListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
+import { fallbackText, htmlToLines } from './fallbackBody';
+import { MailReader, ParseFailure, WORKER_MIN_BYTES } from './mailReader';
+import type { ParsedSource } from './parseSource';
 
 export const MAX_DISPLAY_BYTES = 25 * 1024 * 1024;
 const deflate = promisify(deflateCb);
 const inflate = promisify(inflateCb);
 const MAX_CID_BYTES = 2 * 1024 * 1024;
-// Keep `cid:` image references in the HTML (served via attachments.cidData) instead of letting
-// mailparser inline every image as a data: URI.
-const PARSER_OPTIONS = { skipImageLinks: true };
 
 /** A body download that is running (opened by the user, or by the background download). */
 interface Fetching {
@@ -56,6 +57,7 @@ export class MessageService {
   constructor(
     private readonly ctx: EngineContext,
     private readonly sessions: SessionManager,
+    private readonly reader: MailReader = new MailReader(null, ctx.log),
   ) {}
 
   // ---------- lists ----------
@@ -110,7 +112,7 @@ export class MessageService {
   private buildBody(
     row: MessageRow,
     truncated = false,
-    known?: { text: string | null; html: string | null } | null,
+    known?: { text: string | null; html: string | null; incomplete?: boolean } | null,
   ): MessageBody {
     const body = known ?? this.ctx.messages.getBody(row.id);
     const extra = this.ctx.messages.extraHeaders(row.id)!;
@@ -127,13 +129,15 @@ export class MessageService {
       hasRemoteImages: hasRemoteImages(body?.html ?? null),
       senderImagesAllowed: this.ctx.messages.senderImagesAllowed(row.from_addr),
       truncated,
+      ...(body?.incomplete ? { notice: 'incomplete' as const } : {}),
     };
   }
 
   get(id: MessageId): Promise<MessageBody> {
     const row = this.requireRow(id);
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
-    if (cached) {
+    // Mail that could not be read completely gets another try, until it failed too often.
+    if (cached && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
       this.ctx.messages.touchBody(id, this.ctx.now()); // "last opened" for the cache cleanup
       return Promise.resolve(this.buildBody(row, false, cached));
     }
@@ -183,6 +187,7 @@ export class MessageService {
       row.flag_deleted === 1 ||
       row.size === null ||
       row.size > MAX_PREFETCH_BYTES ||
+      this.ctx.messages.isBodyBlocked(row) ||
       this.inflight.has(id)
     ) {
       return { kind: 'skip' };
@@ -193,6 +198,7 @@ export class MessageService {
       return { kind: 'ok', bytes: entry.savedBytes };
     } catch (e) {
       if (entry.aborted) return { kind: 'skip' };
+      if (isDiskFull(e)) return { kind: 'diskFull' };
       const err = mapNetworkError(e);
       if (err.code === 'NOT_FOUND') return { kind: 'gone' };
       if (
@@ -307,13 +313,60 @@ export class MessageService {
     if (row.size !== null && row.size > MAX_DISPLAY_BYTES) {
       return { ...this.buildBody(row, true), html: null, text: null };
     }
-    const source = await this.fetchSource(row, lane, ctl);
+    if ((row.size ?? 0) >= WORKER_MIN_BYTES) this.reader.warm();
+    // A message that could only be read partly has its source stored: no new download for a new try.
+    const source =
+      (row.body_state === 'cached' ? await this.storedSource(row.id) : null) ?? (await this.fetchSource(row, lane, ctl));
     // Deleted or moved away while the download ran: drop it (and write no files for it).
     if (!this.ctx.messages.row(row.id)) {
       throw new AppException('NOT_FOUND', 'This message is no longer available.');
     }
-    const parsed = await simpleParser(source, PARSER_OPTIONS);
-    if (ctl.prefetch && row.message_id && parsed.messageId) {
+    const parsed = await this.parseCounted(row, source, ctl.prefetch);
+    try {
+      return await this.store(row, ctl, source, parsed);
+    } catch (e) {
+      // Not the fault of the message (deleted meanwhile, disk full ...): this try does not count.
+      if (parsed) this.setTries(row.id, row.body_tries);
+      throw e;
+    }
+  }
+
+  /** Writes the counter of unfinished tries. A full disk must not stop the message from being shown. */
+  private setTries(id: MessageId, tries: number): void {
+    try {
+      this.ctx.messages.setBodyTries(id, tries);
+    } catch (e) {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not store the try counter of a message');
+    }
+  }
+
+  /**
+   * Parse a message. The try is written to the database BEFORE, so a crash or a hang counts as a failed
+   * one; store() clears it. Null = it could not be read (or failed too often before): show a simple
+   * text version.
+   */
+  private async parseCounted(row: MessageRow, source: Buffer, background: boolean): Promise<ParsedSource | null> {
+    if (this.ctx.messages.isBodyBlocked(row)) return null;
+    this.setTries(row.id, row.body_tries + 1);
+    try {
+      return await this.reader.read(source, { background });
+    } catch (e) {
+      if (e instanceof ParseFailure && e.reason !== 'stopped') {
+        this.ctx.log.warn(
+          { messageId: row.id, reason: e.reason, err: e.message, bytes: source.length, tries: row.body_tries + 1 },
+          'a message could not be read; showing its text',
+        );
+        return null;
+      }
+      this.setTries(row.id, row.body_tries);
+      throw e instanceof ParseFailure
+        ? new AppException('INTERNAL', 'The mail engine is closing. Try again.', { retryable: true })
+        : e;
+    }
+  }
+
+  private async store(row: MessageRow, ctl: Fetching, source: Buffer, parsed: ParsedSource | null): Promise<MessageBody> {
+    if (ctl.prefetch && row.message_id && parsed?.messageId) {
       // Safety net for the background download: if the folder was rebuilt between the check and the
       // fetch, the uid can point at another message. Never store that body under this row.
       const bare = (s: string) => s.trim().replace(/^<|>$/g, '').toLowerCase();
@@ -321,8 +374,13 @@ export class MessageService {
         throw new AppException('NOT_FOUND', 'The folder changed on the server.');
       }
     }
-    const html = typeof parsed.html === 'string' ? parsed.html : null;
-    const text = parsed.text ?? null;
+    const incomplete = !parsed || parsed.tooDeep;
+    const html = parsed && !parsed.tooDeep ? parsed.html : null;
+    const text = !parsed
+      ? fallbackText(source)
+      : parsed.tooDeep && !parsed.text?.trim()
+        ? htmlToLines(parsed.html ?? '')
+        : parsed.text;
 
     const attDir = join(this.ctx.dataDir, 'attachments', row.account_id, String(row.id));
     const atts: {
@@ -334,19 +392,27 @@ export class MessageService {
       inline: boolean;
       cachedPath: string | null;
     }[] = [];
+    let diskFull = false;
     let index = 0;
-    for (const a of parsed.attachments) {
-      const cid = a.cid ?? null;
+    for (const a of parsed?.attachments ?? []) {
+      const cid = a.cid;
       const inline = !!cid && !!html && html.includes(`cid:${cid}`);
       let cachedPath: string | null = null;
-      if (inline && a.size <= MAX_CID_BYTES) {
+      if (inline && a.size <= MAX_CID_BYTES && !diskFull) {
         cachedPath = join(attDir, `${index}_${safeFileName(a.filename, 'inline')}`);
-        await mkdir(attDir, { recursive: true });
-        await writeFile(cachedPath, a.content);
+        try {
+          await mkdir(attDir, { recursive: true });
+          await writeFile(cachedPath, a.content);
+        } catch (e) {
+          if (!isDiskFull(e)) throw e;
+          diskFull = true;
+          await rm(cachedPath, { force: true }).catch(() => undefined);
+          cachedPath = null;
+        }
       }
       atts.push({
         partId: String(index),
-        filename: a.filename ?? null,
+        filename: a.filename,
         contentType: a.contentType || 'application/octet-stream',
         size: a.size,
         contentId: cid,
@@ -355,20 +421,31 @@ export class MessageService {
       });
       index++;
     }
-    const saved = this.ctx.messages.saveBody(
-      row.id,
-      {
-        rawZ: await deflate(source).catch(() => null),
-        text,
-        html,
-        snippet: makeSnippet(text, html),
-        attachments: atts,
-        ftsBodyText: ftsText(text, html),
-      },
-      this.ctx.now(),
-      { prefetched: ctl.prefetch },
-    );
-    ctl.savedBytes = saved + atts.reduce((n, a) => n + (a.cachedPath ? a.size : 0), 0);
+    const body = {
+      rawZ: await deflate(source).catch(() => null),
+      text,
+      html,
+      snippet: makeSnippet(text, html),
+      attachments: atts,
+      ftsBodyText: ftsText(text, html),
+      incomplete,
+    };
+    try {
+      const saved = this.ctx.messages.saveBody(row.id, body, this.ctx.now(), { prefetched: ctl.prefetch });
+      ctl.savedBytes = saved + atts.reduce((n, a) => n + (a.cachedPath ? a.size : 0), 0);
+      // Too deep to show: that will not change with the next try of this version.
+      if (parsed?.tooDeep) this.setTries(row.id, MAX_BODY_TRIES);
+    } catch (e) {
+      if (!isDiskFull(e) || ctl.prefetch) throw e;
+      // The disk is full: show what was downloaded anyway. Without a row there is nothing to open later.
+      this.ctx.log.warn('the disk is full; a message is shown without saving it');
+      if (parsed) this.setTries(row.id, row.body_tries);
+      return {
+        ...this.buildBody(this.requireRow(row.id), false, { text, html }),
+        attachments: [],
+        notice: 'diskFull',
+      };
+    }
     // Unsubscribe headers (DESIGN-SPEC 3.13.1): read once, here, while the source is in memory.
     try {
       this.ctx.messages.setListHeaders(row.id, JSON.stringify(readListHeaders(headerPart(source))));
@@ -376,7 +453,13 @@ export class MessageService {
       /* never hold back the message */
     }
     this.ctx.hub.changed({ folderIds: [row.folder_id], updated: [row.id] });
-    return this.buildBody(this.requireRow(row.id));
+    const out = this.buildBody(this.requireRow(row.id));
+    return diskFull ? { ...out, notice: 'diskFull' } : out;
+  }
+
+  /** Stop the reader threads (the engine closes). */
+  close(): void {
+    this.reader.close();
   }
 
   async rawSource(id: MessageId): Promise<{ source: string }> {
@@ -437,8 +520,12 @@ export class MessageService {
     }
     const row = this.requireRow(att.message_pk);
     const source = await this.fetchSource(row);
-    const parsed = await simpleParser(source, PARSER_OPTIONS);
-    const found: Attachment | undefined = parsed.attachments[Number(att.part_id)];
+    const parsed = await this.reader.read(source).catch((e: Error) => {
+      throw new AppException('INTERNAL', 'This attachment could not be read. Save the message as a file instead.', {
+        details: e.message,
+      });
+    });
+    const found = parsed.attachments[Number(att.part_id)];
     if (!found) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
     const dir = join(this.ctx.dataDir, 'attachments', row.account_id, String(row.id));
     await mkdir(dir, { recursive: true });
@@ -449,7 +536,7 @@ export class MessageService {
       path,
       filename,
       size: found.size,
-      contentType: att.content_type ?? found.contentType,
+      contentType: att.content_type ?? found.contentType ?? 'application/octet-stream',
     };
   }
 

@@ -84,6 +84,9 @@ export interface MessageRow {
   keywords_json: string;
   has_attachments: number;
   body_state: 'none' | 'cached';
+  /** Tries to read the body that did not finish, and the app version of the last one (migration 021). */
+  body_tries: number;
+  body_tries_version: string | null;
   /** Drafts only: 'saving' | 'queued' | 'failed' while the server copy is not up to date; else null. */
   draft_sync: string | null;
   /** Conversation (DESIGN-SPEC 3.10). */
@@ -207,7 +210,12 @@ export interface BodyInput {
   ftsBodyText: string;
   /** The whole source, compressed (see messageService); stored next to the body. */
   rawZ?: Buffer | null;
+  /** Only a simple text version is stored: the message could not be read completely. */
+  incomplete?: boolean;
 }
+
+/** After this many unfinished tries no background job reads the message again. */
+export const MAX_BODY_TRIES = 2;
 
 export interface ScopeFilter {
   from: string;
@@ -259,6 +267,8 @@ export function scopeFilter(
 
 export class MessageRepo {
   readonly threads: ThreadRepo;
+  /** Set by the engine. A new version may try once more to read mail that failed before. */
+  appVersion = '';
   /**
    * Conversations that changed since the last `drainTouchedThreads` (rows added or deleted, threads
    * merged). The event hub turns these into `conversations:changed`.
@@ -471,9 +481,10 @@ export class MessageRepo {
       .prepare(
         `SELECT id, uid FROM message
          WHERE folder_id = ? AND snippet = '' AND snippet_checked = 0 AND body_state = 'none'
+           AND NOT (body_tries >= ? AND body_tries_version IS ?)
          ORDER BY date_ms DESC, id DESC LIMIT ?`,
       )
-      .all(folderId, limit) as { id: number; uid: number }[];
+      .all(folderId, MAX_BODY_TRIES, this.appVersion, limit) as { id: number; uid: number }[];
   }
 
   /** Remember that these rows were tried, so the backfill never asks for them again. */
@@ -1077,11 +1088,11 @@ export class MessageRepo {
     this.db.transaction(() => {
       this.db
         .prepare(
-          `INSERT INTO body (message_pk, text_plain, html, fetched_at, opened_at, size_bytes, raw_z, raw_bytes)
-           VALUES (?,?,?,?,?,?,?,?)
+          `INSERT INTO body (message_pk, text_plain, html, fetched_at, opened_at, size_bytes, raw_z, raw_bytes, incomplete)
+           VALUES (?,?,?,?,?,?,?,?,?)
            ON CONFLICT(message_pk) DO UPDATE SET text_plain=excluded.text_plain, html=excluded.html,
              fetched_at=excluded.fetched_at, size_bytes=excluded.size_bytes,
-             raw_z=excluded.raw_z, raw_bytes=excluded.raw_bytes,
+             raw_z=excluded.raw_z, raw_bytes=excluded.raw_bytes, incomplete=excluded.incomplete,
              opened_at=COALESCE(excluded.opened_at, body.opened_at)`,
         )
         .run(
@@ -1093,7 +1104,9 @@ export class MessageRepo {
           (body.text?.length ?? 0) + (body.html?.length ?? 0),
           body.rawZ ?? null,
           body.rawZ?.length ?? 0,
+          body.incomplete ? 1 : 0,
         );
+      if (!body.incomplete) this.setBodyTries(id, 0);
       this.db.prepare('DELETE FROM attachment WHERE message_pk = ?').run(id);
       const ins = this.db.prepare(
         `INSERT INTO attachment (message_pk, part_id, filename, content_type, size, content_id, inline, cached_path)
@@ -1125,6 +1138,19 @@ export class MessageRepo {
       });
     })();
     return bytes;
+  }
+
+  // ---------- mail that cannot be read (migration 021) ----------
+
+  /** True when reading this message failed (or never finished) too often with this app version. */
+  isBodyBlocked(row: Pick<MessageRow, 'body_tries' | 'body_tries_version'>): boolean {
+    return row.body_tries >= MAX_BODY_TRIES && row.body_tries_version === this.appVersion;
+  }
+
+  setBodyTries(id: MessageId, tries: number): void {
+    this.db
+      .prepare('UPDATE message SET body_tries = ?, body_tries_version = ? WHERE id = ? AND (body_tries <> ? OR ? > 0)')
+      .run(tries, tries > 0 ? this.appVersion : null, id, tries, tries);
   }
 
   /** Total size of downloaded bodies plus attachment files kept on disk (bytes). */
@@ -1179,6 +1205,7 @@ export class MessageRepo {
            WHERE m.folder_id IN (SELECT id FROM folder WHERE account_id = @acc AND role = 'inbox')
              AND m.body_state = 'none' AND m.uid > 0 AND m.flag_deleted = 0 AND m.flag_draft = 0
              AND m.size IS NOT NULL AND m.size <= @max AND m.date_ms >= @cutoff
+             AND NOT (m.body_tries >= @tries AND m.body_tries_version IS @version)
              AND (m.id || ':' || m.uid || ':' || COALESCE((SELECT uidvalidity FROM folder WHERE id = m.folder_id), 0)) NOT IN (SELECT value FROM json_each(@skip))
            ORDER BY (m.date_ms / 86400000) DESC, m.flag_seen ASC, m.date_ms DESC, m.id DESC
            LIMIT @limit`,
@@ -1189,6 +1216,8 @@ export class MessageRepo {
           cutoff: cutoffMs,
           skip: JSON.stringify(excludeKeys),
           limit,
+          tries: MAX_BODY_TRIES,
+          version: this.appVersion,
         }) as { id: number; key: string }[]
     );
   }
@@ -1202,9 +1231,17 @@ export class MessageRepo {
            WHERE m.folder_id IN (SELECT id FROM folder WHERE account_id = @acc AND role = 'inbox')
              AND m.body_state = 'none' AND m.uid > 0 AND m.flag_deleted = 0 AND m.flag_draft = 0
              AND m.size IS NOT NULL AND m.size <= @max AND m.date_ms >= @cutoff
+             AND NOT (m.body_tries >= @tries AND m.body_tries_version IS @version)
              AND (m.id || ':' || m.uid || ':' || COALESCE((SELECT uidvalidity FROM folder WHERE id = m.folder_id), 0)) NOT IN (SELECT value FROM json_each(@skip))`,
         )
-        .get({ acc: accountId, max: maxBytes, cutoff: cutoffMs, skip: JSON.stringify(excludeKeys) }) as {
+        .get({
+          acc: accountId,
+          max: maxBytes,
+          cutoff: cutoffMs,
+          skip: JSON.stringify(excludeKeys),
+          tries: MAX_BODY_TRIES,
+          version: this.appVersion,
+        }) as {
         n: number;
       }
     ).n;
@@ -1217,9 +1254,10 @@ export class MessageRepo {
           `SELECT (m.id || ':' || m.uid || ':' || COALESCE((SELECT uidvalidity FROM folder WHERE id = m.folder_id), 0)) AS key FROM message m JOIN folder f ON f.id = m.folder_id
            WHERE m.id = ? AND m.account_id = ? AND f.role = 'inbox' AND m.body_state = 'none'
              AND m.uid > 0 AND m.flag_deleted = 0 AND m.flag_draft = 0
-             AND m.size IS NOT NULL AND m.size <= ?`,
+             AND m.size IS NOT NULL AND m.size <= ?
+             AND NOT (m.body_tries >= ? AND m.body_tries_version IS ?)`,
         )
-        .get(id, accountId, maxBytes) as { key: string } | undefined;
+        .get(id, accountId, maxBytes, MAX_BODY_TRIES, this.appVersion) as { key: string } | undefined;
     return r ? r.key : null;
   }
 
@@ -1289,10 +1327,10 @@ export class MessageRepo {
     return r.u;
   }
 
-  getBody(id: MessageId): { text: string | null; html: string | null } | null {
-    const r = this.db.prepare('SELECT text_plain, html FROM body WHERE message_pk = ?').get(id) as
-      { text_plain: string | null; html: string | null } | undefined;
-    return r ? { text: r.text_plain, html: r.html } : null;
+  getBody(id: MessageId): { text: string | null; html: string | null; incomplete: boolean } | null {
+    const r = this.db.prepare('SELECT text_plain, html, incomplete FROM body WHERE message_pk = ?').get(id) as
+      { text_plain: string | null; html: string | null; incomplete: number } | undefined;
+    return r ? { text: r.text_plain, html: r.html, incomplete: r.incomplete === 1 } : null;
   }
 
   /** The stored compressed raw source of a cached message, or null when there is none. */

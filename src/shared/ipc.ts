@@ -193,6 +193,11 @@ export interface MessageBody {
   /** The sender is on the "always load images" list (senders.allowImages). */
   senderImagesAllowed: boolean;
   truncated: boolean; // true if over display cap (html/text are null then)
+  /**
+   * 'incomplete': the message could not be read completely; `text` is a simple version of it.
+   * 'diskFull': the message could not be saved on this PC (its attachments may be missing).
+   */
+  notice?: 'incomplete' | 'diskFull';
 }
 
 // ---------- list scopes & paging ----------

@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { ImapFlow } from 'imapflow';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 import { fillSnippets, snippetOf } from '../../src/engine/imap/snippets';
 import type { FetchedLike, SnippetPart } from '../../src/engine/imap/parse';
 import { pickSnippetPart } from '../../src/engine/imap/parse';
@@ -197,7 +197,7 @@ describe('SnippetRepair and migration 016', () => {
     ins.run(2, 'bad css', '@media only screen { .a {} } hello', 'none');
     ins.run(3, 'good', 'Ciao, il tuo ordine è partito', 'none');
     ins.run(4, 'bad cached', MJ_JSON.slice(0, 200), 'cached');
-    expect(migrate(db)).toBe(MIGRATIONS.length);
+    expect(migrate(db)).toBe(LATEST_VERSION);
     const rows = db
       .prepare('SELECT uid, snippet, snippet_checked AS c FROM message ORDER BY uid')
       .all();

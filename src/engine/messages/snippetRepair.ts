@@ -43,10 +43,13 @@ export class SnippetRepair {
             setKv(this.ctx, DONE, '1');
             return resolve();
           }
-          this.ctx.messages.rewriteSnippets(
-            rows.map((r) => ({ id: r.id, snippet: makeSnippet(r.text, r.html) })),
-          );
-          setKv(this.ctx, KEY, String(rows[rows.length - 1].id));
+          const fixed: { id: number; snippet: string }[] = [];
+          for (const r of rows) {
+            // Written before the work: if this message stops the engine, the next start goes on after it.
+            setKv(this.ctx, KEY, String(r.id));
+            fixed.push({ id: r.id, snippet: makeSnippet(r.text, r.html) });
+          }
+          this.ctx.messages.rewriteSnippets(fixed);
           this.ctx.hub.changed({
             folderIds: [...new Set(rows.map((r) => r.folderId))],
             updated: rows.map((r) => r.id),

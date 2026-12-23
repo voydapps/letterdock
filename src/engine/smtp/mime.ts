@@ -48,6 +48,8 @@ export function htmlToPlain(html: string): string {
 }
 
 const MAX_QUOTE_CHARS = 200_000;
+/** Only this much HTML is converted for a quote (20 MB of it would hold up the engine for seconds). */
+const MAX_QUOTE_HTML_CHARS = 1024 * 1024;
 
 /**
  * Text of a message for quoting. The HTML is converted by us when there is any, because the parser
@@ -55,7 +57,9 @@ const MAX_QUOTE_CHARS = 200_000;
  * addresses and uppercases headings. Else the text part. Capped.
  */
 export function quotableText(body: Pick<MessageBody, 'text' | 'html'>): string {
-  const fromHtml = body.html?.trim() ? htmlToPlain(body.html).trim() : '';
+  const html = body.html?.slice(0, MAX_QUOTE_HTML_CHARS);
+  let fromHtml = html?.trim() ? htmlToPlain(html).trim() : '';
+  if (fromHtml && html!.length < body.html!.length) fromHtml += '\n[...]';
   const t = fromHtml || (body.text?.trim() ? body.text : '');
   return t.length > MAX_QUOTE_CHARS ? `${t.slice(0, MAX_QUOTE_CHARS)}\n[...]` : t;
 }

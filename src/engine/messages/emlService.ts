@@ -2,12 +2,16 @@
 // an opaque token; this service parses them (mailparser, 10 s limit) and answers in the same shape as
 // mailbox mail, so the message window shows them with the same code. Nothing is written to a mailbox,
 // the database or the search index. A message lives until its window closes (`close`).
-import { simpleParser, type AddressObject, type Attachment, type ParsedMail } from 'mailparser';
+import type { EmailAddress } from 'mailparser';
 import type { Account, Address, AttachmentInfo, EmlComposeMode, EmlMessage, MessageBody, MessageHeader } from '../../shared/ipc';
 import { EML_ERROR_TEXT, EML_MAX_BYTES, EML_MAX_OPEN, hasMsgMagic, type EmlErrorCode } from '../../shared/emlErrors';
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { hasRemoteImages, makeSnippet } from './bodyUtils';
+import { fallbackText, htmlToLines } from './fallbackBody';
+import { MailReader, ParseFailure } from './mailReader';
+import { parseSource, type ParsedSource } from './parseSource';
+import { headerPart } from './unsubscribeService';
 
 /** Same display cap as mailbox mail (see MessageService). */
 const MAX_DISPLAY_BYTES = 25 * 1024 * 1024;
@@ -73,8 +77,7 @@ function fail(code: EmlErrorCode): AppException {
   return new AppException('INVALID_INPUT', EML_ERROR_TEXT[code], { details: code });
 }
 
-function toAddresses(v: AddressObject | AddressObject[] | undefined): Address[] {
-  if (!v) return [];
+function toAddresses(v: EmailAddress[] | undefined): Address[] {
   const out: Address[] = [];
   const add = (e: { name?: string; address?: string; group?: unknown[] }): void => {
     if (out.length >= MAX_ADDRESSES) return;
@@ -89,13 +92,13 @@ function toAddresses(v: AddressObject | AddressObject[] | undefined): Address[] 
     if (name) a.name = name.slice(0, 200);
     out.push(a);
   };
-  for (const o of Array.isArray(v) ? v : [v]) for (const e of o.value) add(e);
+  for (const e of v ?? []) add(e);
   return out;
 }
 
 interface FileAttachment {
   info: AttachmentInfo;
-  content: Buffer;
+  content: Uint8Array;
 }
 
 interface Entry {
@@ -107,32 +110,18 @@ interface Entry {
   attachments: FileAttachment[];
 }
 
-/** Rejects after `ms`. The parser cannot be cancelled; this only stops waiting for it. */
-function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(fail('unreadable')), ms);
-    p.then(
-      (v) => {
-        clearTimeout(t);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(t);
-        reject(e);
-      },
-    );
-  });
-}
+const MAX_HEADER_BYTES = 256 * 1024;
 
-/** Name for a nested message (message/rfc822) that has none: its Subject, else "message". */
-async function nestedName(content: Buffer): Promise<string> {
-  try {
-    const p = await withTimeout(simpleParser(content.subarray(0, 16 * 1024)), 2000);
-    const s = (p.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
-    return `${s || 'message'}.eml`;
-  } catch {
-    return 'message.eml';
-  }
+/** The message could not be read: its subject, people and date, and a simple text version. */
+async function headersOnly(raw: Buffer): Promise<ParsedSource> {
+  const head = Buffer.concat([headerPart(raw).subarray(0, MAX_HEADER_BYTES), Buffer.from('\r\n\r\n')])
+    .toString('latin1')
+    // Without its type the parser does not look for parts that are not there.
+    .replace(/^content-type:/gim, 'X-Content-Type:');
+  const p = await parseSource(Buffer.from(head, 'latin1')).catch(() => {
+    throw fail('unreadable');
+  });
+  return { ...p, html: null, text: fallbackText(raw), attachments: [] };
 }
 
 export type EmlComposeHook = (
@@ -147,6 +136,7 @@ export class EmlService {
   constructor(
     private readonly ctx: Pick<EngineContext, 'log'>,
     private readonly compose: EmlComposeHook,
+    private readonly reader: MailReader = new MailReader(null, ctx.log),
   ) {}
 
   /** Number of messages kept in memory (tests). */
@@ -167,17 +157,23 @@ export class EmlService {
     const empty = isBlank(raw);
     if (!empty && !looksLikeEmail(raw)) throw fail('notEmail');
 
-    let parsed: ParsedMail | null = null;
+    let parsed: ParsedSource | null = null;
+    let incomplete = false;
     if (!empty) {
       try {
-        parsed = await withTimeout(simpleParser(raw, { skipImageLinks: true }), PARSE_TIMEOUT_MS);
+        parsed = await this.reader.read(raw, { limitMs: PARSE_TIMEOUT_MS });
+        if (parsed.tooDeep) {
+          incomplete = true;
+          parsed = { ...parsed, html: null, text: parsed.text?.trim() ? parsed.text : htmlToLines(parsed.html ?? '') };
+        }
       } catch (e) {
-        if (e instanceof AppException) throw e;
-        this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not parse an .eml file');
-        throw fail('unreadable');
+        if (e instanceof ParseFailure && e.reason === 'stopped') throw fail('unreadable');
+        this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not parse an .eml file; showing its text');
+        incomplete = true;
+        parsed = await headersOnly(raw);
       }
     }
-    const entry = await this.build(req, raw, parsed);
+    const entry = await this.build(req, raw, parsed, incomplete);
     this.entries.set(req.token, entry);
     return { subject: entry.message.header.subject };
   }
@@ -185,14 +181,15 @@ export class EmlService {
   private async build(
     req: { token: string; fileName: string; filePath: string; mtimeMs: number },
     raw: Buffer,
-    parsed: ParsedMail | null,
+    parsed: ParsedSource | null,
+    incomplete: boolean,
   ): Promise<Entry> {
-    const html = parsed && typeof parsed.html === 'string' ? parsed.html : null;
+    const html = parsed?.html ?? null;
     const text = parsed?.text ?? null;
     const atts: FileAttachment[] = [];
     let index = 0;
     let named = 0;
-    for (const a of (parsed?.attachments ?? []) as Attachment[]) {
+    for (const a of parsed?.attachments ?? []) {
       index++;
       const cid = a.cid ?? null;
       const inline = !!cid && !!html && html.includes(`cid:${cid}`);
@@ -201,15 +198,15 @@ export class EmlService {
       // A nested message is an attachment (never opened inside this one): give it a useful name.
       if (!filename && /^message\/rfc822$/i.test(contentType)) {
         // Only the first 20 are named from their subject, so many nested parts cannot stretch the 10 s limit.
-        filename = ++named <= 20 ? await nestedName(a.content) : 'message.eml';
+        filename = ++named <= 20 ? await this.nestedName(a.content) : 'message.eml';
       }
       atts.push({
-        info: { id: index, filename, contentType, size: a.size ?? a.content.length, contentId: cid, inline },
+        info: { id: index, filename, contentType, size: a.size, contentId: cid, inline },
         content: a.content,
       });
     }
     const tooBig = raw.length > MAX_DISPLAY_BYTES;
-    const date = parsed?.date && Number.isFinite(parsed.date.getTime()) ? parsed.date.getTime() : req.mtimeMs;
+    const date = parsed?.date ?? req.mtimeMs;
     const messageId = parsed?.messageId ?? null;
     const header: MessageHeader = {
       id: EML_HEADER_ID,
@@ -231,20 +228,20 @@ export class EmlService {
       size: raw.length,
       bodyCached: true,
     };
-    const refs = parsed?.references;
     const body: MessageBody = {
       id: EML_HEADER_ID,
       header,
       bcc: toAddresses(parsed?.bcc),
       replyTo: toAddresses(parsed?.replyTo),
       inReplyTo: parsed?.inReplyTo ?? null,
-      references: Array.isArray(refs) ? refs.join(' ') : (refs ?? null),
+      references: parsed?.references ?? null,
       html: tooBig ? null : html,
       text: tooBig ? null : text,
       attachments: atts.map((a) => a.info),
       hasRemoteImages: tooBig ? false : hasRemoteImages(html),
       senderImagesAllowed: false, // "Always load" is for mailbox senders; a file only has "Load images"
       truncated: tooBig,
+      ...(incomplete ? { notice: 'incomplete' as const } : {}),
     };
     return {
       token: req.token,
@@ -254,6 +251,17 @@ export class EmlService {
       message: { token: req.token, fileName: req.fileName, filePath: req.filePath, header, body },
       attachments: atts,
     };
+  }
+
+  /** Name for a nested message (message/rfc822) that has none: its Subject, else "message". */
+  private async nestedName(content: Uint8Array): Promise<string> {
+    try {
+      const p = await this.reader.read(content.subarray(0, 16 * 1024), { limitMs: 2000 });
+      const s = (p.subject ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+      return `${s || 'message'}.eml`;
+    } catch {
+      return 'message.eml';
+    }
   }
 
   private require(token: string): Entry {
@@ -314,7 +322,7 @@ export class EmlService {
             .map((a) => ({
               filename: a.info.filename ?? `attachment-${a.info.id}`,
               contentType: a.info.contentType,
-              data: a.content as Uint8Array,
+              data: a.content,
             }))
         : [];
     return this.compose(e.message.body, mode, files);

@@ -43,7 +43,14 @@ export interface HarnessOptions {
   /** Other waits, or a fake clock, for the connection logic. */
   connTimings?: Partial<ConnTimings>;
   log?: Logger;
+  appVersion?: string;
+  /** The worker thread that reads big mail (see REAL_PARSE_WORKER). Default: none, all in this process. */
+  parseWorkerFile?: string;
+  parseLimitMs?: number;
 }
+
+/** The real worker file; Node runs the TypeScript directly. */
+export const REAL_PARSE_WORKER = join(import.meta.dirname, '../../src/engine/messages/parseSource.ts');
 
 export interface Harness {
   engine: Engine;
@@ -118,6 +125,9 @@ export async function createHarness(
     prefetchGapMs: opts.prefetchGapMs ?? 0,
     prefetchPauseMs: opts.prefetchPauseMs,
     online: opts.online,
+    appVersion: opts.appVersion,
+    parseWorkerFile: opts.parseWorkerFile,
+    parseLimitMs: opts.parseLimitMs,
     // A refused password is checked a second time; tests do not wait the real 5 seconds for that.
     connTimings: { authConfirmMs: 300, ...opts.connTimings },
   });

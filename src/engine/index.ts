@@ -42,6 +42,8 @@ async function init(i: EngineInit): Promise<void> {
   engine = createEngine({
     dataDir: i.dataDir,
     nativeBinding: i.nativeBinding,
+    appVersion: i.appVersion,
+    parseWorkerFile: join(__dirname, 'mailParser.js'),
     log,
     online: i.online,
     settings: () => settings!,

@@ -31,7 +31,7 @@ import type { DraftsApi, EngineContext, SendPoint } from '../context';
 import { draftContent, outboxLink, outboxMeta, parseColumn } from '../db/json';
 import { ComposeRepo, type DraftStateRow, type OutboxRow } from '../db/repos/composeRepo';
 import type { MessageRow } from '../db/repos/messageRepo';
-import { mapNetworkError } from '../imap/errors';
+import { isTransientRefusal, mapNetworkError } from '../imap/errors';
 import type { FetchedLike } from '../imap/parse';
 import { answered, upsertFetched } from '../imap/syncFolder';
 import type { SessionManager } from '../imap/sessionManager';
@@ -84,6 +84,9 @@ const DRAFT_RETRY_MS = 30_000;
 const SENT_CHECK_DELAYS_MS = [0, 15_000, 60_000, 5 * 60_000];
 /** The follow-up work of a sent message failed for a passing reason: try again after this. */
 const FOLLOW_UP_RETRY_MS = 60_000;
+type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
+/** No step of an Outbox row waits longer than this (the longest pause is 5 minutes). */
+const MAX_STEP_WAIT_MS = 10 * 60_000;
 /** The copy in Sent: give up when an account that is online refuses to take it for this long. */
 const COPY_GIVE_UP_MS = 7 * 24 * 3600 * 1000;
 /** Draft data that no list shows is looked at when it is older than this. (A window may still use a newer one.) */
@@ -913,7 +916,12 @@ export class ComposeService implements DraftsApi {
       const known = this.knownCopies(d).add(markWord(mark));
       this.repo.addKnownCopies(draftId, known); // before the upload: its answer may get lost
       const up = await session.run('user', async (c): Promise<Uploaded> => {
-        const res = await c.append(folder.path, raw, ['\\Draft', '\\Seen'], new Date());
+        const res = await c.append(folder.path, raw, ['\\Draft', '\\Seen'], new Date()).catch((e: AppendRefusal) => {
+          const no = c.usable && (e.responseStatus === 'NO' || e.responseStatus === 'BAD');
+          const busy = isTransientRefusal({ code: e.serverResponseCode, text: e.responseText });
+          if (no) this.repo.uploadRefused(draftId, markWord(mark), !busy);
+          throw e;
+        });
         let uid = res ? (res as { uid?: number }).uid : undefined;
         const uidvalidity = Number((await c.mailboxOpen(folder.path)).uidValidity);
         const same = (await c.search({ header: { 'message-id': d.message_id } }, { uid: true })) || [];
@@ -1777,7 +1785,8 @@ export class ComposeService implements DraftsApi {
     if (this.stopped) return;
     const old = this.timers.get(id);
     if (old) clearTimeout(old);
-    const wait = Math.max(0, at - this.ctx.now());
+    // (Longer than any pause: the clock was set back. And setTimeout runs at once after more than 24 days.)
+    const wait = Math.min(Math.max(0, at - this.ctx.now()), MAX_STEP_WAIT_MS);
     this.timers.set(id, setTimeout(() => void this.run(id), wait));
   }
 

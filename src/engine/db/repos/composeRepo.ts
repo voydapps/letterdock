@@ -78,10 +78,16 @@ export interface ComposeFileRow {
   created_at: number;
 }
 
-/** More uploads than this without one that finished do not happen; the newest words count. */
-const MAX_WORDS = 60;
+/** So many copies by their word (`m:`) and by their UID (`u:`); the newest ones count. A copy whose word is gone is not deleted. */
+const MAX_MARKS = 40;
+const MAX_UIDS = 20;
 const splitWords = (s: string | null | undefined): Set<string> => new Set((s ?? '').split(' ').filter(Boolean));
-const joinWords = (words: Iterable<string>): string => [...new Set(words)].slice(-MAX_WORDS).join(' ');
+function joinWords(words: Iterable<string>): string {
+  const all = [...new Set(words)];
+  const marks = all.filter((w) => w.startsWith('m:')).slice(-MAX_MARKS);
+  const uids = all.filter((w) => !w.startsWith('m:')).slice(-MAX_UIDS);
+  return [...uids, ...marks].join(' ');
+}
 
 export class ComposeRepo {
   constructor(private readonly db: Db) {}
@@ -243,6 +249,16 @@ export class ComposeRepo {
   addKnownCopies(draftId: string, words: Iterable<string>): void {
     const cur = this.draft(draftId);
     if (cur) this.setKnownCopies(draftId, [...splitWords(cur.known_copies), ...words]);
+  }
+
+  /**
+   * The server answered an upload with NO. `sure`: so it has no copy with this word. Else it may have one all the
+   * same; but this word is the first to go when there are too many.
+   */
+  uploadRefused(draftId: string, word: string, sure: boolean): void {
+    const words = splitWords(this.draft(draftId)?.known_copies);
+    if (!words.delete(word)) return;
+    this.setKnownCopies(draftId, sure ? words : [word, ...words]);
   }
 
   setKnownCopies(draftId: string, words: Iterable<string>): void {

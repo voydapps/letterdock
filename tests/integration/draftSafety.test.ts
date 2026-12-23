@@ -336,6 +336,27 @@ describe('the same draft on two PCs (R6)', () => {
     }
   }
 
+  it('a server that refuses the draft many times: no word is kept for those uploads', async () => {
+    const w = await boot();
+    w.h.engine.ctx.draftRetryMs = 5;
+    const words: number[] = [];
+    const count = () => (w.h.engine.ctx.db.prepare('SELECT known_copies FROM draft_state').pluck().get() as string).split(' ').length;
+    imap!.rejectNext(['APPEND'], { times: 12, text: 'Permission denied', before: () => void words.push(count()) });
+    await saved(w, 'TEXT-ONE');
+    expect(words).toEqual(Array.from({ length: 12 }, () => 1)); // (the word of the upload that runs)
+    expect(bodies('Drafts')).toEqual(['TEXT-ONE']);
+  });
+
+  it('the clock is set back by months while a message waits: it does not leave before it can be undone', async () => {
+    const w = await boot({ settings: { undoSendDelayMs: 20_000 } });
+    await call(w.h, 'compose.send', await newReq(w, 'TEXT-ONE'));
+    await restart(w, () => void (w.clock.offset = -60 * DAY));
+    await waitFor('online', () => w.h.engine.sessions.statuses()[0]?.state === 'online');
+    await quiet(800);
+    expect(smtp!.mails).toHaveLength(0);
+    expect(await call<OutboxItem[]>(w.h, 'outbox.list')).toHaveLength(1);
+  });
+
   it('a server that drops unknown headers and does not tell the new UID: still one draft after every save', async () => {
     const w = await boot({ plugins: DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS') });
     const append = imap!.raw.getCommandHandler('APPEND');

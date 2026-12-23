@@ -78,4 +78,30 @@ describe('the order to delete copies', () => {
     expect(repo.hasTombstone('acc-1', '<a@x>')).toBe(false);
     expect(repo.draft('d')!.known_copies).toBe('u:9:1');
   });
+
+  it('many uploads that the server refuses do not push out the words that count, and the list stays small', () => {
+    const { repo } = setup();
+    repo.upsertDraft({
+      draft_id: 'd', account_id: 'acc-1', mode: 'new', source_message_pk: null, in_reply_to: null, references_h: null, message_id: '<a@x>',
+      content_json: '{}', server_folder_id: null, updated_at: 1, local_message_pk: null, server_dirty: 1, rev: 1,
+    });
+    const words = () => repo.draft('d')!.known_copies!.split(' ');
+    repo.addKnownCopies('d', ['u:9:1', 'm:lost']); // the answer to this upload got lost: the copy may be there
+    for (let i = 0; i < 300; i++) {
+      repo.addKnownCopies('d', [`m:no${i}`]);
+      repo.uploadRefused('d', `m:no${i}`, true);
+    }
+    expect(words()).toEqual(['u:9:1', 'm:lost']);
+    // "Busy, try again": a few servers keep the copy all the same.
+    for (let i = 0; i < 300; i++) {
+      repo.addKnownCopies('d', [`m:busy${i}`]);
+      repo.uploadRefused('d', `m:busy${i}`, false);
+    }
+    expect(words()).toEqual(expect.arrayContaining(['u:9:1', 'm:lost', 'm:busy299']));
+    expect(words().length).toBeLessThanOrEqual(60);
+    // Many copies by number do not push out the words either.
+    repo.addKnownCopies('d', Array.from({ length: 300 }, (_, i) => `u:9:${i + 2}`));
+    expect(words()).toEqual(expect.arrayContaining(['m:lost', 'u:9:301']));
+    expect(words().length).toBeLessThanOrEqual(60);
+  });
 });

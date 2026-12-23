@@ -257,6 +257,7 @@ export class Prefetcher {
     if (this.resumeTimer) clearTimeout(this.resumeTimer);
     this.resumeTimer = setTimeout(() => {
       this.resumeTimer = null;
+      this.pausedUntil = 0; // (also when the clock was set back)
       this.errorsInRow = 0;
       this.kick();
     }, ms);

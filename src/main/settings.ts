@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   markReadDelayMs: 1500,
   remoteImages: 'block',
   afterRemove: 'stay',
+  offerCleanup: true,
   theme: 'system',
   startMinimizedToTray: false,
   closeToTray: false,

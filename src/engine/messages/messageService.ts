@@ -165,6 +165,7 @@ export class MessageService {
       if (!auto) this.ctx.messages.touchBody(id, this.ctx.now()); // "last opened" for the cache cleanup
     };
     const row = this.requireRow(id);
+    if (!auto) this.ctx.senders?.opened(row);
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
     if (cached) {
       opened();

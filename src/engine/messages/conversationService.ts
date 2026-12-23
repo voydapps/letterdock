@@ -66,6 +66,7 @@ export class ConversationService {
 
   private resolve(scope: ListScope, unreadOnly: boolean): Resolved {
     let eff = scope;
+    if (scope.kind === 'sender') throw new AppException('INVALID_INPUT', 'Mail from one sender is a list of messages.');
     if (scope.kind === 'folder') {
       const f = this.ctx.folders.row(scope.folderId);
       if (!f) throw new AppException('NOT_FOUND', 'Folder not found.');
@@ -113,6 +114,8 @@ export class ConversationService {
         return row.folder_id === s.folderId;
       case 'accountInbox':
         return row.frole === 'inbox' && row.account_id === s.accountId;
+      case 'sender':
+        return false; // never shown as conversations (`resolve` refuses it)
     }
   }
 

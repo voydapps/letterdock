@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 import { cleanSnippetText, makeSnippet } from '../../src/engine/messages/bodyUtils';
 import { SnippetRepair } from '../../src/engine/messages/snippetRepair';
 import { header, makeCtx } from '../helpers';
@@ -105,8 +105,8 @@ describe('migration 018 and repair v3', () => {
       ['email', 'anna@example.com wrote', 'none'],
     ];
     rows.forEach((r, i) => ins.run(i + 1, r[0], r[1], r[2]));
-    expect(migrate(db)).toBe(MIGRATIONS.length);
-    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(18);
+    expect(migrate(db)).toBe(LATEST_VERSION);
+    expect(LATEST_VERSION).toBeGreaterThanOrEqual(18);
     const got = db
       .prepare(
         "SELECT subject, snippet <> '' AS kept, snippet_checked AS c FROM message ORDER BY uid",

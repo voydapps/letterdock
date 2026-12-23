@@ -76,6 +76,7 @@ const scope = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('unifiedUnread') }),
   z.object({ kind: z.literal('folder'), folderId: id }),
   z.object({ kind: z.literal('accountInbox'), accountId }),
+  z.object({ kind: z.literal('sender'), address: str(320).min(1), includeTrash: z.boolean().optional() }),
 ]);
 
 const action = z.discriminatedUnion('type', [
@@ -88,6 +89,23 @@ const action = z.discriminatedUnion('type', [
   z.object({ type: z.literal('spam') }),
   z.object({ type: z.literal('notSpam') }),
 ]);
+
+const jobId = str(100).min(1);
+const senders = (max: number) => z.array(str(320).min(1)).min(1).max(max);
+const accountIds = z.array(accountId).max(1000).optional();
+const period = z.enum(['30', '90', 'all']);
+const choiceDays = z.union([z.literal(3), z.literal(7), z.literal(30)]);
+const choiceMode = z.enum(['trash', 'newest', 'age']);
+const choiceValue = z
+  .object({ mode: choiceMode, days: choiceDays.optional() })
+  .refine((c) => (c.mode === 'age') === (c.days !== undefined), 'days belongs to age');
+const cleanupTargets = {
+  addresses: senders(5000),
+  accountIds,
+  period: period.optional(),
+  keepNewest: z.boolean().optional(),
+  olderThanDays: choiceDays.optional(),
+};
 
 const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const quickReplies = z
@@ -114,6 +132,7 @@ const settingsPatch = z
     markReadDelayMs: z.number().int().min(-1).max(60000),
     remoteImages: z.enum(['block', 'allowKnownSenders']),
     afterRemove: z.enum(['stay', 'next']),
+    offerCleanup: z.boolean(),
     theme: z.enum(['system', 'light', 'dark']),
     startMinimizedToTray: z.boolean(),
     closeToTray: z.boolean(),
@@ -241,14 +260,54 @@ export const schemas: Schemas = {
     })
     .refine((r) => !!r.scope !== !!r.search),
   'selection.apply': z.object({
-    jobId: str(100).min(1),
+    jobId,
     selectionId: str(200).min(1),
     action,
     excludeIds: z.array(id).max(100000),
     keepFlaggedPinned: z.boolean().optional(),
     confirm: z.boolean().optional(),
   }),
-  'job.cancel': z.object({ jobId: str(100).min(1) }),
+  'job.cancel': z.object({ jobId }),
+  'senders.list': z.object({
+    period,
+    sort: z.enum(['mail', 'neverOpened', 'newest', 'name']),
+    chip: z.enum(['all', 'neverOpened', 'newsletters', 'threePlus', 'withChoice']),
+    query: str(200).optional(),
+    cursor: str(2000).nullable().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }),
+  'senders.unsubscribeInfo': z.object({ addresses: senders(25), accountIds }),
+  'cleanup.preview': z.object(cleanupTargets),
+  'cleanup.run': z.object({
+    ...cleanupTargets,
+    jobId,
+    asOf: z.number().nonnegative().optional(),
+    includeProtected: z.boolean(),
+    choice: choiceValue.optional(),
+  }),
+  'cleanup.searchServer': z.object({ jobId, addresses: senders(25), accountIds }),
+  'senderChoice.list': none,
+  'senderChoice.set': z.object({ addresses: senders(5000), choice: choiceValue, personOk: z.boolean().optional() }),
+  'senderChoice.remove': z.object({ addresses: senders(5000) }),
+  'senderChoice.restore': z.object({
+    choices: z
+      .array(
+        z.object({
+          address: str(320).min(1),
+          name: str(1000).nullable(),
+          mode: choiceMode,
+          days: choiceDays.nullable(),
+          createdAt: z.number().nonnegative(),
+          moved: z.number().int().nonnegative(),
+          personOk: z.boolean(),
+          paused: z.boolean(),
+        }),
+      )
+      .max(5000),
+  }),
+  'cleanupLog.list': z.object({ cursor: id.nullable().optional(), limit: z.number().int().min(1).max(200).optional() }),
+  'cleanupLog.items': z.object({ id }),
+  'cleanupLog.undo': z.object({ id }),
   'messages.markAllRead': z.object({
     scope: z.union([scope, z.object({ kind: z.literal('account'), accountId })]),
   }),

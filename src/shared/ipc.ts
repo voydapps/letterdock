@@ -208,7 +208,12 @@ export type ListScope =
   | { kind: 'unifiedFlagged' }
   | { kind: 'unifiedUnread' }
   | { kind: 'folder'; folderId: FolderId }
-  | { kind: 'accountInbox'; accountId: AccountId };
+  | { kind: 'accountInbox'; accountId: AccountId }
+  /**
+   * All mail from one exact address, every account (DESIGN-SPEC 0.8 C2): not Spam, Sent and Drafts, and Trash
+   * only with `includeTrash`. One row per mail, also on Gmail. Messages only (`messages.list`).
+   */
+  | { kind: 'sender'; address: string; includeTrash?: boolean };
 
 export interface PageCursor {
   date: EpochMs;
@@ -630,7 +635,195 @@ export interface JobProgress {
   /** With `finished`: one token that undoes everything the job moved, and how many messages it puts back. */
   undoToken?: string;
   undoCount?: number;
+  /** `cleanup.run`: its entry in the History, when messages were moved. */
+  logId?: number;
+  /** `cleanup.run` with a `choice`: for how many senders it was saved (0 after a Stop or an error). */
+  choicesSaved?: number;
   error?: AppError;
+}
+
+// ---------- senders and clean-up (DESIGN-SPEC 0.8 C1 to C4) ----------
+/** Mail of the last 30 or 90 days, or all that Letterdock remembers (400 days). By the date of the mail. */
+export type SenderPeriod = '30' | '90' | 'all';
+export type SenderSort = 'mail' | 'neverOpened' | 'newest' | 'name';
+export type SenderChip = 'all' | 'neverOpened' | 'newsletters' | 'threePlus' | 'withChoice';
+export interface SendersListReq {
+  period: SenderPeriod;
+  sort: SenderSort;
+  chip: SenderChip;
+  /** Text of "Find a sender": every word must be in the name or the address. */
+  query?: string;
+  /** `nextCursor` of the page before, with the same other fields. */
+  cursor?: string | null;
+  /** Default and maximum 200. */
+  limit?: number;
+}
+export interface SenderRow {
+  /** The exact address in lower case: this is the sender. */
+  address: string;
+  /** The newest name. */
+  name: string | null;
+  /** Mail received in the period, also what is in Trash by now. One mail that Gmail shows in several folders counts once. */
+  mail: number;
+  neverOpened: number;
+  /** What "Clean up" would move now (any date). */
+  toClean: number;
+  /** Date of the newest mail in the period; 0 for a sender that is listed only because it has a choice. */
+  lastMs: EpochMs;
+  /** At most 20. */
+  accountIds: AccountId[];
+  /** "You write to them": the user wrote to this address or answered it, on any account. */
+  protected: boolean;
+  /** At least one mail in the period had an unsubscribe header. */
+  newsletter: boolean;
+  choice: SenderChoice | null;
+}
+export interface SendersListRes {
+  items: SenderRow[];
+  nextCursor: string | null;
+  /** Senders that fit the chip and the search. */
+  total: number;
+  /** The first count over older mail still runs ("Counting your senders... 60%"). */
+  counting: { done: number; total: number } | null;
+}
+
+/** 'trash': every new mail. 'newest': all but the newest per account. 'age': older than `days`. */
+export type SenderChoiceMode = 'trash' | 'newest' | 'age';
+export type SenderChoiceDays = 3 | 7 | 30;
+export interface SenderChoiceValue {
+  mode: SenderChoiceMode;
+  /** With 'age' only. */
+  days?: SenderChoiceDays;
+}
+export interface SenderChoice {
+  address: string;
+  name: string | null;
+  mode: SenderChoiceMode;
+  days: SenderChoiceDays | null;
+  createdAt: EpochMs;
+  /** Messages it moved so far. */
+  moved: number;
+  /** The user confirmed it for a person they write to. */
+  personOk: boolean;
+  /** Nothing is moved: the user writes to this address by now and did not confirm. "Turn on anyway" = set with `personOk`. */
+  paused: boolean;
+}
+export interface SenderChoiceSetReq {
+  /** At most 5,000. */
+  addresses: string[];
+  choice: SenderChoiceValue;
+  /** The user said yes for people they write to. Without it those are left out (`skipped`). */
+  personOk?: boolean;
+}
+export interface SenderChoiceSetRes {
+  set: SenderChoice[];
+  /** People the user writes to (no `personOk`) and own addresses. */
+  skipped: string[];
+}
+
+/** Which mail a clean-up means. The same fields give the same messages in `cleanup.preview` and `cleanup.run`. */
+export interface CleanupTargets {
+  /** At most 5,000. Own addresses are always left out. */
+  addresses: string[];
+  /** Only these accounts. */
+  accountIds?: AccountId[];
+  /** Only mail of this period (the Senders page). Default: all. */
+  period?: SenderPeriod;
+  /** Leave the newest mail of each sender in each account. */
+  keepNewest?: boolean;
+  /** Only mail that arrived more than this many days ago. */
+  olderThanDays?: SenderChoiceDays;
+}
+export interface CleanupAccountPreview {
+  accountId: AccountId;
+  /** Messages that can move: `inbox` + `archive` + all `folders`. */
+  total: number;
+  inbox: number;
+  /** Archive, and Gmail's "All Mail". */
+  archive: number;
+  folders: { folderId: FolderId; name: string; count: number }[];
+  /** The account has no Trash folder: nothing can be cleaned here. */
+  noTrash?: true;
+}
+export interface CleanupPreview {
+  /** Pass it to `cleanup.run`: mail that comes in later is not taken. */
+  asOf: EpochMs;
+  /** Messages that can move, protected senders included. */
+  total: number;
+  perAccount: CleanupAccountPreview[];
+  perSender: { address: string; name: string | null; count: number; protected: boolean }[];
+  /** Mail that stays because of a mark. */
+  kept: { flaggedPinned: number; snoozed: number };
+  /** Date of the oldest mail that can move. */
+  oldestMs: EpochMs | null;
+}
+export interface CleanupRunReq extends CleanupTargets {
+  /** Made by the caller. Progress and the end come as `job:progress`, with one `undoToken`. */
+  jobId: string;
+  asOf?: EpochMs;
+  /** Also take the people the user writes to. Without it they are left out, also for `choice`. */
+  includeProtected: boolean;
+  /** Saved for every sender after the mail was moved. Undo of the job takes it back. */
+  choice?: SenderChoiceValue;
+}
+export interface CleanupServerReq {
+  /** Progress comes as `job:progress` (folders looked at); `job.cancel` stops it. */
+  jobId: string;
+  /** At most 25. */
+  addresses: string[];
+  accountIds?: AccountId[];
+}
+export interface CleanupServerRes {
+  /** Messages that were found and are on this PC now: ask `cleanup.preview` again. */
+  found: number;
+  perAccount: {
+    accountId: AccountId;
+    found: number;
+    /** There is more on the server than one search takes (2,000 per account). */
+    more: boolean;
+    error?: AppError;
+  }[];
+  stopped: boolean;
+}
+export interface CleanupLogEntry {
+  id: number;
+  ts: EpochMs;
+  /** 'clean': the user cleaned up. 'auto': a choice, one entry per sender and day. */
+  kind: 'clean' | 'auto';
+  /** The sender; with more than one, the one with most messages. */
+  address: string;
+  name: string | null;
+  senders: number;
+  /** 'auto': the choice that moved them. */
+  mode: SenderChoiceMode | null;
+  days: SenderChoiceDays | null;
+  count: number;
+  /** Of `count`: put back, and no longer in Trash. */
+  restored: number;
+  gone: number;
+  /** Nothing is left to put back. */
+  undone: boolean;
+}
+export interface CleanupLogRes {
+  items: CleanupLogEntry[];
+  nextCursor: number | null;
+  /** Messages cleaned today that were not put back ("12 cleaned today"). */
+  today: number;
+}
+export interface CleanupUndoRes {
+  restored: number;
+  /** Not in Trash any more. */
+  gone: number;
+  /** Could not be looked up now (offline). Undo works again later. */
+  later: number;
+}
+/** How to unsubscribe from one sender in one account, from its newest mail with the headers. */
+export interface SenderUnsubscribe {
+  address: string;
+  accountId: AccountId;
+  /** Use it with `unsubscribe.run`. */
+  messageId: MessageId;
+  info: UnsubscribeInfo;
 }
 
 /** How long an undo token stays valid in the engine. */
@@ -1241,6 +1434,8 @@ export interface AppSettings {
   remoteImages: 'block' | 'allowKnownSenders'; // default 'block'
   /** What the reading pane does after the open mail was deleted or moved away. Default 'stay'. */
   afterRemove: 'stay' | 'next';
+  /** Offer to clean up a sender after three of its messages were deleted unopened (`cleanup:offer`). Default true. */
+  offerCleanup: boolean;
   theme: 'system' | 'light' | 'dark';
   startMinimizedToTray: boolean;
   closeToTray: boolean;
@@ -1366,6 +1561,31 @@ export interface IpcMethods {
   /** Stops a job between two batches of 500. What is done stays done and can be undone. */
   'job.cancel': { req: { jobId: string }; res: void };
   'messages.markAllRead': { req: MarkAllReadReq; res: { count: number } };
+
+  // senders and clean-up (DESIGN-SPEC 0.8)
+  'senders.list': { req: SendersListReq; res: SendersListRes };
+  /**
+   * Senders (at most 25) that can be unsubscribed from, one entry per account. Senders without an entry have no
+   * unsubscribe header. May download one message per sender and account.
+   */
+  'senders.unsubscribeInfo': { req: { addresses: string[]; accountIds?: AccountId[] }; res: SenderUnsubscribe[] };
+  'cleanup.preview': { req: CleanupTargets; res: CleanupPreview };
+  /** Starts the job and returns at once. Everything goes to Trash; flagged, pinned and snoozed mail stays. */
+  'cleanup.run': { req: CleanupRunReq; res: { started: true } };
+  /** "Look on the server too": downloads the headers of older mail from these senders. Answers when it is done. */
+  'cleanup.searchServer': { req: CleanupServerReq; res: CleanupServerRes };
+  'senderChoice.list': { req: void; res: SenderChoice[] };
+  'senderChoice.set': { req: SenderChoiceSetReq; res: SenderChoiceSetRes };
+  /** Returns the removed choices (for `restore`). */
+  'senderChoice.remove': { req: { addresses: string[] }; res: SenderChoice[] };
+  /** Undo of `remove`: the choices exactly as they were. An address that has a new choice by now keeps that. */
+  'senderChoice.restore': { req: { choices: SenderChoice[] }; res: void };
+  /** The History, newest first, 30 days. */
+  'cleanupLog.list': { req: { cursor?: number | null; limit?: number }; res: CleanupLogRes };
+  /** The first 50 subjects of an entry. */
+  'cleanupLog.items': { req: { id: number }; res: { subjects: string[]; more: number } };
+  /** Puts the mail back where it was. Works after a restart too. The choices stay. */
+  'cleanupLog.undo': { req: { id: number }; res: CleanupUndoRes };
   /** Messages from this sender address in the account, not counting Trash, Junk, Drafts and Sent ("Move all from this sender to Trash"). */
   'messages.countFromSender': { req: FromSenderReq; res: { count: number } };
   /** Move all of them to Trash (one undo token). */
@@ -1558,8 +1778,21 @@ export type AppEvent =
       /** The account has a folder "Archive" can go to (the notification shows the Archive button). */
       archiveAvailable?: boolean;
     }
-  /** A running job (`selection.apply`). */
+  /** A running job (`selection.apply`, `cleanup.run`, `cleanup.searchServer`). */
   | ({ type: 'job:progress' } & JobProgress)
+  /** The senders, their numbers or their choices changed (at most one per second). Re-fetch what is on screen. */
+  | { type: 'senders:changed' }
+  /** The first count over older mail. The last event has `done === total`. */
+  | { type: 'senders:progress'; done: number; total: number }
+  /** The History changed. */
+  | { type: 'cleanup:logChanged'; today: number }
+  /**
+   * The user deleted at least three messages of this sender without opening them. Comes once per sender.
+   * `accountId`: the account of the last one.
+   */
+  | { type: 'cleanup:offer'; address: string; name: string | null; count: number; accountId: AccountId }
+  /** Those deletes were undone right after the offer: close the card. It may be offered again later. */
+  | { type: 'cleanup:offerWithdrawn'; address: string }
   /** Snoozed messages changed (set, cleared, woke up). Refresh lists, counts and the Snoozed view. */
   | { type: 'snooze:changed'; accountId: AccountId }
   /** Snoozed mail came back by itself (not for "Unsnooze now"). Main shows the "Snoozed mail is back" notification. */

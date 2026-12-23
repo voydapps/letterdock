@@ -27,7 +27,8 @@ import {
 import type { EngineContext } from '../context';
 import type { MessageRow } from '../db/repos/messageRepo';
 import type { ComposeService } from '../smtp/composeService';
-import type { ActionService } from './actionService';
+import { chunk } from '../imap/syncDiff';
+import { breathe, PART, type ActionService, type MoveEntry } from './actionService';
 import type { MessageService } from './messageService';
 
 const inflate = promisify(inflateCb);
@@ -60,8 +61,8 @@ export class UnsubscribeService {
   private async headersOf(row: MessageRow): Promise<ListHeaders> {
     let json = this.ctx.messages.listHeaders(row.id);
     if (json === undefined) {
-      // Not downloaded yet: opening it stores the headers.
-      await this.messages.get(row.id);
+      // Not downloaded yet: the download stores the headers. (`auto`: the user did not open it.)
+      await this.messages.get(row.id, true);
       json = this.ctx.messages.listHeaders(row.id);
     }
     if (json === null || json === undefined) {
@@ -209,13 +210,24 @@ export class UnsubscribeService {
 
   // ---------- "Move all from this sender to Trash" ----------
 
-  countFromSender(accountId: string, address: string): { count: number } {
-    return { count: this.ctx.messages.idsFromSender(accountId, address).length };
+  // (`cleanup.preview` and `cleanup.run` do more; these stay for the menu entry of 0.6. The same mail counts.)
+
+  countFromSender(ids: MessageId[]): { count: number } {
+    return { count: ids.length };
   }
 
-  async trashFromSender(accountId: string, address: string): Promise<ApplyActionRes> {
-    const ids = this.ctx.messages.idsFromSender(accountId, address);
-    if (ids.length === 0) return { succeeded: [], failed: [] };
-    return this.actions.apply({ messageIds: ids, action: { type: 'delete' } });
+  async trashFromSender(accountId: string, ids: MessageId[]): Promise<ApplyActionRes> {
+    const trash = this.ctx.folders.rowByRole(accountId, 'trash');
+    if (ids.length === 0 || !trash) return { succeeded: [], failed: [] };
+    const all: ApplyActionRes = { succeeded: [], failed: [] };
+    const moved: MoveEntry[] = [];
+    for (const part of chunk(ids, PART)) {
+      const r = await this.actions.applyPart(part, { type: 'move', destFolderId: trash.id }, { by: 'app' });
+      all.succeeded.push(...r.res.succeeded);
+      all.failed.push(...r.res.failed);
+      moved.push(...r.moved);
+      if (part.length === PART) await breathe();
+    }
+    return moved.length > 0 ? { ...all, undoToken: this.actions.rememberUndo(moved), undoCount: moved.length } : all;
   }
 }

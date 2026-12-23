@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { ImapFlow } from 'imapflow';
 import Database from 'better-sqlite3';
 import { migrate } from '../../src/engine/db/connection';
-import { MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 import { fillSnippets, snippetOf } from '../../src/engine/imap/snippets';
 import type { FetchedLike } from '../../src/engine/imap/parse';
 import {
@@ -182,8 +182,8 @@ describe('migration 017 and the repair rerun', () => {
     ins.run(3, 'bad cached', BAD, 'cached');
     ins.run(4, 'addr', 'Hi <travis@x.com> <tdavis@x.com> <brian@x.com> <diva@x.com>', 'none');
     ins.run(5, 'br', 'Dear Client, <br /> hello', 'none');
-    expect(migrate(db)).toBe(MIGRATIONS.length);
-    expect(MIGRATIONS.length).toBeGreaterThanOrEqual(17);
+    expect(migrate(db)).toBe(LATEST_VERSION);
+    expect(LATEST_VERSION).toBeGreaterThanOrEqual(17);
     expect(
       db.prepare('SELECT uid, snippet, snippet_checked AS c FROM message ORDER BY uid').all(),
     ).toEqual([

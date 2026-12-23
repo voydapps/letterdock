@@ -1086,6 +1086,10 @@ export class AccountSession {
           await this.ctx.rules?.onNewMail(fresh, res).catch((e) =>
             this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'rules failed on new mail'),
           );
+          // Choices for single senders: mail that goes straight to Trash does not notify either.
+          await this.ctx.senders?.afterSync(fresh, res).catch((e) =>
+            this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the choices for senders failed on new mail'),
+          );
           // Mute and "a reply wakes the snoozed conversation" (also before the notification).
           await this.ctx.light?.onNewMail(fresh, res).catch((e) =>
             this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'light features failed on new mail'),

@@ -149,6 +149,12 @@ export function parseReferencesHeader(headers: Buffer | undefined): string | nul
   return v ? v : null;
 }
 
+/** Does the fetched header block have a List-Unsubscribe line? Undefined: there is no block. */
+export function hasListUnsubscribe(headers: Buffer | undefined): boolean | undefined {
+  if (!headers) return undefined;
+  return /^list-unsubscribe:[ \t]*(\r?\n[ \t]+)*\S/im.test(headers.toString('latin1'));
+}
+
 export function toDateMs(d: Date | string | undefined): number | null {
   if (!d) return null;
   const t = d instanceof Date ? d.getTime() : Date.parse(d);
@@ -181,5 +187,6 @@ export function fetchedToHeader(accountId: string, folderId: number, m: FetchedL
     modseq: m.modseq !== undefined ? m.modseq.toString() : null,
     hasAttachments: structureHasAttachments(m.bodyStructure),
     gmThrid: m.threadId ? String(m.threadId) : null,
+    hasList: hasListUnsubscribe(m.headers),
   };
 }

@@ -289,6 +289,16 @@ export class ContactService {
       .run(now - SENT_MID_KEEP_MS);
   }
 
+  /**
+   * An unsubscribe email was sent. That is not "writing to someone": nothing is counted, also not when its copy
+   * shows up in the Sent folder.
+   */
+  ignoreSent(accountId: string, messageId: string): void {
+    this.ctx.db
+      .prepare('INSERT OR REPLACE INTO contact_sent_mid (account_id, message_id, created_at) VALUES (?, ?, ?)')
+      .run(accountId, messageId, this.ctx.now());
+  }
+
   /** Persist and apply a batch of changes. */
   private apply(deltas: Map<string, Delta>): void {
     if (deltas.size === 0) return;

@@ -48,6 +48,8 @@ export interface HeaderInput {
   hasAttachments: boolean;
   /** The server's conversation id (Gmail X-GM-THRID), when it gave one. */
   gmThrid?: string | null;
+  /** It has a List-Unsubscribe header. Missing: not looked at. */
+  hasList?: boolean;
 }
 
 export interface LocalFlagRow extends FlagSet {
@@ -96,6 +98,8 @@ export interface MessageRow {
   muted: number;
   snoozed_until: number | null;
   snooze_returned_at: number | null;
+  /** 1 = came with a List-Unsubscribe header, null = not known. */
+  has_list: number | null;
 }
 
 interface ContactRow {
@@ -209,6 +213,18 @@ export interface BodyInput {
   rawZ?: Buffer | null;
 }
 
+/** Gmail accounts, as SQL on the alias `a` (the same test as ActionService.isGmail). */
+export const GMAIL_SQL = "(a.provider = 'gmail' OR LOWER(a.imap_host) = 'imap.gmail.com')";
+
+/** Gmail shows one message in several folders: only the row in the best one (Inbox, own folder, All Mail). */
+const ONE_GMAIL_COPY = `(m.message_id IS NULL OR NOT EXISTS (SELECT 1 FROM account a WHERE a.id = m.account_id AND ${GMAIL_SQL})
+  OR NOT EXISTS (
+    SELECT 1 FROM message d JOIN folder df ON df.id = d.folder_id
+     WHERE d.message_id = m.message_id AND d.account_id = m.account_id AND d.folder_id <> m.folder_id
+       AND d.flag_deleted = 0 AND d.snoozed_until IS NULL AND (df.role IS NULL OR df.role IN ('inbox','archive','all'))
+       AND (CASE WHEN df.role = 'inbox' THEN 0 WHEN df.role IS NULL THEN 1 ELSE 2 END) * 1000000000 + df.id
+         < (CASE WHEN f.role = 'inbox' THEN 0 WHEN f.role IS NULL THEN 1 ELSE 2 END) * 1000000000 + f.id))`;
+
 export interface ScopeFilter {
   from: string;
   where: string;
@@ -252,6 +268,15 @@ export function scopeFilter(
       conds.push("f.role = 'inbox'", 'm.account_id = :accountId');
       params.accountId = scope.accountId;
       break;
+    case 'sender':
+      conds.push(
+        'm.from_addr = :sender COLLATE NOCASE',
+        'm.flag_draft = 0',
+        `(f.role IS NULL OR f.role NOT IN ('junk','drafts','sent','flagged'${scope.includeTrash ? '' : ",'trash'"}))`,
+        ONE_GMAIL_COPY,
+      );
+      params.sender = scope.address.trim();
+      break;
   }
   if (unreadOnly) conds.push('m.flag_seen = 0');
   return { from: base, where: conds.join(' AND '), params };
@@ -259,6 +284,10 @@ export function scopeFilter(
 
 export class MessageRepo {
   readonly threads: ThreadRepo;
+  /** Set by the senders part. Both run inside the transaction that makes the change. */
+  onStored?: (rows: { id: MessageId; h: HeaderInput }[]) => void;
+  /** Messages that were unread here and are read on the server. */
+  onSeenOnServer?: (rows: MessageRow[]) => void;
   /**
    * Conversations that changed since the last `drainTouchedThreads` (rows added or deleted, threads
    * merged). The event hub turns these into `conversations:changed`.
@@ -330,20 +359,26 @@ export class MessageRepo {
       `INSERT INTO message (account_id,folder_id,uid,message_id,in_reply_to,references_h,thread_key,subject,
          from_name,from_addr,to_json,cc_json,bcc_json,reply_to_json,date_ms,internal_ms,size,
          flag_seen,flag_flagged,flag_answered,flag_forwarded,flag_draft,flag_deleted,keywords_json,modseq,has_attachments,
-         thread_id,subject_norm)
+         thread_id,subject_norm,has_list)
        VALUES (@accountId,@folderId,@uid,@messageId,@inReplyTo,@references,@threadKey,@subject,
          @fromName,@fromAddr,@to,@cc,@bcc,@replyTo,@dateMs,@internalMs,@size,
          @seen,@flagged,@answered,@forwarded,@draft,@deleted,@keywords,@modseq,@hasAttachments,
-         @threadId,@subjectNorm)`,
+         @threadId,@subjectNorm,@hasList)`,
     );
     const updateFlags = this.db.prepare(
       `UPDATE message SET flag_seen=?, flag_flagged=?, flag_answered=?, flag_forwarded=MAX(flag_forwarded, ?),
          flag_draft=?, flag_deleted=?, keywords_json=?, modseq=? WHERE id=?`,
     );
+    const stored: { id: MessageId; h: HeaderInput }[] = [];
+    const seen: MessageRow[] = [];
     const tx = this.db.transaction(() => {
       for (const h of rows) {
         const existing = find.get(h.folderId, h.uid) as { id: number } | undefined;
         if (existing) {
+          if (h.flags.seen && this.onSeenOnServer) {
+            const r = this.row(existing.id)!;
+            if (r.flag_seen === 0) seen.push(r);
+          }
           updateFlags.run(
             h.flags.seen ? 1 : 0,
             h.flags.flagged ? 1 : 0,
@@ -403,9 +438,11 @@ export class MessageRepo {
           keywords: JSON.stringify(h.flags.keywords),
           modseq: h.modseq,
           hasAttachments: h.hasAttachments ? 1 : 0,
+          hasList: h.hasList === undefined ? null : h.hasList ? 1 : 0,
         });
         const id = Number(res.lastInsertRowid);
         added.push(id);
+        stored.push({ id, h });
         this.ftsReplace(id, {
           subject: h.subject,
           from: [h.from?.name, h.from?.address].filter(Boolean).join(' '),
@@ -414,6 +451,8 @@ export class MessageRepo {
           body: '',
         });
       }
+      if (stored.length > 0) this.onStored?.(stored);
+      if (seen.length > 0) this.onSeenOnServer?.(seen);
     });
     tx();
     return { added, updated };
@@ -523,7 +562,15 @@ export class MessageRepo {
          flag_draft=?, flag_deleted=?, keywords_json=?, modseq=COALESCE(?, modseq)
          WHERE folder_id=? AND uid=? RETURNING id`,
     );
+    const unread = this.db.prepare('SELECT * FROM message WHERE folder_id = ? AND uid = ? AND flag_seen = 0');
     this.db.transaction(() => {
+      if (this.onSeenOnServer) {
+        const seen = changes
+          .filter((c) => c.flags.seen)
+          .map((c) => unread.get(folderId, c.uid) as MessageRow | undefined)
+          .filter((r): r is MessageRow => r !== undefined);
+        if (seen.length > 0) this.onSeenOnServer(seen);
+      }
       for (const c of changes) {
         const r = stmt.get(
           c.flags.seen ? 1 : 0,
@@ -1412,19 +1459,14 @@ export class MessageRepo {
 
   setListHeaders(id: MessageId, json: string): void {
     this.db.prepare('UPDATE body SET list_headers = ? WHERE message_pk = ?').run(json, id);
-  }
-
-  /** Messages from this sender in the account, outside Trash, Junk, Drafts and Sent (for "Move all from this sender to Trash"). */
-  idsFromSender(accountId: string, address: string): MessageId[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT m.id FROM message m JOIN folder f ON f.id = m.folder_id
-            WHERE m.account_id = ? AND m.from_addr = ? COLLATE NOCASE AND m.flag_deleted = 0 AND m.flag_draft = 0
-              AND (f.role IS NULL OR f.role NOT IN ('trash','junk','drafts','sent'))`,
-        )
-        .all(accountId, address.trim()) as { id: number }[]
-    ).map((r) => r.id);
+    // Headers of mail that was stored before the sync asked for List-Unsubscribe.
+    const r = this.db
+      .prepare(
+        `UPDATE message SET has_list = (json_extract(?, '$.lu') IS NOT NULL) WHERE id = ? AND has_list IS NULL
+         RETURNING account_id AS a, message_id AS m, has_list AS v`,
+      )
+      .get(json, id) as { a: string; m: string | null; v: number } | undefined;
+    if (r?.v === 1 && r.m) this.db.prepare('UPDATE sender_mail SET has_list = 1 WHERE account_id = ? AND mid = ?').run(r.a, r.m);
   }
 
   /** Oldest synced UID info for load-older decisions. */

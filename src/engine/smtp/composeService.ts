@@ -1674,7 +1674,8 @@ export class ComposeService implements DraftsApi {
       // The people we wrote to become the best autocomplete suggestions at once. (The mark keeps the
       // Sent-folder copy that arrives later from being counted a second time.)
       try {
-        this.ctx.contacts.recordSent(row.account_id, [...meta.req.to, ...meta.req.cc, ...meta.req.bcc], meta.messageId);
+        if (meta.req.draftId.startsWith('unsub-')) this.ctx.contacts.ignoreSent(row.account_id, meta.messageId);
+        else this.ctx.contacts.recordSent(row.account_id, [...meta.req.to, ...meta.req.cc, ...meta.req.bcc], meta.messageId);
       } catch (e) {
         this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'contacts update failed');
       }

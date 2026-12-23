@@ -4,7 +4,7 @@ import type { ContactService } from './contacts/contactService';
 import type { Db } from './db/connection';
 import type { AccountRepo } from './db/repos/accountRepo';
 import type { FolderRepo, FolderRow, ListedFolder } from './db/repos/folderRepo';
-import type { MessageRepo } from './db/repos/messageRepo';
+import type { MessageRepo, MessageRow } from './db/repos/messageRepo';
 import type { ConnTimings } from './imap/connTimings';
 import type { Logger } from './logger';
 import type { PrefetchResult } from './messages/prefetch';
@@ -259,6 +259,14 @@ export interface LightApi {
   onNewMail(folder: FolderRow, res: { kind: string; added: number[] }): Promise<void>;
 }
 
+/** The senders part, as the sync and message code sees it (DESIGN-SPEC 0.8). */
+export interface SendersApi {
+  /** A folder was synced: the choices for senders, after the rules and BEFORE the notification is decided. */
+  afterSync(folder: FolderRow, res: { added: number[] }): Promise<void>;
+  /** The user opened this message. */
+  opened(row: MessageRow): void;
+}
+
 export interface EngineContext {
   dataDir: string;
   db: Db;
@@ -282,6 +290,8 @@ export interface EngineContext {
   drafts?: DraftsApi;
   /** Set by the rules service. */
   rules?: RulesApi;
+  /** Set by the senders service. */
+  senders?: SendersApi;
   /** Set by the engine (snooze wake on reply, mute). */
   light?: LightApi;
   /** Messages per batch when rules run on a folder. Default 500. */

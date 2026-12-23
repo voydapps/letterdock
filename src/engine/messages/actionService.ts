@@ -74,6 +74,8 @@ export interface MoveEntry {
   /** A move ends the pin and the snooze; undo brings them back. */
   pinnedAt?: number | null;
   snoozedUntil?: number | null;
+  /** Undo could not look for it properly (offline, no answer): it may still be there. */
+  unsure?: boolean;
   /** See MovePayload.copies and logId. */
   copies?: { id: MessageId; key: string }[];
   logId?: number;
@@ -1616,7 +1618,7 @@ export class ActionService implements PendingOpsApi {
    * an error it holds what is still to do.
    *   - A message that is somewhere else by now was moved again: it stays there (`elsewhere`).
    *   - A row that is gone (the server gave no new uid, the folder was rebuilt) is found by Message-ID.
-   *   - `lost`: not in the folder it was moved to any more.
+   *   - `lost`: not in the folder it was moved to any more (or `unsure`: could not be looked for).
    * `inTx` runs in the transaction of every part with the entries that are back.
    */
   async moveBack(
@@ -1673,7 +1675,11 @@ export class ActionService implements PendingOpsApi {
           },
         });
         restored.push(...done);
-        for (const f of res.failed) lost.push(found.get(f.id)!);
+        for (const f of res.failed) {
+          const e = found.get(f.id)!;
+          e.unsure = true;
+          lost.push(e);
+        }
       }
       left.length -= part.length;
       if (left.length > 0) await breathe();
@@ -1724,16 +1730,29 @@ export class ActionService implements PendingOpsApi {
     look();
     const folders = new Map(open.map((e) => [e.destFolderId, e.accountId]));
     for (const [folderId, accountId] of folders) {
-      if (!this.canRun(accountId)) continue;
+      const unsure = () => {
+        for (const e of open) if (e.destFolderId === folderId) e.unsure = true;
+      };
+      if (!this.canRun(accountId)) {
+        unsure();
+        continue;
+      }
       const session = this.sessions.get(accountId);
-      await session.syncFolderById(folderId).catch(() => undefined);
+      const synced = await session.syncFolderById(folderId).then(
+        () => true,
+        () => false,
+      );
       look();
+      if (!synced) unsure();
       const mids = open.filter((e) => e.destFolderId === folderId && e.messageIdHeader).map((e) => e.messageIdHeader!);
       const folder = this.ctx.folders.row(folderId);
       if (mids.length === 0 || !folder) continue;
       await session
         .run('user', (c) => fetchByMessageId(this.ctx, c, folder, mids))
-        .catch((e) => this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'undo: looking on the server failed'));
+        .catch((e) => {
+          unsure();
+          this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'undo: looking on the server failed');
+        });
       look();
     }
     return out;

@@ -21,6 +21,7 @@ import { ActionService } from './messages/actionService';
 import { rowKey } from './messages/identity';
 import { Jobs } from './messages/jobs';
 import { SelectionService } from './messages/selectionService';
+import { SendersService } from './senders/sendersService';
 import { MessageService } from './messages/messageService';
 import { EmlService } from './messages/emlService';
 import { ConversationService } from './messages/conversationService';
@@ -67,6 +68,8 @@ export interface EngineOptions {
   prefetchGapMs?: number;
   /** Test-only: pause of an account after a server rate-limit answer (default 10 minutes). */
   prefetchPauseMs?: number;
+  /** Test-only: wait after the start before older mail is counted for the Senders page (default 20000). */
+  senderFillDelayMs?: number;
   /** Messages per batch when rules run on a folder (default 500). */
   rulesBatchSize?: number;
   /** What Windows says about the network when the engine starts (default: online). */
@@ -84,6 +87,8 @@ export interface Engine {
   compose: ComposeService;
   scheduled: ScheduledService;
   rules: RulesService;
+  /** Senders, clean-up and choices for new mail (DESIGN-SPEC 0.8). */
+  senders: SendersService;
   /** Snooze, pin / mute and unsubscribe (DESIGN-SPEC 3.13). */
   light: { snooze: SnoozeService; pinMute: PinMuteService; unsubscribe: UnsubscribeService };
   handle(channel: string, payload: unknown): Promise<unknown>;
@@ -167,6 +172,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const jobs = new Jobs(ctx);
   const selection = new SelectionService(ctx, actions, search, jobs);
   actions.onSnoozeRestored = () => void snooze.recheck();
+  const senders = new SendersService(ctx, actions, sessions, unsubscribe, jobs);
   const threadBackfill = new ThreadBackfill(ctx);
   const snippetRepair = new SnippetRepair(ctx);
   ctx.hub.threadSource = {
@@ -211,9 +217,29 @@ export function createEngine(opts: EngineOptions): Engine {
     'selection.create': (r) => selection.create(r),
     'selection.apply': (r) => selection.apply(r),
     'job.cancel': (r) => jobs.cancel(r.jobId),
-    'messages.undo': (r) => (lightUndo.has(r.undoToken) ? lightUndo.undo(r.undoToken) : actions.undo(r.undoToken)),
-    'messages.countFromSender': (r) => unsubscribe.countFromSender(r.accountId, r.address),
-    'messages.trashFromSender': (r) => unsubscribe.trashFromSender(r.accountId, r.address),
+    'messages.undo': (r) =>
+      lightUndo.has(r.undoToken)
+        ? lightUndo.undo(r.undoToken)
+        : senders.hasToken(r.undoToken)
+          ? senders.undoToken(r.undoToken)
+          : actions.undo(r.undoToken),
+    'messages.countFromSender': (r) => unsubscribe.countFromSender(senders.idsFromSender(r.accountId, r.address)),
+    'messages.trashFromSender': (r) => unsubscribe.trashFromSender(r.accountId, senders.idsFromSender(r.accountId, r.address)),
+    'senders.list': (r) => senders.list(r),
+    'senders.unsubscribeInfo': (r) => senders.unsubscribeInfo(r.addresses, r.accountIds),
+    'cleanup.preview': (r) => senders.preview(r),
+    'cleanup.run': (r) => senders.run(r),
+    'cleanup.searchServer': (r) => senders.searchServer(r),
+    'senderChoice.list': () => senders.choices.list(),
+    'senderChoice.set': (r) => senders.choices.set(r.addresses, r.choice, r.personOk === true),
+    'senderChoice.remove': (r) => senders.choices.remove(r.addresses),
+    'senderChoice.restore': (r) => senders.choices.restore(r.choices),
+    'cleanupLog.list': (r) => senders.log.list(r),
+    'cleanupLog.items': (r) => senders.log.items(r.id),
+    'cleanupLog.undo': async (r) => {
+      const { restored, gone, later } = await senders.log.undo(r.id);
+      return { restored, gone, later };
+    },
     'unsubscribe.info': (r) => unsubscribe.info(r.messageId),
     'unsubscribe.forgetHistory': () => unsubscribe.forgetHistory(),
     'snooze.set': (r) => snooze.set(r),
@@ -383,6 +409,7 @@ export function createEngine(opts: EngineOptions): Engine {
       sessions.retryNow(r.reason);
       void scheduled.recheck();
       void snooze.recheck();
+      void senders.tick(true);
     },
   };
 
@@ -406,6 +433,7 @@ export function createEngine(opts: EngineOptions): Engine {
     compose,
     scheduled,
     rules,
+    senders,
     light: { snooze, pinMute, unsubscribe },
     applySettings: () => {
       sessions.prefetchSettingsChanged();
@@ -465,6 +493,7 @@ export function createEngine(opts: EngineOptions): Engine {
       phase('snooze', () => snooze.start());
       phase('threadBackfill', () => threadBackfill.start());
       phase('snippetRepair', () => snippetRepair.start());
+      phase('senders', () => senders.start(opts.senderFillDelayMs));
       // One-time learning from the headers that are already stored (runs in small chunks).
       phase('contactsBackfill', () => {
         ctx.contacts.warmSoon();
@@ -486,6 +515,7 @@ export function createEngine(opts: EngineOptions): Engine {
       snooze.stop();
       jobs.stop();
       selection.stop();
+      senders.stop();
       ctx.contacts.stop();
       if (limitMs !== undefined) {
         const end = Date.now() + limitMs;

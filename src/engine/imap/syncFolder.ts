@@ -36,7 +36,7 @@ const HEADER_QUERY = {
   size: true,
   envelope: true,
   bodyStructure: true,
-  headers: ['references'],
+  headers: ['references', 'list-unsubscribe'],
   // Gmail (X-GM-THRID) and servers with OBJECTID (THREADID) tell their own conversation id; for other
   // servers imapflow leaves the item out. (DESIGN-SPEC 3.10.1)
   threadId: true,

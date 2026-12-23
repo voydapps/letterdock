@@ -32,7 +32,8 @@ import { draftContent, outboxLink, outboxMeta, parseColumn } from '../db/json';
 import { ComposeRepo, type DraftStateRow, type OutboxRow } from '../db/repos/composeRepo';
 import type { MessageRow } from '../db/repos/messageRepo';
 import { mapNetworkError } from '../imap/errors';
-import { answered } from '../imap/syncFolder';
+import type { FetchedLike } from '../imap/parse';
+import { answered, upsertFetched } from '../imap/syncFolder';
 import type { SessionManager } from '../imap/sessionManager';
 import { toSequenceSet } from '../imap/syncDiff';
 import { makeSnippet, safeFileName } from '../messages/bodyUtils';
@@ -56,6 +57,7 @@ import {
 } from './mime';
 import type { Transporter } from 'nodemailer';
 import { REPAIR_LOOSE_KEY } from '../db/essentials';
+import { markOf, markWord, sortCopies, uidWord, uploadMark } from './draftCopies';
 import { SentFolder } from './sentFolder';
 import { sendOnce } from './smtpSend';
 import { createSmtpTransport } from './transport';
@@ -93,16 +95,6 @@ const NOT_CONFIRMED = 'The connection to the mail server was lost before it conf
 const NOT_CONFIRMED_CLOSED = 'Letterdock closed before the mail server confirmed the message.';
 const DAMAGED = 'This message is damaged and cannot be sent. Delete it and write it again.';
 
-/**
- * Size and date of an uploaded draft, as the server lists it. Every save has its own date (to the second),
- * so a copy with another mark is not the one we uploaded.
- */
-export function uploadMark(raw: Buffer): string {
-  const head = raw.subarray(0, 4096).toString('latin1');
-  return markOf(raw.length, Date.parse(/^Date: (.+)$/im.exec(head)?.[1] ?? ''));
-}
-const markOf = (size: number | null, dateMs: number): string => `${size ?? '?'}|${Math.floor(dateMs / 1000)}`;
-
 /** The same message? (Addresses and attachments are cleaned the same way on both sides.) */
 function sameContent(a: SendReq | null, b: SendReq | null): boolean {
   const key = (c: SendReq) => {
@@ -131,6 +123,15 @@ export interface OutboxMeta {
   messageId: string;
   inReplyTo: string | null;
   references: string | null;
+}
+
+/** What the server has after an upload. */
+interface Uploaded {
+  /** The new copy (not known when the server does not tell and cannot search). */
+  uid: number | undefined;
+  uidvalidity: number;
+  /** Copies with the same Message-ID that another PC wrote. */
+  others: FetchedLike[];
 }
 
 const copyKey = (accountId: string, messageId: string) => `${accountId}\n${messageId}`;
@@ -615,7 +616,10 @@ export class ComposeService implements DraftsApi {
         }
       })();
     }
-    this.repo.upsertDraft({ ...mine, server_folder_id: folder.id, local_message_pk: row.id });
+    // The row holds the text we show, unless a sync put another version there while the body was loaded.
+    const same = cur !== null && cur.uid === row.uid && cur.size === row.size && rowKey(cur) === rowKey(row);
+    this.repo.upsertDraft({ ...mine, server_folder_id: folder.id, local_message_pk: same ? row.id : null });
+    this.repo.addKnownCopies(draftId, this.wordsOf(row));
     return draft;
   }
 
@@ -763,6 +767,7 @@ export class ComposeService implements DraftsApi {
       // The server copy may be in the list already (synced earlier): take that row over.
       const known = this.ctx.messages
         .serverRowsByMessageId(folder.id, d.message_id)
+        .filter((r) => this.isKnown(this.knownCopies(d), this.ctx.messages.row(r.id)!))
         .sort((a, b) => b.uid - a.uid)[0];
       pk = known?.id ?? null;
     }
@@ -899,19 +904,26 @@ export class ComposeService implements DraftsApi {
         await this.build(content, account, d.message_id, d.in_reply_to, d.references_h),
         content.bcc,
       );
-      const uid = await session.run('user', async (c) => {
+      const exact = this.exactSizes(d.account_id);
+      const mark = uploadMark(raw, exact);
+      const known = this.knownCopies(d).add(markWord(mark));
+      this.repo.addKnownCopies(draftId, known); // before the upload: its answer may get lost
+      const up = await session.run('user', async (c): Promise<Uploaded> => {
         const res = await c.append(folder.path, raw, ['\\Draft', '\\Seen'], new Date());
-        const keep = res ? (res as { uid?: number }).uid : undefined;
-        await c.mailboxOpen(folder.path);
+        let uid = res ? (res as { uid?: number }).uid : undefined;
+        const uidvalidity = Number((await c.mailboxOpen(folder.path)).uidValidity);
         const same = (await c.search({ header: { 'message-id': d.message_id } }, { uid: true })) || [];
-        const old = same.filter((u) => u !== keep);
-        // Without UIDPLUS we cannot tell which copy is new: keep the highest UID.
-        const newest = same.length > 0 ? Math.max(...same) : undefined;
-        const drop = keep === undefined ? old.filter((u) => u !== newest) : old;
+        const copies = await sortCopies(c, uidvalidity, same.filter((u) => u !== uid), known, exact);
+        if (uid === undefined && same.length > 0) {
+          // Without UIDPLUS we cannot tell which copy is new: the last one that looks like it, or just the last one.
+          const alike = same.filter((u) => copies.marks.get(u) === mark);
+          uid = Math.max(...(alike.length > 0 ? alike : same));
+        }
+        const drop = copies.ours.filter((u) => u !== uid);
         if (drop.length > 0) await c.messageDelete(toSequenceSet(drop), { uid: true });
-        return keep ?? newest;
+        return { uid, uidvalidity, others: copies.others.filter((m) => m.uid !== uid) };
       });
-      this.finishPush(d, rev, folder.id, uid, uploadMark(raw));
+      this.finishPush(d, rev, folder.id, up, mark, known);
       void session.syncFolderById(folder.id, 'background').catch(() => undefined);
     } catch (e) {
       const cur = this.repo.draft(draftId);
@@ -957,12 +969,21 @@ export class ComposeService implements DraftsApi {
   }
 
   /** The server has save number `rev`: link the local row to it and clear the "waiting" mark. */
-  private finishPush(d: DraftStateRow, rev: number, folderId: number, uid: number | undefined, mark: string): void {
+  private finishPush(d: DraftStateRow, rev: number, folderId: number, up: Uploaded, mark: string, known: Set<string>): void {
+    const { uid } = up;
+    if (uid !== undefined) known.add(uidWord(up.uidvalidity, uid));
     const cur = this.repo.draft(d.draft_id);
-    if (!cur) {
-      // Discarded or sent while the upload ran: take the copy we just made off the server again.
-      this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now());
+    if (!cur || cur.message_id !== d.message_id) {
+      // Discarded, sent, or given another Message-ID while the upload ran: take the copy we just made off the
+      // server again.
+      this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
       void this.purgeServerDrafts(d.account_id);
+      return;
+    }
+    if (up.others.length > 0) {
+      this.repo.addKnownCopies(d.draft_id, known);
+      this.rekeyDraft(this.repo.draft(d.draft_id)!);
+      this.listCopies(folderId, up.others);
       return;
     }
     const removed: number[] = [];
@@ -979,10 +1000,10 @@ export class ComposeService implements DraftsApi {
         pk = account && content ? this.showLocal(cur, content, account, { id: folderId }, 'saving') : null;
       }
       if (uid !== undefined && pk !== null) {
-        // Older copies are gone from the server now. A row at the new UID (a sync may have added
+        // Older copies of ours are gone from the server now. A row at the new UID (a sync may have added
         // it already) is a second row for the same draft.
         for (const r of this.ctx.messages.serverRowsByMessageId(folderId, cur.message_id)) {
-          if (r.id !== pk) {
+          if (r.id !== pk && this.isKnown(known, this.ctx.messages.row(r.id)!)) {
             this.ctx.messages.deleteById(r.id);
             removed.push(r.id);
           }
@@ -995,6 +1016,8 @@ export class ComposeService implements DraftsApi {
         this.ctx.messages.relocate(pk, folderId, uid);
       }
       this.repo.setUploadMark(d.draft_id, mark);
+      // The older ones are deleted. (Some servers change the size of a message: then only the UID tells.)
+      if (uid !== undefined) this.repo.setKnownCopies(d.draft_id, [markWord(mark), uidWord(up.uidvalidity, uid)]);
       const clean = this.repo.markClean(d.draft_id, rev, folderId);
       if (!clean) this.repo.setServerFolder(d.draft_id, folderId);
       if (pk !== null) {
@@ -1136,7 +1159,8 @@ export class ComposeService implements DraftsApi {
         continue;
       }
       if (!row?.message_id) continue;
-      if (this.repo.hasTombstone(row.account_id, row.message_id)) {
+      const order = this.repo.tombstone(row.account_id, row.message_id);
+      if (order && (order.known === null || this.isKnown(order.known, row))) {
         // A copy of a draft that was sent or thrown away: not shown, and deleted on the server.
         this.ctx.messages.deleteById(id);
         removed.push(id);
@@ -1145,9 +1169,16 @@ export class ComposeService implements DraftsApi {
       }
       for (const d of this.repo.draftsByMessageId(row.account_id, row.message_id)) {
         // (`local_message_pk` can be this very id although the row is new: when the row it meant is gone, SQLite
-        // gives its id to the next one. So the id proves nothing here; `server_mark` tells whose copy it is.)
-        if (d.server_dirty === 1) {
-          // Our newer text has not reached the server yet: the server copy is an older version.
+        // gives its id to the next one. So the id proves nothing here; see knownCopies for whose copy it is.)
+        const ours = this.isKnown(this.knownCopies(d, id), row);
+        const shown = this.localRow(d);
+        const older = d.server_mark && d.server_mark !== this.markOfRow(row) && shown !== null && shown.id !== id;
+        if (d.server_dirty === 1 && !ours && d.content_json !== null) {
+          // Another PC saved it, and our newer text has not reached the server yet: two drafts.
+          this.ctx.log.info({ draftId: d.draft_id }, 'a draft was changed on another device and here');
+          this.rekeyDraft(d);
+        } else if (ours && (d.server_dirty === 1 || older)) {
+          // An older version of our text (it goes with the next upload).
           this.ctx.messages.deleteById(id);
           removed.push(id);
         } else {
@@ -1157,7 +1188,7 @@ export class ComposeService implements DraftsApi {
             this.ctx.messages.deleteById(oldRow.id);
             this.ctx.hub.changed({ folderIds: [folderId], removed: [oldRow.id] });
           }
-          if (d.server_mark && d.server_mark === markOf(row.size, row.date_ms)) {
+          if (ours) {
             this.repo.setLocalRow(d.draft_id, id); // our own upload, listed again
           } else {
             // Another PC saved it: open it from the server from now on. A window that still shows our old
@@ -1182,6 +1213,48 @@ export class ComposeService implements DraftsApi {
     }
     if (removed.length > 0) this.ctx.folders.recomputeCounts(folderId);
     return removed;
+  }
+
+  // ---------- copies on the server: ours, or of another PC (see draftCopies.ts) ----------
+
+  /** Exchange may tell a size that is only an estimate: there the date must do. */
+  private exactSizes(accountId: string): boolean {
+    return this.ctx.accounts.get(accountId)?.provider !== 'outlook';
+  }
+
+  private markOfRow(row: MessageRow): string {
+    return markOf(this.exactSizes(row.account_id) ? row.size : null, row.date_ms);
+  }
+
+  private wordsOf(row: MessageRow): string[] {
+    const uidvalidity = this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null;
+    return row.uid > 0 ? [uidWord(uidvalidity, row.uid), markWord(this.markOfRow(row))] : [];
+  }
+
+  private isKnown(known: ReadonlySet<string>, row: MessageRow): boolean {
+    return this.wordsOf(row).some((w) => known.has(w));
+  }
+
+  /** The copies this text replaces. `notRow`: a row that was just added, so our draft cannot be linked to it. */
+  private knownCopies(d: DraftStateRow, notRow?: number): Set<string> {
+    const cur = this.repo.draft(d.draft_id) ?? d;
+    const out = new Set((cur.known_copies ?? '').split(' ').filter(Boolean));
+    if (cur.server_mark) out.add(markWord(cur.server_mark));
+    const row = this.localRow(d);
+    // (Its size and date are those of the text here, so only the UID counts.)
+    if (row && row.id !== notRow && row.uid > 0) out.add(this.wordsOf(row)[0]!);
+    return out;
+  }
+
+  /** Copies another PC wrote: list the ones that a sync does not find by itself (it was there and left them out). */
+  private listCopies(folderId: number, copies: FetchedLike[]): void {
+    const folder = this.ctx.folders.row(folderId);
+    const missed = copies.filter((m) => m.uid < (folder?.uidnext ?? 0) && this.ctx.messages.idAt(folderId, m.uid) === null);
+    if (!folder || missed.length === 0) return;
+    const { added } = upsertFetched(this.ctx, folder, missed);
+    this.ctx.folders.recomputeCounts(folderId);
+    this.ctx.hub.changed({ folderIds: [folderId], added });
+    this.ctx.log.info({ folderId, found: added.length }, 'a draft of another device is listed again');
   }
 
   private isReleasedCopy(row: MessageRow): boolean {
@@ -1214,6 +1287,8 @@ export class ComposeService implements DraftsApi {
   /**
    * This draft goes on as a message of its own: the message with its Message-ID was or may have been sent,
    * and mail servers drop a second one with the same ID. The copy on the server is replaced.
+   * Also when another PC has saved a newer text of the same draft: that copy keeps the old Message-ID and is a
+   * draft of its own. Only our own copies are deleted.
    */
   private rekeyDraft(d: DraftStateRow): void {
     const account = this.ctx.accounts.get(d.account_id);
@@ -1221,10 +1296,16 @@ export class ComposeService implements DraftsApi {
     const messageId = generateMessageId(account.email);
     const row = this.localRow(d);
     const folder = this.ctx.folders.rowByRole(d.account_id, 'drafts');
+    const known = this.knownCopies(d);
     this.ctx.db.transaction(() => {
-      if (row) this.ctx.messages.replaceMessageId(row.id, messageId);
+      if (row) {
+        this.ctx.messages.replaceMessageId(row.id, messageId);
+        // Its copy on the server is deleted: the row has no place there until the upload.
+        if (row.uid > 0 && row.folder_id === folder?.id) this.ctx.messages.relocate(row.id, row.folder_id, -row.id);
+      }
       this.repo.upsertDraft({ ...d, message_id: messageId, server_folder_id: null, server_dirty: folder ? 1 : 0, rev: d.rev + 1 });
-      if (d.server_folder_id !== null || d.rev > 0) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now());
+      this.repo.setKnownCopies(d.draft_id, []);
+      if (d.server_folder_id !== null || d.rev > 0) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
       this.repo.releaseOldCopy(d.account_id, d.message_id);
     })();
     const next = this.repo.draft(d.draft_id)!;
@@ -1243,9 +1324,10 @@ export class ComposeService implements DraftsApi {
     // The server may hold a copy (also one that is still being uploaded or not linked yet): write
     // down that it must go, together with forgetting the draft, so a crash cannot separate them.
     const mayHaveCopy = d.server_folder_id !== null || d.rev > 0;
+    const known = this.knownCopies(d);
     this.ctx.db.transaction(() => {
       this.repo.deleteDraft(d.draft_id);
-      if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now());
+      if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
       this.repo.releaseOldCopy(d.account_id, d.message_id);
     })();
     if (mayHaveCopy) void this.purgeServerDrafts(d.account_id);
@@ -1292,19 +1374,22 @@ export class ComposeService implements DraftsApi {
       const folder = this.ctx.folders.rowByRole(accountId, 'drafts');
       const session = this.sessions.has(accountId) ? this.sessions.get(accountId) : null;
       if (!folder || !session || !session.isReady()) return; // offline: the next flush does it
-      const gone = await session.run('user', async (c) => {
-        await c.mailboxOpen(folder.path);
+      const { gone, others } = await session.run('user', async (c) => {
+        const uidvalidity = Number((await c.mailboxOpen(folder.path)).uidValidity);
         // (No answer is not "nothing there": the order to delete must stay then.)
         const uids = answered(await c.search({ header: { 'message-id': t.message_id } }, { uid: true }));
-        if (uids.length > 0 && this.repo.hasTombstone(accountId, t.message_id)) {
-          await c.messageDelete(toSequenceSet(uids), { uid: true });
+        const known = this.repo.tombstone(accountId, t.message_id)?.known;
+        const copies = known ? await sortCopies(c, uidvalidity, uids, known, this.exactSizes(accountId)) : { ours: uids, others: [] };
+        if (copies.ours.length > 0 && this.repo.hasTombstone(accountId, t.message_id)) {
+          await c.messageDelete(toSequenceSet(copies.ours), { uid: true });
         }
-        return uids.length;
+        return { gone: copies.ours.length, others: copies.others };
       });
       // An upload of a draft with this Message-ID may have started meanwhile (cleared the row).
       if (!this.pushRuns.has(copyKey(accountId, t.message_id))) {
         this.repo.clearTombstone(accountId, t.message_id);
       }
+      this.listCopies(folder.id, others);
       if (gone > 0) void session.syncFolderById(folder.id, 'background').catch(() => undefined);
     }
     await this.purgeOldCopies(accountId);

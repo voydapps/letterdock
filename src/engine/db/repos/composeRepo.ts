@@ -56,6 +56,8 @@ export interface DraftStateRow {
   check_mid?: string | null;
   /** 1 = found by the update to 0.7 without a row in any list. */
   lost?: number;
+  /** The copies on the server that this text replaces (migration 024, see smtp/draftCopies.ts). */
+  known_copies?: string | null;
 }
 
 /** The place of a server draft without a Message-ID that was opened here (migration 022). */
@@ -75,6 +77,11 @@ export interface ComposeFileRow {
   content_type: string;
   created_at: number;
 }
+
+/** More uploads than this without one that finished do not happen; the newest words count. */
+const MAX_WORDS = 60;
+const splitWords = (s: string | null | undefined): Set<string> => new Set((s ?? '').split(' ').filter(Boolean));
+const joinWords = (words: Iterable<string>): string => [...new Set(words)].slice(-MAX_WORDS).join(' ');
 
 export class ComposeRepo {
   constructor(private readonly db: Db) {}
@@ -157,10 +164,12 @@ export class ComposeRepo {
 
   upsertDraft(row: DraftStateRow): void {
     // `paused_send_at` is not part of a save: only setPausedSendAt() changes it.
-    const { paused_send_at: _p, server_mark: _s, check_mid: _c, lost: _l, ...rest } = row;
-    void [_p, _s, _c, _l];
+    const { paused_send_at: _p, server_mark: _s, check_mid: _c, lost: _l, known_copies: _k, ...rest } = row;
+    void [_p, _s, _c, _l, _k];
     const d = { ...rest, source_key: rest.source_key ?? null };
-    // A live draft owns its Message-ID again: no server copy of it may be deleted any more.
+    // A live draft owns its Message-ID again: no server copy of it may be deleted any more. The next upload
+    // replaces the copies that were to be deleted.
+    const known = this.tombstone(d.account_id, d.message_id)?.known;
     this.clearTombstone(d.account_id, d.message_id);
     this.db
       .prepare(
@@ -176,6 +185,7 @@ export class ComposeRepo {
            server_dirty=excluded.server_dirty, rev=excluded.rev, source_key=excluded.source_key`,
       )
       .run(d);
+    if (known) this.addKnownCopies(d.draft_id, known);
   }
 
   /**
@@ -229,6 +239,16 @@ export class ComposeRepo {
     this.db.prepare('UPDATE draft_state SET server_mark = ? WHERE draft_id = ?').run(mark, draftId);
   }
 
+  /** These copies on the server are ours too. */
+  addKnownCopies(draftId: string, words: Iterable<string>): void {
+    const cur = this.draft(draftId);
+    if (cur) this.setKnownCopies(draftId, [...splitWords(cur.known_copies), ...words]);
+  }
+
+  setKnownCopies(draftId: string, words: Iterable<string>): void {
+    this.db.prepare('UPDATE draft_state SET known_copies = ? WHERE draft_id = ?').run(joinWords(words), draftId);
+  }
+
   /** The origin of the text is settled: it is a normal draft from now on. */
   clearOrigin(draftId: string): void {
     this.db.prepare('UPDATE draft_state SET check_mid = NULL, lost = 0 WHERE draft_id = ?').run(draftId);
@@ -266,18 +286,28 @@ export class ComposeRepo {
   }
 
   // ---------- server copies still to delete ----------
-  addTombstone(accountId: string, messageId: string, at: number): void {
+  /** `known`: the copies to delete (see smtp/draftCopies.ts). A second order for the same draft adds to the first. */
+  addTombstone(accountId: string, messageId: string, at: number, known: Iterable<string>): void {
+    const cur = this.tombstone(accountId, messageId);
+    if (cur && cur.known === null) return; // all of them anyway
     this.db
-      .prepare('INSERT OR IGNORE INTO draft_tombstone (account_id, message_id, created_at) VALUES (?,?,?)')
-      .run(accountId, messageId, at);
+      .prepare(
+        `INSERT INTO draft_tombstone (account_id, message_id, created_at, known_copies) VALUES (?,?,?,?)
+         ON CONFLICT(account_id, message_id) DO UPDATE SET known_copies = excluded.known_copies`,
+      )
+      .run(accountId, messageId, at, joinWords([...(cur?.known ?? []), ...known]));
+  }
+
+  /** The order to delete copies of this draft, if there is one. `known` null: every copy (an old order). */
+  tombstone(accountId: string, messageId: string): { known: Set<string> | null } | null {
+    const r = this.db
+      .prepare('SELECT known_copies AS k FROM draft_tombstone WHERE account_id = ? AND message_id = ?')
+      .get(accountId, messageId) as { k: string | null } | undefined;
+    return r ? { known: r.k === null ? null : splitWords(r.k) } : null;
   }
 
   hasTombstone(accountId: string, messageId: string): boolean {
-    return (
-      this.db
-        .prepare('SELECT 1 FROM draft_tombstone WHERE account_id = ? AND message_id = ?')
-        .get(accountId, messageId) !== undefined
-    );
+    return this.tombstone(accountId, messageId) !== null;
   }
 
   clearTombstone(accountId: string, messageId: string): void {

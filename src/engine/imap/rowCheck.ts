@@ -59,13 +59,13 @@ function sameMail(row: MessageRow, h: HeaderInput, sameNumbers: boolean): boolea
   return h.messageId === null && sameNumbers && rowKey({ ...row, message_id: null }) === keyOf(h);
 }
 
-/** UIDs that may be the mail of this row, newest first. */
-async function candidates(client: ImapFlow, row: MessageRow, exists: number): Promise<number[]> {
+/** UIDs that may be the mail of this row, newest first. `ids`: all Message-IDs of the folder, read only when needed. */
+async function candidates(client: ImapFlow, row: MessageRow, ids: () => Promise<Map<string, number[]>>): Promise<number[]> {
   let uids: number[] | false | undefined;
   if (row.message_id) {
     uids = await client.search({ header: { 'message-id': row.message_id } }, { uid: true });
     stillConnected(client);
-    if (!uids) uids = await readIds(client, row.message_id, exists); // refused: not every server can do this
+    if (!uids) uids = [...((await ids()).get(row.message_id) ?? [])]; // refused: not every server can do this
   } else {
     // (The day of a mail depends on the time zone of the server.)
     const day = { since: new Date(row.internal_ms - DAY_MS), before: new Date(row.internal_ms + 2 * DAY_MS) };
@@ -74,13 +74,14 @@ async function candidates(client: ImapFlow, row: MessageRow, exists: number): Pr
   return uids.sort((a, b) => b - a);
 }
 
-/** The slow way to find a Message-ID: read the ones of the whole folder. */
-async function readIds(client: ImapFlow, messageId: string, exists: number): Promise<number[]> {
-  const out: number[] = [];
+/** The slow way to find a Message-ID: read the wanted ones from the list of the whole folder. */
+async function readIds(client: ImapFlow, wanted: Set<string | null>, exists: number): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>();
   let seen = 0;
   for await (const m of client.fetch('1:*', { uid: true, envelope: true }, { uid: true })) {
     seen++;
-    if (m.envelope?.messageId === messageId) out.push(m.uid);
+    const id = m.envelope?.messageId;
+    if (id && wanted.has(id)) out.set(id, [...(out.get(id) ?? []), m.uid]);
   }
   stillConnected(client);
   if (seen === 0 && exists > 0) throw noAnswer(); // refused as well
@@ -123,6 +124,8 @@ export async function checkStoredRows(
     ).map((r) => r.id),
   );
   const unsaved: MessageRow[] = [];
+  let list: Promise<Map<string, number[]>> | null = null;
+  const ids = () => (list ??= readIds(client, new Set(lost.map((r) => r.message_id)), mb.exists));
   for (const row of lost) {
     if (own.has(row.id)) {
       unsaved.push(row); // shows text that only this PC has: the upload gives it its new place
@@ -130,7 +133,7 @@ export async function checkStoredRows(
     }
     let to: Found | undefined;
     if (mb.exists > 0) {
-      for (const part of chunk(await candidates(client, row, mb.exists), FETCH_BATCH)) {
+      for (const part of chunk(await candidates(client, row, ids), FETCH_BATCH)) {
         const found = await headersOf(client, folder, part);
         to = part.map((u) => found.get(u)).find((f) => f && keyOf(f.header) === rowKey(row));
         if (to) break;

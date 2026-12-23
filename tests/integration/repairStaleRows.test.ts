@@ -371,11 +371,11 @@ describe('pinned and snoozed mail after a repair', () => {
     await boot({ gmailLayout: true, folders: { 'All Mail': [old('Older', 3), old('Third', 3)] } });
     const all = await waitFor('All Mail', () => h.engine.ctx.folders.rowByRole(acc, 'all'));
     await waitFor('online', () => h.engine.sessions.statuses()[0]?.state === 'online');
+    expect(h.engine.ctx.folders.syncState(all.id)!.uidnext).toBeNull(); // not synced by itself
     await call('sync.folder', { folderId: all.id }); // the user looked into it once
     await waitFor('rows', () => h.folderMessages(all.id).length === 2);
     for (const m of h.folderMessages(all.id)) await pin(m.id);
     await closeWithBackup();
-    expect(all.uidnext).toBeNull(); // not synced by itself
     await imap!.expunge('All Mail', uidOf('All Mail', 'Third'));
     await repairAndStart();
     await waitFor('checked', () => pinnedOf('all').length === 1);

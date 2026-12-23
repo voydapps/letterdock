@@ -632,14 +632,22 @@ const Row = memo(function Row({
             {row.protected ? <Icon name="person" /> : null}
             <span className="snd-nm">{name}</span>
             {row.protected && !narrow ? <span className="snd-hint">You write to them</span> : null}
+            {/* In two-line rows the choice stands beside the name: the second line is for the numbers. */}
+            {narrow && choice ? <span className="snd-hint">{choice}</span> : null}
           </span>
-          <span className="snd-l2">
-            {narrow
-              ? [received, `${num(row.neverOpened)} never opened`, last, choice]
-                  .filter(Boolean)
-                  .join(' · ')
-              : [row.address, canMove].filter(Boolean).join(' · ')}
-          </span>
+          {narrow ? (
+            <span className="snd-l2">
+              {[received, `${num(row.neverOpened)} never opened`, last]
+                .filter(Boolean)
+                .join(' · ')}
+            </span>
+          ) : (
+            // A long line cuts the address, never the number.
+            <span className="snd-l2 split">
+              <span className="snd-addr">{row.address}</span>
+              {canMove ? <span className="snd-move">· {canMove}</span> : null}
+            </span>
+          )}
         </button>
       </span>
       <span role="gridcell" className="c-mail">

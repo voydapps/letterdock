@@ -220,6 +220,9 @@ describe('the Senders page', () => {
     await mount(SendersPage);
     await until(() => !!$('.snd-scroll .snd-row'), 'rows');
     const grid = $('[role=grid]')!;
+    // A long second line cuts the address, never the number: they are two parts.
+    expect($('.snd-scroll .snd-addr')!.textContent).toContain('@');
+    expect($('.snd-scroll .snd-move')!.textContent).toMatch(/[\d,]+ can move to Trash/);
     await click(button('Select all senders shown'));
     await until(() => text().includes('1 person you write to was not selected.'), 'note');
     expect([...useSenders.getState().ticked.keys()]).not.toContain('ana@rossi.example');

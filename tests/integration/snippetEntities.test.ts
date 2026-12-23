@@ -158,3 +158,12 @@ for (const how of ['refused', 'cut'] as const) {
     }
   });
 }
+
+it('the backfill forgets the notes of mail that is gone', async () => {
+  const { h } = await boot();
+  await settle();
+  const db = h.engine.ctx.db;
+  db.prepare("INSERT INTO kv (k, v) VALUES ('snippet_again:999999', '1')").run();
+  h.engine.sessions.readSnippetsAgain();
+  await waitFor('forgotten', () => db.prepare("SELECT 1 FROM kv WHERE k LIKE 'snippet_again:%'").get() === undefined);
+});

@@ -51,17 +51,18 @@ export class SnippetRepair {
     private readonly onReadAgain: () => void = () => undefined,
   ) {}
 
-  start(): void {
+  /** `delayMs`: the start of the app and the first list go first. */
+  start(delayMs = 0): void {
     this.stopped = false;
-    this.ctx.messages.tidySnippetsToReadAgain();
     if (getKv(this.ctx, CODES_DONE) === '1' && getKv(this.ctx, DONE) === '1') return;
-    this.finished = this.run().catch((e: unknown) => {
+    this.finished = this.run(delayMs).catch((e: unknown) => {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snippet repair failed');
     });
   }
 
-  private async run(): Promise<void> {
-    await this.pause(0);
+  private async run(delayMs: number): Promise<void> {
+    await this.pause(delayMs);
+    if (this.stopped) return;
     if (getKv(this.ctx, CODES_DONE) !== '1') await this.repairCodes();
     if (!this.stopped && getKv(this.ctx, DONE) !== '1') await this.repairBodies();
   }

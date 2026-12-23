@@ -1298,6 +1298,7 @@ export class AccountSession {
         }
         if (this.stopped) return;
       }
+      this.ctx.messages.tidySnippetsToReadAgain();
     } catch (e) {
       // E.g. the engine is shutting down. The backfill is best effort.
       this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'snippet backfill failed');

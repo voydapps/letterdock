@@ -79,6 +79,8 @@ export interface EngineOptions {
   prefetchPauseMs?: number;
   /** Test-only: wait after the start before older mail is counted for the Senders page (default 20000). */
   senderFillDelayMs?: number;
+  /** Test-only: wait after the start before the one-time repair of list snippets (default 5000). */
+  snippetRepairDelayMs?: number;
   /** Messages per batch when rules run on a folder (default 500). */
   rulesBatchSize?: number;
   /** What Windows says about the network when the engine starts (default: online). */
@@ -548,7 +550,7 @@ export function createEngine(opts: EngineOptions): Engine {
       phase('pinMute', () => pinMute.start());
       phase('snooze', () => snooze.start());
       phase('threadBackfill', () => threadBackfill.start());
-      phase('snippetRepair', () => snippetRepair.start());
+      phase('snippetRepair', () => snippetRepair.start(opts.snippetRepairDelayMs ?? 5000));
       phase('senders', () => senders.start(opts.senderFillDelayMs));
       // One-time learning from the headers that are already stored (runs in small chunks).
       phase('contactsBackfill', () => {

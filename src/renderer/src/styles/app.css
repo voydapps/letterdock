@@ -843,6 +843,16 @@ svg.i.fill {
     clip-path: inset(50%);
   }
 }
+/* With the "..." button there, the count needs more room before it can show. */
+@container list (max-width: 450px) {
+  .lhead:has(.sclear) .cnt-note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 /* Search results with the "..." menu in a smaller list: "Clear" moves into the menu so the title stays whole. */
 @container list (max-width: 379px) {
   .lhead .btn.sclear {

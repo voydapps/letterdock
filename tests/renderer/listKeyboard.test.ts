@@ -154,6 +154,25 @@ describe('list from the keyboard', () => {
   });
 });
 
+describe('search results from the keyboard', () => {
+  it('keeps date headings out of the Tab order and folds them from its own menu', async () => {
+    const s = await screen('stay');
+    const { MenuHost } = await import('../../src/renderer/src/components/ui');
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () => root.render(createElement(MenuHost)));
+    await act(async () => s.list.setState({ search: { query: 'x', accountId: null, parsedFilters: [], totalApprox: 7, coverage: { messagesIndexed: 7, bodiesIndexed: 7 }, serverAdded: null }, searchSort: 'date' }));
+    await s.wait();
+    const heads = [...document.querySelectorAll<HTMLElement>('button.ghead')];
+    expect(heads.length).toBeGreaterThan(0);
+    expect(heads.every((h) => h.tabIndex === -1)).toBe(true);
+    await s.click(document.querySelector('.lhead [aria-label="More list actions"]')!);
+    const items = [...document.querySelectorAll('[role=menu] .mi')].map((e) => e.textContent);
+    expect(items).toEqual(['Collapse all dates', 'Clear search']);
+  });
+});
+
 describe('tip in the empty reading pane', () => {
   it('shows the next one at each start, with the keys of the chosen style', async () => {
     localStorage.clear();

@@ -1007,6 +1007,11 @@ export class MessageRepo {
     return r?.id ?? null;
   }
 
+  /** A draft goes on under another Message-ID. */
+  replaceMessageId(id: MessageId, messageIdHeader: string): void {
+    this.db.prepare('UPDATE message SET message_id = ? WHERE id = ?').run(messageIdHeader, id);
+  }
+
   /** Give a row that has no Message-ID one. */
   setMessageId(id: MessageId, messageIdHeader: string): void {
     this.db.prepare('UPDATE message SET message_id = ? WHERE id = ? AND message_id IS NULL').run(messageIdHeader, id);

@@ -125,12 +125,6 @@ export class ScheduledService implements SchedulerApi {
 
   // ---------- SchedulerApi (used by the compose code and the sessions) ----------
 
-  protectedTokens(): Set<string> {
-    const out = new Set<string>();
-    for (const r of this.repo.list()) for (const t of this.tokensOf(r)) out.add(t);
-    return out;
-  }
-
   onOutboxFinished(
     outboxId: number,
     scheduledId: number | undefined,

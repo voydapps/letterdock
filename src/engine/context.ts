@@ -222,8 +222,6 @@ export type SendPoint = 'beforeConnect' | 'handedOver' | 'accepted' | 'marked' |
 
 /** The send-later scheduler, as the compose code sees it (implemented by ScheduledService). */
 export interface SchedulerApi {
-  /** Picked files that scheduled messages still need (the cleanup must keep them). */
-  protectedTokens(): Set<string>;
   /**
    * A message that came from a scheduled send is finished for the schedule: 'sent', 'failed' for good, or
    * 'unclear' (it may have been sent). The last two wait in the Outbox for the user.
@@ -303,6 +301,8 @@ export interface EngineContext {
   sendRetryDelaysMs?: number[];
   /** Waits between two looks into the Sent folder for a message that may have been sent. */
   sentCheckDelaysMs?: number[];
+  /** Wait before an Outbox step that broke off (a full disk) is looked at again. Default 60000. */
+  outboxRetryMs?: number;
   /** Test-only: called at the named points of a send, so a test can stop the process exactly there. */
   sendCheckpoint?: (point: SendPoint) => Promise<void> | void;
   /** Test-only: extra CA certificate trusted for SMTP TLS. Never set in production. */
@@ -319,6 +319,8 @@ export interface EngineContext {
   prefetchStartDelayMs?: number;
   /** Pause between two background downloads of one account. Default 250. */
   prefetchGapMs?: number;
+  /** An account is about to be removed (written down first: older backups still hold its data). */
+  onAccountRemoving?: (accountId: string) => void;
   /** An account was removed: older backups that still hold its data are replaced. */
   onAccountRemoved?: () => void;
   /** Pause of an account after a server rate-limit answer. Default 10 minutes. */

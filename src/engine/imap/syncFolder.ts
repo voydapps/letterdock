@@ -45,6 +45,7 @@ const HEADER_QUERY = {
 export async function fetchHeaders(client: ImapFlow, uids: number[]): Promise<FetchedLike[]> {
   if (uids.length === 0) return [];
   const rows = await client.fetchAll(toSequenceSet(uids), HEADER_QUERY, { uid: true });
+  stillConnected(client);
   return rows as unknown as FetchedLike[];
 }
 
@@ -97,6 +98,21 @@ function upsertFetched(
     }
   }
   return r;
+}
+
+/**
+ * imapflow answers `false` when a search was refused or the connection broke. That is not "no messages":
+ * taken as an empty list it would remove the folder's mail from this PC, or mark it as completely read.
+ */
+export function answered(found: number[] | false | undefined): number[] {
+  if (Array.isArray(found)) return found;
+  throw noAnswer();
+}
+const noAnswer = () => Object.assign(new Error('the server did not answer'), { code: 'NoConnection' });
+
+/** The same for FETCH: on a connection that is gone it ends without a row and without an error. */
+function stillConnected(client: ImapFlow): void {
+  if (client.usable === false || client.mailbox === false) throw noAnswer();
 }
 
 function emptyResult(kind: SyncResult['kind']): SyncResult {
@@ -164,7 +180,7 @@ async function initialSync(
 ): Promise<SyncResult> {
   const res = emptyResult('initial');
   const since = new Date(ctx.now() - syncDays * 86_400_000);
-  const found = mb.exists > 0 ? (await client.search({ since }, { uid: true })) || [] : [];
+  const found = mb.exists > 0 ? answered(await client.search({ since }, { uid: true })) : [];
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
   const picks = pickInitialUids(found, max);
   let done = 0;
@@ -283,7 +299,7 @@ async function incrementalSync(
           modseq: m.modseq?.toString() ?? null,
         }));
         flagUpdates = diffFlags(local, remote);
-        const all = (await client.search({ uid: `${oldest}:*` }, { uid: true })) || [];
+        const all = answered(await client.search({ uid: `${oldest}:*` }, { uid: true }));
         serverUids = new Set(all);
         usedCondstore = true;
       } catch (e) {
@@ -306,6 +322,8 @@ async function incrementalSync(
       );
     }
   }
+  // Nothing is removed, and no cursor moves on, with an answer that is not complete.
+  stillConnected(client);
   if (flagUpdates.length > 0) {
     res.updated.push(...ctx.messages.applyFlags(folder.id, flagUpdates));
   }
@@ -359,7 +377,7 @@ export async function loadOlder(
     // Folder changed under us; a normal sync will purge and restart.
     return { fetched: 0, reachedStart: false };
   }
-  const older = (await client.search({ uid: `1:${oldest - 1}` }, { uid: true })) || [];
+  const older = answered(await client.search({ uid: `1:${oldest - 1}` }, { uid: true }));
   const picks = pickInitialUids(older, OLDER_PAGE);
   let fetched = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {

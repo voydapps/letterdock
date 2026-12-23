@@ -93,6 +93,15 @@ describe('Notifier', () => {
     expect(toasts).toHaveLength(1);
   });
 
+  it('a new message is announced although a deleted one had the same id', async () => {
+    const { n, toasts, fire } = setup();
+    n.newMail('a1', [msg(1)]);
+    await fire();
+    n.newMail('a1', [msg(1, { messageIdHeader: '<other@x>', subject: 'Another mail' })]);
+    await fire();
+    expect(toasts).toHaveLength(2);
+  });
+
   it('respects the settings: off, muted account, hidden preview, silent', async () => {
     const off = setup({ enabled: false });
     off.n.newMail('a1', [msg(1)]);

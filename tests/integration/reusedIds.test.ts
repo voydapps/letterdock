@@ -41,12 +41,16 @@ async function replaceFirst(accountId: string, firstRowId: number, secondId: str
   const row = h!.engine.ctx.messages.row(firstRowId);
   const server = imap!.mailbox('INBOX').messages.find((m) => String(m.raw).includes('Subject: First'));
   if (server) await imap!.expunge('INBOX', server.uid);
+  // Ask for the sync: these tests are about ids, not about how fast the server announces a change.
+  const sync = () => void h!.engine.sessions.get(accountId).syncFolderById(h!.folderByRole(accountId, 'inbox').id).catch(() => undefined);
+  sync();
   await waitFor('first is gone here', () => {
     // A row that waits for the server (moved, offline) is removed by hand: a sync would do it later.
     if (row && h!.engine.sessions.statuses()[0]?.state !== 'online') h!.engine.ctx.messages.deleteById(firstRowId);
     return h!.engine.ctx.messages.row(firstRowId) === null;
   });
   imap!.deliver('INBOX', mail('Second', secondId));
+  sync();
   const second = await waitFor('second arrived', () => h!.inboxMessages(accountId).find((m) => m.subject === 'Second'));
   expect(second.id).toBe(firstRowId); // the point of this file
   return second;

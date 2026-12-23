@@ -49,6 +49,13 @@ export interface DraftStateRow {
   paused_send_at?: number | null;
   /** Fingerprint of the message behind source_message_pk (its id can be used again for another mail). */
   source_key?: string | null;
+  // The next three are not part of a save (migration 023); they have their own setters.
+  /** Size and date of the copy we uploaded last (see uploadMark). */
+  server_mark?: string | null;
+  /** Restored from a backup: the Message-ID it had. In Sent = it was sent since then. */
+  check_mid?: string | null;
+  /** 1 = found by the update to 0.7 without a row in any list. */
+  lost?: number;
 }
 
 /** The place of a server draft without a Message-ID that was opened here (migration 022). */
@@ -150,8 +157,8 @@ export class ComposeRepo {
 
   upsertDraft(row: DraftStateRow): void {
     // `paused_send_at` is not part of a save: only setPausedSendAt() changes it.
-    const { paused_send_at: _paused, ...rest } = row;
-    void _paused;
+    const { paused_send_at: _p, server_mark: _s, check_mid: _c, lost: _l, ...rest } = row;
+    void [_p, _s, _c, _l];
     const d = { ...rest, source_key: rest.source_key ?? null };
     // A live draft owns its Message-ID again: no server copy of it may be deleted any more.
     this.clearTombstone(d.account_id, d.message_id);
@@ -216,6 +223,38 @@ export class ComposeRepo {
 
   setServerFolder(draftId: string, folderId: number): void {
     this.db.prepare('UPDATE draft_state SET server_folder_id = ? WHERE draft_id = ?').run(folderId, draftId);
+  }
+
+  setUploadMark(draftId: string, mark: string | null): void {
+    this.db.prepare('UPDATE draft_state SET server_mark = ? WHERE draft_id = ?').run(mark, draftId);
+  }
+
+  /** The origin of the text is settled: it is a normal draft from now on. */
+  clearOrigin(draftId: string): void {
+    this.db.prepare('UPDATE draft_state SET check_mid = NULL, lost = 0 WHERE draft_id = ?').run(draftId);
+  }
+
+  /** Clean drafts with nothing to upload, last saved before `ms` (see ComposeService.tidyDrafts). */
+  quietDrafts(ms: number, accountId?: string): DraftStateRow[] {
+    return this.db
+      .prepare(
+        `SELECT * FROM draft_state WHERE updated_at < ? AND (server_dirty = 0 OR content_json IS NULL)
+           AND (? IS NULL OR account_id = ?)`,
+      )
+      .all(ms, accountId ?? null, accountId ?? null) as DraftStateRow[];
+  }
+
+  /** Every picked file that a draft, an Outbox row or a scheduled message names, also in a damaged row. */
+  referencedTokens(): Set<string> {
+    const out = new Set<string>();
+    const rows = this.db
+      .prepare(
+        `SELECT content_json AS j FROM draft_state WHERE content_json IS NOT NULL
+         UNION ALL SELECT meta_json FROM outbox WHERE meta_json IS NOT NULL UNION ALL SELECT meta_json FROM scheduled_send`,
+      )
+      .iterate() as IterableIterator<{ j: string }>;
+    for (const { j } of rows) for (const m of j.matchAll(/file:[0-9a-f-]{36}/g)) out.add(m[0]);
+    return out;
   }
 
   setPausedSendAt(draftId: string, at: number | null): void {

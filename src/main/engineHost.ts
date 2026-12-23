@@ -63,8 +63,13 @@ export class EngineHost {
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
   /** The engine was up at least once in this run. */
   private wasUp = false;
+  /** The engine of this moment has answered its start. */
+  private up = false;
   /** A question about the database is on screen. */
   private asking = false;
+  /** The engine could not start while a question was on screen. */
+  private missed: DbProblem | null = null;
+  private closing: Promise<void> | null = null;
   private readonly watchdog: EngineWatchdog;
 
   constructor(private readonly opts: EngineHostOptions) {
@@ -87,6 +92,7 @@ export class EngineHost {
   private spawn(isRestart: boolean, recovery?: DbRecovery): void {
     const child = utilityProcess.fork(this.opts.entry, [], { serviceName: 'mail-engine' });
     this.child = child;
+    this.up = false;
     const peer = new RpcPeer(
       (msg) => child.postMessage(msg),
       (ch, p) => this.fromEngine(child, ch, p),
@@ -126,6 +132,8 @@ export class EngineHost {
         over();
         if (child !== this.child) return;
         this.wasUp = true;
+        this.up = true;
+        this.missed = null;
         if (late) this.ready = Promise.resolve();
         open();
         if (this.opts.watchdog && !this.stopping) this.watchdog.start();
@@ -157,12 +165,19 @@ export class EngineHost {
 
   /** Ask the user, then start the engine again the way they chose. */
   private async askAboutDb(problem: DbProblem, running: boolean): Promise<void> {
-    if (this.asking || this.stopping) return;
+    if (this.stopping) return;
+    if (this.asking) {
+      if (!running) this.missed = problem;
+      return;
+    }
     this.asking = true;
+    let next: DbProblem | null = null;
     try {
       // An engine that could not start is of no use, and it may hold the file.
       if (!running) await this.killAndWait();
       const d = await this.opts.onDbProblem(problem, running);
+      if (d.action === 'later' && !this.up) next = this.missed;
+      this.missed = null;
       if (this.stopping || d.action === 'quit' || d.action === 'later') return;
       if (running) {
         await this.finishWork();
@@ -172,6 +187,8 @@ export class EngineHost {
       this.spawn(true, d.action === 'recover' ? d.recovery : undefined);
     } finally {
       this.asking = false;
+      // "Later" was meant for an engine that works. Without one there is no later: ask what to do now.
+      if (next) void this.askAboutDb(next, false);
     }
   }
 
@@ -192,6 +209,7 @@ export class EngineHost {
     this.watchdog.stop();
     const child = this.child;
     const peer = this.peer;
+    this.up = false;
     this.child = null;
     this.peer = null;
     this.ready = Promise.reject(makeError('INTERNAL', 'The mail database is not ready yet.', { retryable: true }));
@@ -226,6 +244,7 @@ export class EngineHost {
         ? closingError()
         : makeError('INTERNAL', 'The mail engine stopped. Restarting.', { retryable: true }),
     );
+    this.up = false;
     this.child = null;
     this.peer = null;
     if (this.stopping) return;
@@ -256,9 +275,14 @@ export class EngineHost {
 
   /**
    * Let the engine finish and close its database, then end its process; after `limitMs` it is ended
-   * anyway. Never fails: the database is safe either way, the next start goes on from there.
+   * anyway. Never fails: the database is safe either way, the next start goes on from there. A second call
+   * (Windows signs out while the user quits) joins the first.
    */
-  async shutdown(limitMs: number): Promise<void> {
+  shutdown(limitMs: number): Promise<void> {
+    return (this.closing ??= this.close(limitMs));
+  }
+
+  private async close(limitMs: number): Promise<void> {
     this.stopping = true; // its exit is no crash any more
     this.watchdog.stop();
     if (this.restartTimer) clearTimeout(this.restartTimer);

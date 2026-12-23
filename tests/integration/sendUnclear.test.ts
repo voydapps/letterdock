@@ -189,6 +189,54 @@ describe('trouble after the server said yes', () => {
   });
 });
 
+describe('the disk is full in the middle of a send (R8)', () => {
+  /** The next `times` writes of an Outbox row that match fail like a full disk. */
+  function full(h: Harness, times: number, when: (p: Record<string, unknown>) => boolean): void {
+    const repo = (h.engine.compose as unknown as { repo: { updateOutbox(id: number, p: Record<string, unknown>): void } }).repo;
+    const real = repo.updateOutbox.bind(repo);
+    repo.updateOutbox = (id, p) => {
+      if (times > 0 && when(p)) {
+        times--;
+        throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+      }
+      real(id, p);
+    };
+    (h.engine.ctx as { outboxRetryMs?: number }).outboxRetryMs = 150;
+  }
+
+  it('the server refused it for now, and that cannot be written down: tried again, sent once', async () => {
+    const { h, acc } = await boot();
+    full(h, 1, (p) => p['state'] === 'queued');
+    smtp!.dropConnections();
+    h.engine.ctx.secrets.getCredential = (() => {
+      const real = h.engine.ctx.secrets.getCredential.bind(h.engine.ctx.secrets);
+      let first = true;
+      return async (id: string, f?: boolean) => {
+        if (first) {
+          first = false;
+          throw Object.assign(new Error('connect'), { code: 'ECONNREFUSED' });
+        }
+        return real(id, f);
+      };
+    })();
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('sent', () => smtp!.mails.length === 1);
+    await waitFor('outbox empty', async () => (await outbox(h)).length === 0);
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+  });
+
+  it('no answer from the server, and that cannot be written down: the user is asked a moment later', async () => {
+    const { h, acc } = await boot();
+    full(h, 1, (p) => p['maybe_sent'] === 1);
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('asks', async () => (await outbox(h)).some((o) => o.maybeSent));
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+  });
+});
+
 describe('damaged Outbox rows', () => {
   it('are set aside, visible, deletable, and do not stop the others', async () => {
     const { h, acc } = await boot({ settings: { undoSendDelayMs: 1500 } });

@@ -1,6 +1,6 @@
 // Windows notifications for new mail and sign-in problems (ARCHITECTURE section 8).
 // Pure logic: Electron's Notification and the window are injected, so it can be tested.
-import type { AppSettings, MessageHeader, MessageId } from '../shared/ipc';
+import type { AppSettings, MessageHeader } from '../shared/ipc';
 import { messageKey } from '../shared/messageKey';
 import { TEST_TOAST_CONTEXT, type ToastContext } from './toast';
 import { capLine, mailLines } from './toastText';
@@ -55,7 +55,8 @@ const MAX_REMEMBERED = 5000;
 export class Notifier {
   private buffers = new Map<string, MessageHeader[]>();
   private canArchive = new Map<string, boolean>();
-  private shown = new Set<MessageId>();
+  /** By fingerprint: the id of a deleted message is given to a later one. */
+  private shown = new Set<string>();
   private lastAuth = new Map<string, number>();
   private readonly setTimer: (fn: () => void, ms: number) => unknown;
   private readonly now: () => number;
@@ -74,10 +75,10 @@ export class Notifier {
   newMail(accountId: string, messages: MessageHeader[], archiveAvailable = false): void {
     if (!this.allowed(accountId) || this.d.isMainFocused()) return;
     this.canArchive.set(accountId, archiveAvailable);
-    const fresh = messages.filter((m) => !this.shown.has(m.id) && !m.seen);
+    const fresh = messages.filter((m) => !this.shown.has(contextOf(m).key) && !m.seen);
     if (fresh.length === 0) return;
     for (const m of fresh) {
-      this.shown.add(m.id);
+      this.shown.add(contextOf(m).key);
       if (this.shown.size > MAX_REMEMBERED) this.shown.delete(this.shown.values().next().value!);
     }
     const buf = this.buffers.get(accountId);

@@ -197,11 +197,14 @@ export class FolderRepo {
       );
   }
 
-  /** Reset sync cursors (UIDVALIDITY change). */
+  /**
+   * Reset sync cursors (UIDVALIDITY change). The old UIDVALIDITY stays until the first sync is done: the UIDs of
+   * the rows that are left belong to it, and nothing may take them for UIDs of now.
+   */
   resetSyncState(id: FolderId): void {
     this.db
       .prepare(
-        `UPDATE folder SET uidvalidity=NULL, uidnext=NULL, highestmodseq=NULL, server_exists=NULL, last_sync_at=NULL,
+        `UPDATE folder SET uidnext=NULL, highestmodseq=NULL, server_exists=NULL, last_sync_at=NULL,
            oldest_synced_uid=NULL, history_complete=0 WHERE id=?`,
       )
       .run(id);

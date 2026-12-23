@@ -72,6 +72,8 @@ export interface EngineOptions {
   prefetchStartDelayMs?: number;
   /** Test-only: pause between two background downloads of one account (default 250). */
   prefetchGapMs?: number;
+  /** Test-only: wait before the check for missing mail starts (default 15000). */
+  gapCheckDelayMs?: number;
   /** Test-only: pause of an account after a server rate-limit answer (default 10 minutes). */
   prefetchPauseMs?: number;
   /** Test-only: wait after the start before older mail is counted for the Senders page (default 20000). */
@@ -156,6 +158,7 @@ export function createEngine(opts: EngineOptions): Engine {
     prefetchStartDelayMs: opts.prefetchStartDelayMs,
     prefetchGapMs: opts.prefetchGapMs,
     prefetchPauseMs: opts.prefetchPauseMs,
+    gapCheckDelayMs: opts.gapCheckDelayMs,
     rulesBatchSize: opts.rulesBatchSize,
     connTimings: opts.connTimings,
     recentMoves: new Map(),

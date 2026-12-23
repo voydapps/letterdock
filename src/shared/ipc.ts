@@ -1884,6 +1884,11 @@ export type AppEvent =
       reason: 'exists' | 'gone' | 'refused' | 'notEmpty';
       resolvedName?: string;
     }
+  /**
+   * Letterdock compared its folders with the server and downloaded mail that was missing here (every mail
+   * counted once, all accounts together). Show one quiet line; this mail raises no notification.
+   */
+  | { type: 'mail:found'; count: number }
   /** Conversations changed (new mail, move, flag, merge). Re-fetch these rows. */
   | { type: 'conversations:changed'; accountId: AccountId; threadIds: string[] }
   /** Scheduled messages changed (added, rescheduled, sent, held, ...). Re-fetch `scheduled.list` / `scheduled.count`. */

@@ -96,6 +96,10 @@ export function reportDroppedChanges(e: Dropped): void {
   );
 }
 
+/** The line after the check for mail that was missing on this PC. */
+export const foundMailText = (n: number): string =>
+  `Letterdock found ${n} ${n === 1 ? 'message that was' : 'messages that were'} missing.`;
+
 /** Message for the "Back online" toast. */
 export function backOnlineText(): string {
   const waiting = Object.values(useApp.getState().statuses).reduce((n, s) => n + (s.pendingCount ?? 0), 0);

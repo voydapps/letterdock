@@ -207,6 +207,122 @@ describe('the same draft on two PCs (R6)', () => {
     expect(rows(w)).toHaveLength(2);
   });
 
+  it('the same when the other PC saves while the sync after our upload is still running', async () => {
+    const w = await boot();
+    // The sync asks for new mail, for changed flags and for the list of all UIDs, in this order. Stop it
+    // after the first step: it did not see the new copy, but it will see that the old one is gone.
+    const hold = imap!.holdCommands(['UID FETCH'], (p) => p.attributes?.length === 3);
+    const req = await saved(w, 'TEXT-OLD');
+    await waitFor('sync stopped', () => hold.held() > 0);
+    await otherPcSaves(midOf(box('Drafts')[0]), 'TEXT-NEW');
+    hold.release();
+    await w.h.engine.sessions.get(w.accountId).syncFolderById(w.draftsId);
+    await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE</p>' });
+    await waitFor('uploaded', () => bodies('Drafts').includes('TEXT-MINE'));
+    await w.h.engine.compose.drain();
+    await quiet();
+    expect(bodies('Drafts')).toEqual(['TEXT-MINE', 'TEXT-NEW']);
+    expect(rows(w)).toHaveLength(2);
+  });
+
+  // The other PC saved, and this PC did not look into the Drafts folder since then.
+  for (const [name, plugins] of [
+    ['with UIDPLUS', DEFAULT_PLUGINS],
+    ['without UIDPLUS', DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS')],
+  ] as const) {
+    it(`not seen here yet, and saved here: both stay (${name})`, async () => {
+      const w = await boot({ plugins: [...plugins] });
+      const req = await saved(w, 'TEXT-OLD');
+      const mid = midOf(box('Drafts')[0]);
+      await otherPcSaves(mid, 'TEXT-NEW');
+      await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE</p>' });
+      await bothStay(w, mid);
+      // The next save replaces only our own copy.
+      await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE2</p>' });
+      await waitFor('replaced', () => bodies('Drafts').join() === 'TEXT-MINE2,TEXT-NEW');
+    });
+  }
+
+  it('a sync sees it while our newer text waits for its upload: both stay', async () => {
+    const w = await boot();
+    const req = await saved(w, 'TEXT-OLD');
+    const mid = midOf(box('Drafts')[0]);
+    w.h.engine.ctx.draftPushDelayMs = 60_000;
+    await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE</p>' });
+    await otherPcSaves(mid, 'TEXT-NEW');
+    w.h.engine.ctx.draftPushDelayMs = 0;
+    await w.h.engine.sessions.get(w.accountId).syncFolderById(w.draftsId);
+    await waitFor('listed', () => rows(w).length === 2);
+    await w.h.engine.compose.flush(w.accountId);
+    await bothStay(w, mid);
+  });
+
+  it('a copy that an older version of Letterdock had hidden here is listed again', async () => {
+    const w = await boot();
+    const req = await saved(w, 'TEXT-OLD');
+    const mid = midOf(box('Drafts')[0]);
+    await otherPcSaves(mid, 'TEXT-NEW');
+    // Up to 0.6 the sync took it for an old version of our text: not listed, and never asked for again.
+    w.h.engine.ctx.folders.saveSyncState(w.draftsId, { uidnext: imap!.mailbox('Drafts').uidnext });
+    await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE</p>' });
+    await bothStay(w, mid);
+  });
+
+  async function bothStay(w: World, theirMid: string): Promise<void> {
+    await waitFor('both', () => bodies('Drafts').join() === 'TEXT-MINE,TEXT-NEW');
+    await w.h.engine.compose.drain();
+    await quiet();
+    expect(bodies('Drafts')).toEqual(['TEXT-MINE', 'TEXT-NEW']);
+    expect(new Set(box('Drafts').map(midOf)).size).toBe(2);
+    expect(box('Drafts').some((r) => r.includes('TEXT-NEW') && midOf(r) === theirMid)).toBe(true);
+    expect(rows(w)).toHaveLength(2);
+    const texts = [];
+    for (const r of rows(w)) texts.push((await openRow(w, r.id)).html);
+    expect(texts.join()).toContain('TEXT-NEW');
+    expect(texts.join()).toContain('TEXT-MINE');
+  }
+
+  for (const how of ['sent', 'thrown away'] as const) {
+    for (const seen of [false, true]) {
+      it(`our text is ${how}, the newer one of the other PC ${seen ? 'was listed here in the same moment' : 'was not seen here yet'}: that one stays a draft`, async () => {
+        const w = await boot();
+        const req = await saved(w, 'TEXT-OLD');
+        await otherPcSaves(midOf(box('Drafts')[0]), 'TEXT-NEW');
+        const session = w.h.engine.sessions.get(w.accountId);
+        const listed = seen ? session.syncFolderById(w.draftsId) : null;
+        if (how === 'sent') {
+          await call(w.h, 'compose.send', req);
+          await waitFor('sent', () => smtp!.mails.length === 1);
+        } else await call(w.h, 'compose.discard', { draftId: req.draftId });
+        await listed;
+        await waitFor('order done', () => (w.h.engine.ctx.db.prepare('SELECT COUNT(*) AS n FROM draft_tombstone').get() as { n: number }).n === 0);
+        await w.h.engine.compose.drain();
+        await session.syncFolderById(w.draftsId);
+        await quiet(200);
+        expect(bodies('Drafts')).toEqual(['TEXT-NEW']);
+        expect(rows(w)).toHaveLength(1);
+        expect((await openRow(w, rows(w)[0]!.id)).html).toContain('TEXT-NEW');
+      });
+    }
+  }
+
+  it('an upload that arrived although its answer got lost is still known as ours: no second draft', async () => {
+    const w = await boot();
+    const append = imap!.raw.getCommandHandler('APPEND');
+    if (!append) throw new Error('no APPEND');
+    let n = 0;
+    imap!.raw.setCommandHandler('APPEND', (conn, parsed, data, callback) => {
+      if (n++ === 0) conn.socket?.destroy();
+      append(conn, parsed, data, callback);
+    });
+    await call(w.h, 'compose.saveDraft', await newReq(w, 'TEXT-ONE'));
+    await waitFor('uploaded again', () => n >= 2 && rows(w)[0]?.draftSync === 'saved');
+    await w.h.engine.compose.drain();
+    await quiet();
+    expect(bodies('Drafts')).toEqual(['TEXT-ONE']);
+    expect(rows(w)).toHaveLength(1);
+  });
+
   for (const [name, plugins] of [
     ['with UIDPLUS', DEFAULT_PLUGINS],
     ['without UIDPLUS', DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS')],

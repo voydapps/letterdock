@@ -6,6 +6,7 @@
 //   - every mail at most once: `cleanup_exempt` gets it in the transaction of the move. What the user moves into
 //     the Inbox or takes out of Trash is exempt too, also on another device when that can be seen, so mail that was
 //     brought back stays;
+//   - mail that was missing here and was found later (imap/gapCheck.ts) is left alone;
 //   - a new account waits until its Sent folder was read: before that nobody knows who the user writes to;
 //   - "too old" believes the clock only as far as the mail servers confirm it (SenderMail.safeNow);
 //   - "always to Trash" only takes mail that arrived after the choice was made;

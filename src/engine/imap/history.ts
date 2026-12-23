@@ -8,10 +8,9 @@ import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { attachmentDir } from '../messages/bodyCache';
-import { withoutLeaving } from './leaving';
-import { fetchedToHeader, type FetchedLike } from './parse';
+import type { FetchedLike } from './parse';
 import { chunk, FETCH_BATCH } from './syncDiff';
-import { addSnippets, answered, fetchHeaders, learnContacts } from './syncFolder';
+import { addSnippets, answered, fetchHeaders, learnContacts, upsertFetched } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** Most messages one widening fetches per folder (a very large window continues with "load older"). */
@@ -97,9 +96,7 @@ export async function widenFolder(
   for (const batch of chunk(picks, FETCH_BATCH)) {
     if (cancelled()) return fetched;
     const rows: FetchedLike[] = await fetchHeaders(client, batch);
-    const { added, updated } = ctx.messages.upsertHeaders(
-      withoutLeaving(ctx, folder, Number(mb.uidValidity), rows.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
-    );
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     fetched += added.length;
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);

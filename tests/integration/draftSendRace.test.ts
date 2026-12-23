@@ -138,21 +138,19 @@ describe('sending a draft leaves no copy in the server Drafts folder', () => {
 
   it('a copy that only shows up in a later sync is dropped too (never listed)', async () => {
     const { h, acc, drafts } = await boot();
+    const hold = imap!.holdCommands(['APPEND'], isDraftsAppend);
     const req = await newReq(h, acc.id, 'Late copy');
+    await call(h, 'compose.saveDraft', req);
+    await waitFor('upload in flight', () => hold.held() === 1);
     await net(h, false);
     await waitFor('offline', () => h.engine.sessions.statuses()[0]?.state === 'offline');
-    await call(h, 'compose.saveDraft', req);
     await call(h, 'compose.send', req);
     await waitFor('mail sent', () => smtp!.mails.length === 1);
     await waitFor('outbox empty', async () => (await call<OutboxItem[]>(h, 'outbox.list')).length === 0);
     await waitFor('delete written down', () => tombstones(h) === 1);
-    // An upload that the app lost track of (it ended on the server) appears with the same Message-ID.
-    const mid = /^Message-ID:\s*(<[^>]+>)/im.exec(String(smtp!.mails[0]!.raw ?? ''))?.[1];
-    expect(mid).toBeTruthy();
-    imap!.deliver('Drafts', {
-      raw: rawMessage({ subject: 'Late copy', messageId: mid!, from: 'me@example.com' }),
-      flags: ['\\Draft', '\\Seen'],
-    });
+    // The upload that the app lost track of ends on the server only now.
+    hold.release();
+    await waitFor('late copy', () => serverDrafts().length === 1);
     await net(h, true);
     await waitFor('copy deleted', () => serverDrafts().length === 0 && tombstones(h) === 0);
     await settle();
@@ -176,13 +174,8 @@ describe('sending a draft leaves no copy in the server Drafts folder', () => {
     imap!.dropConnections();
     await h.engine.shutdown();
     harnesses.splice(harnesses.indexOf(h), 1);
-    const mid = /^Message-ID:\s*(<[^>]+>)/im.exec(smtp!.mails[0]!.raw.toString())?.[1];
-    expect(mid).toBeTruthy();
-    imap!.deliver('Drafts', {
-      raw: rawMessage({ subject: 'Race restart', messageId: mid!, from: 'me@example.com' }),
-      flags: ['\\Draft', '\\Seen'],
-    });
-    expect(serverDrafts()).toHaveLength(1);
+    hold.release();
+    await waitFor('the copy the server kept', () => serverDrafts().length === 1);
 
     const h2 = await createHarness(imap!, { smtp: smtp!, ...first.extra });
     harnesses.push(h2);

@@ -15,10 +15,8 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
-import { withoutLeaving } from '../imap/leaving';
-import { fetchedToHeader } from '../imap/parse';
-import { uidsAreValid } from '../imap/findByMessageId';
-import { fetchHeaders, learnContacts } from '../imap/syncFolder';
+import { openUids } from '../imap/findByMessageId';
+import { fetchHeaders, learnContacts, upsertFetched } from '../imap/syncFolder';
 import { chunk } from '../imap/syncDiff';
 import { buildMatch, parseQuery, type ParsedQuery } from './queryParser';
 
@@ -351,7 +349,7 @@ export class SearchService {
     const mb = await c.mailboxOpen(folder.path, { readOnly: true });
     // Rows of a folder that is never synced (Gmail's All Mail) need its UIDVALIDITY, or a later move could not
     // notice that the folder was rebuilt.
-    const valid = uidsAreValid(this.ctx, folder, Number(mb.uidValidity));
+    const valid = await openUids(this.ctx, c, folder, mb);
     // A folder that was rebuilt on the server: its numbers belong to other mail until the next sync. (Before its
     // first sync there is nothing here that could be mixed up.)
     if (!valid && this.ctx.folders.syncState(folder.id)?.uidvalidity != null) return { ids: [], added: [] };
@@ -369,9 +367,7 @@ export class SearchService {
     const added: number[] = [];
     for (const part of chunk(missing, 100)) {
       const fetched = await fetchHeaders(c, part);
-      const res = this.ctx.messages.upsertHeaders(
-        withoutLeaving(this.ctx, folder, Number(mb.uidValidity), fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
-      );
+      const res = upsertFetched(this.ctx, folder, Number(mb.uidValidity), fetched);
       learnContacts(this.ctx, res.added);
       added.push(...res.added);
       ids.push(...res.added, ...res.updated);

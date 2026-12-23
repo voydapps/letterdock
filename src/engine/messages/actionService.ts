@@ -32,6 +32,7 @@ import type { SessionManager } from '../imap/sessionManager';
 import { rowKey } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import { fetchMails, isNeverSynced, uidsAreValid } from '../imap/findByMessageId';
+import { askGapCheck } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
 import { locate, moveMails, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
 import {
@@ -292,12 +293,6 @@ export class ActionService implements PendingOpsApi {
     };
   }
 
-  movingInto(accountId: string, folderId: FolderId): Set<number> {
-    const out = new Set<number>();
-    for (const o of this.queue.forAccount(accountId)) if (o.kind === 'move' && o.p.destFolderId === folderId) out.add(o.p.msgId);
-    return out;
-  }
-
   leaving(accountId: string, folderId: FolderId, uv: number, rows: readonly HeaderInput[]): Set<number> {
     const out = new Set<number>();
     const uids = new Set(rows.map((r) => r.uid));
@@ -311,7 +306,7 @@ export class ActionService implements PendingOpsApi {
     if (open.length === 0) return out;
     const byKey = new Map<string, number[]>();
     for (const r of rows) {
-      if (out.has(r.uid)) continue;
+      if (out.has(r.uid) || this.ctx.messages.idAt(folderId, r.uid) !== null) continue; // (a row is a mail that stays)
       const key = `${messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject })}|${r.dateMs}`;
       const l = byKey.get(key);
       if (l) l.push(r.uid);
@@ -631,9 +626,9 @@ export class ActionService implements PendingOpsApi {
    * from the server again.
    */
   private placeAt(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[]): void {
-    if (uv !== null && isNeverSynced(this.ctx, folder)) uidsAreValid(this.ctx, folder, uv);
     const known = this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
-    const at = uid !== null && (known === null || known === uv) ? uid : this.sameMailIn(folder.id, row);
+    const valid = known === uv || (uv !== null && isNeverSynced(this.ctx, folder) ? uidsAreValid(this.ctx, folder, uv) : known === null);
+    const at = uid !== null && valid ? uid : this.sameMailIn(folder.id, row);
     if (at === null) {
       this.ctx.messages.deleteById(row.id);
       removed.push(row.id);
@@ -681,7 +676,15 @@ export class ActionService implements PendingOpsApi {
     this.toFetch.clear();
     if (this.stopped) return;
     for (const [folderId, { accountId, mails }] of all) {
-      if (!this.canRun(accountId)) continue; // the sync after the next connect reads the folder
+      // (The next check for missing mail finds what this cannot read.)
+      const missed = () => {
+        const f = this.ctx.folders.row(folderId);
+        if (f && mails.some((m) => !this.hasMail(folderId, m))) askGapCheck(this.ctx, f);
+      };
+      if (!this.canRun(accountId)) {
+        missed();
+        continue;
+      }
       const session = this.sessions.get(accountId);
       const run = session
         .syncFolderById(folderId)
@@ -690,7 +693,10 @@ export class ActionService implements PendingOpsApi {
           const missing = folder ? mails.filter((m) => !this.hasMail(folder.id, m)) : [];
           if (folder && missing.length > 0) await session.run('sync', (c) => fetchMails(this.ctx, c, folder, missing));
         })
-        .catch((e) => this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'reading moved mail again failed'));
+        .catch((e) => {
+          this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'reading moved mail again failed');
+          if (!this.stopped) missed();
+        });
       this.reading.add(run);
       void run.then(() => this.reading.delete(run));
     }

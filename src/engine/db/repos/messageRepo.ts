@@ -566,6 +566,69 @@ export class MessageRepo {
     }));
   }
 
+  /** Rows of a folder that stand for a mail on the server. */
+  serverRows(folderId: FolderId): MessageRow[] {
+    return this.db.prepare('SELECT * FROM message WHERE folder_id = ? AND uid > 0 ORDER BY uid').all(folderId) as MessageRow[];
+  }
+
+  /** These rows have no place on the server for now (the placeholder of rows that are being moved). */
+  clearUids(ids: MessageId[]): void {
+    const upd = this.db.prepare('UPDATE message SET uid = -id WHERE id = ?');
+    for (const id of ids) upd.run(id);
+  }
+
+  /** Two rows turned out to be the same mail: pin and snooze of `from` go to `to`. */
+  passMarks(from: MessageId, to: MessageId): void {
+    const col = (c: string) => `${c} = COALESCE(${c}, (SELECT f.${c} FROM message f WHERE f.id = @from))`;
+    this.db
+      .prepare(`UPDATE message SET ${['pinned_at', 'snoozed_until', 'snooze_returned_at'].map(col).join(', ')} WHERE id = @to`)
+      .run({ from, to });
+  }
+
+  /**
+   * The mail of this row was found on the server under another UID. The row keeps its id, its marks and its
+   * conversation; the rest comes from the server (a draft has a new text under the same Message-ID). Flags
+   * are not touched: see applyFlags.
+   */
+  replaceHeader(id: MessageId, h: HeaderInput): void {
+    const cur = this.row(id);
+    if (!cur) return;
+    const sameContent = cur.size === h.size && cur.date_ms === h.dateMs && cur.subject === h.subject;
+    this.db
+      .prepare(
+        `UPDATE message SET uid=@uid, message_id=@messageId, in_reply_to=@inReplyTo, references_h=@references, thread_key=@threadKey,
+           subject=@subject, subject_norm=@subjectNorm, from_name=@fromName, from_addr=@fromAddr, to_json=@to, cc_json=@cc,
+           bcc_json=@bcc, reply_to_json=@replyTo, date_ms=@dateMs, internal_ms=@internalMs, size=@size, modseq=@modseq,
+           has_attachments=@hasAttachments, draft_sync=NULL WHERE id=@id`,
+      )
+      .run({
+        id,
+        uid: h.uid,
+        messageId: h.messageId,
+        inReplyTo: h.inReplyTo,
+        references: h.references,
+        threadKey: threadKey(h),
+        subject: h.subject,
+        subjectNorm: normalizeSubject(h.subject),
+        fromName: h.from?.name ?? null,
+        fromAddr: h.from?.address ?? null,
+        to: JSON.stringify(h.to),
+        cc: JSON.stringify(h.cc),
+        bcc: JSON.stringify(h.bcc),
+        replyTo: JSON.stringify(h.replyTo),
+        dateMs: h.dateMs,
+        internalMs: h.internalMs,
+        size: h.size,
+        modseq: h.modseq,
+        hasAttachments: h.hasAttachments ? 1 : 0,
+      });
+    if (!sameContent) {
+      this.db.prepare("UPDATE message SET snippet = '', snippet_checked = 0, body_tries = 0 WHERE id = ?").run(id);
+      this.evictBodies([id]); // also writes the search entry again
+    }
+    this.captureThreads([id]);
+  }
+
   applyFlags(
     folderId: FolderId,
     changes: { uid: number; flags: FlagSet; modseq?: string | null }[],
@@ -644,15 +707,17 @@ export class MessageRepo {
   }
 
   /**
-   * Delete every message of a folder (UIDVALIDITY reset), except `keep`: mail that is on its way into it and has
-   * no number there yet. Returns removed ids.
+   * Remove the mail of a folder from this PC. `keepOwn`: not what only this PC knows (pinned and snoozed mail,
+   * unsaved drafts, mail that is on its way into the folder); see imap/rowCheck.ts for what becomes of it.
    */
-  purgeFolder(folderId: FolderId, keep: ReadonlySet<MessageId> = new Set()): MessageId[] {
-    const ids = this.idsForFolder(folderId).filter((id) => !keep.has(id));
+  purgeFolder(folderId: FolderId, keepOwn = false): MessageId[] {
+    const own = `uid <= 0 OR pinned_at IS NOT NULL OR snoozed_until IS NOT NULL OR snooze_returned_at IS NOT NULL
+      OR id IN (SELECT local_message_pk FROM draft_state WHERE server_dirty = 1 AND local_message_pk IS NOT NULL)`;
+    const which = `folder_id = ?${keepOwn ? ` AND NOT (${own})` : ''}`;
+    const ids = this.db.prepare(`SELECT id FROM message WHERE ${which}`).pluck().all(folderId) as number[];
     longTask('empty folder', this.db.transaction(() => {
       this.captureThreads(ids);
-      const del = this.db.prepare('DELETE FROM message WHERE id = ?');
-      for (const id of ids) del.run(id);
+      this.db.prepare(`DELETE FROM message WHERE ${which}`).run(folderId);
       this.ftsDelete(ids);
     }));
     return ids;

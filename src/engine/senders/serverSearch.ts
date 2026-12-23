@@ -5,7 +5,7 @@ import type { AccountId, CleanupServerRes, FolderId } from '../../shared/ipc';
 import { toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import { searchUids, uidsAreValid } from '../imap/findByMessageId';
+import { openUids, searchUids } from '../imap/findByMessageId';
 import { withoutLeaving } from '../imap/leaving';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from '../imap/parse';
 import type { SessionManager } from '../imap/sessionManager';
@@ -72,7 +72,7 @@ export class ServerSearch {
   ): Promise<{ found: number; more: boolean }> {
     const mb = await c.mailboxOpen(this.ctx.pendingOps?.serverPath?.(folder) ?? folder.path, { readOnly: true });
     if (mb.exists === 0) return { found: 0, more: false };
-    if (!uidsAreValid(this.ctx, folder, Number(mb.uidValidity))) return { found: 0, more: false };
+    if (!(await openUids(this.ctx, c, folder, mb))) return { found: 0, more: false };
     const uids = new Set<number>();
     for (const address of wanted) {
       for (const u of await searchUids(c, { from: address })) uids.add(u);

@@ -1,0 +1,198 @@
+// Where the check for missing mail (imap/gapCheck.ts), the check of stored rows (imap/rowCheck.ts) and the clean-up
+// meet: mail that is found late is new to the user, and a move that is not over is no missing mail.
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { askGapCheck, gapStep, newGapWork, type GapAnswer } from '../../src/engine/imap/gapCheck';
+import { rowKey } from '../../src/engine/messages/identity';
+import type { AppEvent, CleanupLogRes, CleanupPreview, JobProgress, SenderChoiceValue } from '../../src/shared/ipc';
+import { KNOWN_PROVIDERS } from '../../src/shared/providers';
+import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
+import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
+
+const DAY = 86_400_000;
+const NEWS = 'news@shop.example';
+let server: FakeImapServer | null = null;
+let h: Harness | null = null;
+let acc = '';
+afterEach(async () => {
+  await h?.cleanup();
+  await server?.close().catch(() => undefined);
+  h = server = null;
+});
+
+const mail = (subject: string, daysAgo = 0, flags: string[] = []) => {
+  const at = new Date(Date.now() - daysAgo * DAY);
+  return { raw: rawMessage({ subject, messageId: `<${subject}@x>`, from: `News <${NEWS}>`, date: at }), internaldate: at, flags };
+};
+const call = <T>(ch: string, req?: unknown) => h!.engine.handle(ch, req) as Promise<T>;
+const folder = (path: string) => h!.folderByPath(acc, path).id;
+const db = () => h!.engine.ctx.db;
+/** Also pinned mail, which the page lists apart. */
+const rows = (path: string) =>
+  db().prepare('SELECT id, subject FROM message WHERE folder_id = ? AND flag_deleted = 0 ORDER BY uid').all(folder(path)) as { id: number; subject: string }[];
+const here = (path: string) => rows(path).map((m) => m.subject).sort();
+const on = (path: string) => server!.mailbox(path).messages.map((m) => /Subject: (.*)\r?\n/.exec(String(m.raw))![1]!).sort();
+const idOf = (path: string, subject: string) => rows(path).find((m) => m.subject === subject)!.id;
+const step = (path = 'INBOX', work = newGapWork()) =>
+  h!.engine.sessions.get(acc).run('background', (c) => gapStep(h!.engine.ctx, c, folder(path), () => 90, work));
+async function check(path = 'INBOX'): Promise<number> {
+  const work = newGapWork();
+  let r: GapAnswer;
+  while ((r = await step(path, work)) === 'more');
+  expect(r).toBe('done');
+  return work.found;
+}
+/** As if an older version had skipped this mail. `known`: it was seen here before, in another folder. */
+function lose(subject: string, known = false): void {
+  db().prepare('DELETE FROM message WHERE subject = ? AND folder_id = ?').run(subject, folder('INBOX'));
+  if (!known) db().prepare('DELETE FROM sender_mail WHERE mid LIKE ?').run(`<${subject}@x>%`);
+}
+async function boot(o: FakeImapOptions, account: object = {}): Promise<void> {
+  server = await startFakeImap(o);
+  h = await createHarness(server);
+  acc = (await h.addAccount(account)).id;
+  await waitFor('all folders synced', () => {
+    const f = h!.engine.ctx.folders.rowsForAccount(acc).filter((x) => x.role !== 'all');
+    return f.length > 5 && f.every((x) => x.uidnext !== null);
+  });
+  await waitForInboxCursors(h, [acc]);
+  await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+}
+const sent = () =>
+  waitFor('queue empty', async () => {
+    await h!.engine.actions.flush(acc);
+    return h!.engine.actions.count(acc) === 0;
+  });
+let n = 0;
+async function clean(o: object = {}): Promise<JobProgress> {
+  const jobId = `l${++n}`;
+  await call('cleanup.run', { jobId, addresses: [NEWS], includeProtected: false, ...o });
+  return waitFor('job finished', () => h!.events.find((e): e is AppEvent & { type: 'job:progress' } => e.type === 'job:progress' && e.jobId === jobId && e.finished));
+}
+const passAll = () => h!.engine.senders.choices.passAll();
+
+describe('mail that is found late', () => {
+  it.each<[string, SenderChoiceValue, string[]]>([
+    ['always to Trash', { mode: 'trash' }, ['Late', 'New', 'Old']],
+    ['keep only the newest', { mode: 'newest' }, ['Late', 'New']],
+    ['to Trash after some days', { mode: 'age', days: 7 }, ['Late', 'New']],
+  ])('the choice "%s" leaves it alone, today and later', async (_, choice, left) => {
+    await boot({ inbox: [mail('Old', 20), mail('Late', choice.mode === 'trash' ? 0 : 10), mail('New')] });
+    lose('Late');
+    await call('senderChoice.set', { addresses: [NEWS], choice });
+    expect(await check()).toBe(1);
+    await passAll();
+    await sent();
+    expect(here('INBOX')).toEqual(left);
+    // Not only for as long as the list of moved mail is kept.
+    db().exec('DELETE FROM cleanup_exempt WHERE by_user = 0');
+    await passAll();
+    expect(here('INBOX')).toEqual(left);
+  });
+
+  it.each([false, true])('a clean-up that was counted before does not take it (known from another folder: %s)', async (known) => {
+    await boot({ inbox: [mail('One'), mail('Late')] });
+    lose('Late', known);
+    const p = await call<CleanupPreview>('cleanup.preview', { addresses: [NEWS] });
+    expect(p.total).toBe(1);
+    await check();
+    expect(await clean({ asOf: p.asOf })).toMatchObject({ done: 1, total: 1 });
+    expect(here('INBOX')).toEqual(['Late']);
+    // The next one shows it, and takes it.
+    const next = await call<CleanupPreview>('cleanup.preview', { addresses: [NEWS] });
+    expect(next.total).toBe(1);
+    expect(await clean({ asOf: next.asOf })).toMatchObject({ done: 1 });
+  });
+});
+
+describe('moves and the check for missing mail', () => {
+  it('while a clean-up or its undo is not over, nothing is taken for missing; afterwards nothing is', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const held = server!.holdCommands(['UID MOVE']);
+    const end = await clean();
+    expect(end).toMatchObject({ done: 2 });
+    await waitFor('the move is with the server', () => held.held() > 0);
+    expect(await step()).toBe('later');
+    held.release();
+    await sent();
+    expect([await check(), await check('Trash')]).toEqual([0, 0]);
+
+    server!.loseAnswers(['UID MOVE']);
+    await call('messages.undo', { undoToken: end.undoToken });
+    if (h!.engine.actions.count(acc) > 0) expect(await step().catch(() => 'later')).toBe('later');
+    await sent();
+    await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+    expect([await check(), await check('Trash')]).toEqual([0, 0]);
+    expect([here('INBOX'), on('INBOX')]).toEqual([['One', 'Two'], ['One', 'Two']]);
+    expect((await call<CleanupLogRes>('cleanupLog.list', {})).items[0]).toMatchObject({ asked: 2, restored: 2, unsure: 0 });
+  });
+
+  it('mail that could not be read again after a move is looked for at the next check', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    await check();
+    const row = h!.engine.ctx.messages.row(idOf('INBOX', 'One'))!;
+    const open = () => (JSON.parse(db().prepare('SELECT v FROM kv WHERE k = ?').pluck().get(`gap_check:${folder('INBOX')}`) as string) as { open?: boolean }).open;
+    expect(open()).toBeUndefined();
+    await call('system.networkChanged', { online: false });
+    await waitFor('offline', () => h!.engine.sessions.statuses()[0]?.state === 'offline');
+    db().prepare('DELETE FROM message WHERE id = ?').run(row.id);
+    const f = h!.engine.ctx.folders.row(folder('INBOX'))!;
+    (h!.engine.actions as unknown as { fetchAgain(f: object, m: object): void }).fetchAgain(f, { accountId: acc, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size });
+    await waitFor('written down', () => open() === true);
+    askGapCheck(h!.engine.ctx, f); // (twice is fine)
+    await call('system.networkChanged', { online: true });
+    await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+    expect(await check()).toBe(1);
+    expect(here('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it.each(['first', 'last'])('of two mails that look the same the pinned one (%s) stays when the folder is rebuilt and the other one is on its way', async (which) => {
+    const twin = mail('Twin');
+    await boot({ inbox: [twin, mail('Old'), twin] });
+    const twins = rows('INBOX').filter((m) => m.subject === 'Twin').map((m) => m.id);
+    const [stays, goes] = which === 'first' ? twins : twins.reverse();
+    db().prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(stays!);
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000 });
+    await call('messages.apply', { messageIds: [goes!], action: { type: 'delete' } });
+    const again = server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw), flags: [] }));
+    server!.resetMailbox('INBOX', again);
+    await h!.engine.sessions.get(acc).syncFolderById(folder('INBOX'));
+    expect(here('INBOX')).toEqual(['Old', 'Twin']);
+    expect(h!.engine.ctx.messages.row(stays!)).toMatchObject({ pinned_at: 5, folder_id: folder('INBOX') });
+    server!.allowCommands();
+    await sent();
+    await h!.engine.sessions.get(acc).syncFolderById(folder('INBOX'));
+    expect([on('INBOX'), on('Trash')]).toEqual([['Old', 'Twin'], ['Twin']]);
+    expect(here('INBOX')).toEqual(['Old', 'Twin']);
+    expect(h!.engine.ctx.messages.row(stays!)).toMatchObject({ pinned_at: 5, folder_id: folder('INBOX') });
+  });
+});
+
+describe('a folder that is never synced (All Mail)', () => {
+  // For the engine this server is Gmail.
+  const gmail = KNOWN_PROVIDERS.find((p) => p.id === 'gmail')!;
+  beforeEach(() => void KNOWN_PROVIDERS.push({ ...gmail, imap: { ...gmail.imap, host: '127.0.0.1' } }));
+  afterEach(() => void KNOWN_PROVIDERS.pop());
+
+  it.each([false, true])('a pinned mail from a search keeps its pin and gets its new number when the folder was rebuilt (connection lost: %s)', async (lost) => {
+    const rest = [mail('Three'), mail('Two'), mail('One')];
+    await boot({ gmailLayout: true, omitFolders: ['Archive'], folders: { 'All Mail': [mail('One'), mail('Two'), mail('Three')] } }, { email: 'me@gmail.com' });
+    expect(h!.engine.ctx.folders.row(folder('All Mail'))!.uidnext).toBeNull();
+    const search = () => call('search.server', { query: 'from:news' }).catch(() => undefined);
+    await search();
+    await waitFor('found', () => here('All Mail').length === 3);
+    const id = idOf('All Mail', 'One');
+    db().prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id);
+    server!.resetMailbox('All Mail', rest);
+    if (lost) server!.dropConnections();
+    await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+    await waitFor('found again', async () => {
+      await search();
+      return here('All Mail').length === 3 && h!.engine.ctx.folders.row(folder('All Mail'))!.uidvalidity! > 1000;
+    });
+    const row = h!.engine.ctx.messages.row(id)!;
+    expect(row).toMatchObject({ pinned_at: 5, subject: 'One' });
+    const real = server!.mailbox('All Mail');
+    expect(String(real.messages.find((m) => m.uid === row.uid)!.raw)).toContain('Subject: One');
+    expect(h!.engine.ctx.folders.row(folder('All Mail'))!.uidvalidity).toBe(Number((real as unknown as { uidvalidity: number }).uidvalidity));
+  });
+});

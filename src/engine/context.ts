@@ -175,8 +175,6 @@ export interface PendingOpsApi {
     accountId: string,
     msgId: number,
   ): { path: string | null; uid: number | null; uv: number | null; sure: boolean; destPath: string | null; inFlight: boolean } | undefined;
-  /** Messages on their way into this folder: they have no number there yet. */
-  movingInto?(accountId: string, folderId: number): Set<number>;
   /** Which of these headers of a folder are mail whose move out of it waits (their uids). A move learns the new number. */
   leaving?(accountId: string, folderId: number, uv: number, rows: readonly HeaderInput[]): Set<number>;
   /** These folders are gone from the server; their rows are about to be removed. */
@@ -268,6 +266,8 @@ export interface SendersApi {
   afterSync(folder: FolderRow, res: { added: number[] }): Promise<void>;
   /** The user opened this message. */
   opened(row: MessageRow): void;
+  /** Mail that was missing here was just stored (imap/gapCheck.ts). Call it in the same step. */
+  foundLate(folder: FolderRow, ids: readonly number[]): void;
 }
 
 export interface EngineContext {
@@ -333,6 +333,10 @@ export interface EngineContext {
   prefetchStartDelayMs?: number;
   /** Pause between two background downloads of one account. Default 250. */
   prefetchGapMs?: number;
+  /** Wait before the check for missing mail starts (see imap/gapRunner.ts). Default 15000. */
+  gapCheckDelayMs?: number;
+  /** Pause between two steps of that check. Default 300. */
+  gapPauseMs?: number;
   /** An account is about to be removed (written down first: older backups still hold its data). */
   onAccountRemoving?: (accountId: string) => void;
   /** An account was removed: older backups that still hold its data are replaced. */

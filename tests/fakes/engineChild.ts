@@ -24,6 +24,7 @@ const engine = createEngine({
   imapTrustedCa: o.imapCa,
   smtpTrustedCa: o.smtpCa,
   prefetchStartDelayMs: 3_600_000,
+  gapCheckDelayMs: 3_600_000,
 });
 engine.ctx.draftPushDelayMs = 0;
 engine.ctx.sendCheckpoint = (point) => {

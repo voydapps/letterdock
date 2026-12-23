@@ -185,6 +185,13 @@ export class SenderMail {
     this.ctx.db.prepare('UPDATE sender_mail SET opened = 1 WHERE account_id = ? AND mid = ? AND opened = 0').run(r.account_id, oneMail(r));
   }
 
+  /** Found late: a clean-up that was counted before does not take it, also when the mail was known from another folder. */
+  foundLate(rows: MessageRow[]): void {
+    const now = this.nextStamp();
+    const upd = this.ctx.db.prepare('UPDATE sender_mail SET added_ms = ? WHERE account_id = ? AND mid = ?');
+    for (const r of rows) upd.run(now, r.account_id, oneMail(r));
+  }
+
   /** The server says these were read (on another device). Does not count for mail that we marked in bulk. */
   seenOnServer(rows: MessageRow[]): void {
     const upd = this.ctx.db.prepare('UPDATE sender_mail SET opened = 1 WHERE account_id = ? AND mid = ? AND opened = 0 AND quiet_read = 0');

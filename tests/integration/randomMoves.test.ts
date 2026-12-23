@@ -6,6 +6,8 @@
 //   - undo and the History report only what is true on the server;
 //   - at the end this PC and the server show the same.
 import { afterEach, expect, it } from 'vitest';
+import { gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
+import type { GapHost } from '../../src/engine/imap/gapRunner';
 import type { ApplyActionRes, CleanupLogRes, SelectionSnapshot, UndoRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
@@ -94,7 +96,11 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   const on = (path: string) => (srv.raw.getMailbox(path)?.messages ?? []).map((m) => ({ name: nameIn(m.raw), uid: m.uid, flags: m.flags }));
   const paths = () => ['INBOX', 'Projects', 'Shopping', 'Archive', TRASH, ...(all ? [all] : [])].filter((p) => srv.raw.getMailbox(p) !== undefined);
   const row = (path: string) => engine.ctx.folders.rowByPath(acc, path);
-  const rows = (path: string) => (row(path) ? h!.folderMessages(row(path)!.id) : []);
+  /** Also pinned mail, which the page lists apart. */
+  const rows = (path: string) =>
+    engine.ctx.db
+      .prepare('SELECT id, subject FROM message WHERE folder_id = ? AND flag_deleted = 0 ORDER BY date_ms DESC')
+      .all(row(path)?.id ?? -1) as { id: number; subject: string }[];
   const visible = (more: string[] = []) => ['INBOX', 'Projects', 'Shopping', ...more].flatMap((path) => rows(path).map((m) => ({ id: m.id, name: m.subject, path })));
   const whereOnServer = (name: string) => paths().filter((p) => on(p).some((m) => m.name === name));
 
@@ -120,6 +126,12 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     }
   };
   if (all) phone = setInterval(gmailRules, 5);
+
+  /** One step of the check for missing mail, as the app runs it. */
+  const gap = (path: string, work: GapWork): Promise<GapAnswer> =>
+    (engine.sessions.get(acc) as unknown as { gaps: { host: GapHost } }).gaps.host.step(row(path)!.id, (c) =>
+      gapStep(engine.ctx, c, row(path)?.id ?? -1, () => 90, work),
+    );
 
   // ---------- the work ----------
   const twoOfIt = new Set<string>();
@@ -253,6 +265,19 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       for (let i = 0; i < 20 && row('Shopping')?.id === f.id; i++) await new Promise((r) => setTimeout(r, 1)).then(inIt);
       await deleted;
     }],
+    [2, async () => {
+      const p = pick(['INBOX', 'Projects', TRASH]);
+      if (!online || !row(p)) return;
+      const work = newGapWork();
+      const run = gap(p, work).then((a) => say(`(missing mail in ${p}: ${a}, ${work.found} found)`), () => undefined);
+      if (rnd() < 0.5) await run;
+    }],
+    [1, async () => {
+      const m = pick(visible());
+      if (!m || m.path === 'Shopping') return;
+      say(`pin ${m.name}`);
+      engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(m.id);
+    }],
     [2, () => new Promise((r) => setTimeout(r, Math.floor(rnd() * 60)))],
   ];
   const wheel = actions.flatMap(([n, f]) => Array.from({ length: n }, () => f));
@@ -284,6 +309,15 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const show = (f: (p: string) => string[]) => Object.fromEntries(paths().map((p) => [p, f(p).sort()]));
       expect(show((p) => rows(p).map((m) => m.subject))).toEqual(show((p) => on(p).map((m) => m.name)));
     });
+
+    // Nothing is missing here, and the check for missing mail brings no second copy.
+    for (const p of paths()) {
+      if (p === all || !row(p) || row(p)!.uidnext === null) continue;
+      const work = newGapWork();
+      await waitFor(`${p} checked`, async () => (await gap(p, work).catch(() => 'later')) === 'done');
+      expect([p, 'missing', work.found]).toEqual([p, 'missing', 0]);
+      expect([p, rows(p).map((m) => m.subject).sort()]).toEqual([p, on(p).map((m) => m.name).sort()]);
+    }
 
     for (const [name, m] of mails) {
       const at = whereOnServer(name).filter((p) => p !== all);

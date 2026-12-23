@@ -1,4 +1,4 @@
--- 024: fast clean-up (DESIGN-SPEC 0.8): who sends mail, choices for their next mail, and a History with undo.
+-- 025: fast clean-up (DESIGN-SPEC 0.8): who sends mail, choices for their next mail, and a History with undo.
 --   Senders are exact addresses in lower case (a to z only, like COLLATE NOCASE).
 --   "mail key" (mid): the Message-ID (for mail without one 'k:' + its fingerprint, shared/messageKey.ts), the date
 --   and the size: two different mails can have the same Message-ID (a list copy and a direct copy).

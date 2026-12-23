@@ -184,6 +184,17 @@ export class SendersService implements SendersApi, ChangeWatcher {
     if (hits.length > 0) this.choices.exempt(hits, true);
   }
 
+  /** Mail that was missing here and was found later is not moved by the choices, now or on another day. */
+  foundLate(folder: FolderRow, ids: readonly number[]): void {
+    const rows = ids.map((id) => this.ctx.messages.row(id)).filter((r): r is MessageRow => r !== null);
+    if (rows.length === 0) return;
+    this.ctx.db.transaction(() => {
+      this.mail.foundLate(rows);
+      if (folder.role === 'inbox') this.choices.exempt(rows, true);
+    })();
+    this.tell();
+  }
+
   private inTrashOrSpam(r: MessageRow): boolean {
     if (!r.message_id) return false;
     this.binStmt ??= this.ctx.db

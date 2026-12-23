@@ -32,6 +32,7 @@ import { draftContent, outboxLink, outboxMeta, parseColumn } from '../db/json';
 import { ComposeRepo, type DraftStateRow, type OutboxRow } from '../db/repos/composeRepo';
 import type { MessageRow } from '../db/repos/messageRepo';
 import { mapNetworkError } from '../imap/errors';
+import { answered } from '../imap/syncFolder';
 import type { SessionManager } from '../imap/sessionManager';
 import { toSequenceSet } from '../imap/syncDiff';
 import { makeSnippet, safeFileName } from '../messages/bodyUtils';
@@ -1292,7 +1293,8 @@ export class ComposeService implements DraftsApi {
       if (!folder || !session || !session.isReady()) return; // offline: the next flush does it
       const gone = await session.run('user', async (c) => {
         await c.mailboxOpen(folder.path);
-        const uids = (await c.search({ header: { 'message-id': t.message_id } }, { uid: true })) || [];
+        // (No answer is not "nothing there": the order to delete must stay then.)
+        const uids = answered(await c.search({ header: { 'message-id': t.message_id } }, { uid: true }));
         if (uids.length > 0 && this.repo.hasTombstone(accountId, t.message_id)) {
           await c.messageDelete(toSequenceSet(uids), { uid: true });
         }

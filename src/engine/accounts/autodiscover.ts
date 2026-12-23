@@ -150,6 +150,25 @@ export async function discoverConfig(
 
 // ---------- real network deps ----------
 
+const MAX_REDIRECTS = 5;
+
+/**
+ * GET over https, also after every redirect. The address can hold the user's email address, and the answer decides
+ * where the password goes, so no step may be readable or changeable on the way. null = a redirect that is not allowed.
+ */
+export async function fetchHttpsOnly(url: string, signal: AbortSignal, get: typeof fetch = fetch): Promise<Response | null> {
+  let next = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (new URL(next).protocol !== 'https:') return null;
+    const res = await get(next, { signal, redirect: 'manual' });
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null;
+    if (location === null) return res;
+    await res.body?.cancel().catch(() => undefined);
+    next = new URL(location, next).href; // a broken address throws; the caller answers "nothing found"
+  }
+  return null;
+}
+
 export function makeNetworkDeps(timeoutMs = 4000, maxBytes = 256 * 1024): DiscoverDeps {
   return {
     async fetchText(url) {
@@ -157,8 +176,8 @@ export function makeNetworkDeps(timeoutMs = 4000, maxBytes = 256 * 1024): Discov
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
-        const res = await fetch(url, { signal: ctrl.signal, redirect: 'follow' });
-        if (!res.ok || !res.body) return null;
+        const res = await fetchHttpsOnly(url, ctrl.signal);
+        if (!res?.ok || !res.body) return null;
         const reader = res.body.getReader();
         const chunks: Uint8Array[] = [];
         let total = 0;

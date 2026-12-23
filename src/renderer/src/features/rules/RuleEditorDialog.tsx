@@ -63,7 +63,10 @@ function RuleEditorDialog({ request, onClose }: { request: RuleEditorRequest; on
   const [name, setName] = useState(initial.name);
   const [accountId, setAccountId] = useState<AccountId | null>(initial.accountId);
   const [matchMode, setMatchMode] = useState<'all' | 'any'>(initial.matchMode);
-  const [conditions, setConditions] = useState<RuleCondition[]>(initial.conditions);
+  const [conditions, setConditions] = useState<RuleCondition[]>(
+    // A rule whose conditions were damaged has none: start with an empty one.
+    initial.conditions.length > 0 ? initial.conditions : [{ field: 'from', value: '' }],
+  );
   const [moveOn, setMoveOn] = useState(!!initial.actions.moveToFolderId);
   const [folderId, setFolderId] = useState<number | null>(initial.actions.moveToFolderId ?? null);
   const [folderPath, setFolderPath] = useState<string | null>(initial.actions.moveToFolderPath ?? null);
@@ -92,7 +95,11 @@ function RuleEditorDialog({ request, onClose }: { request: RuleEditorRequest; on
     }
     return {
       name: name.trim(),
-      enabled: existing && existing.warning && folderId && folderId !== existing.actions.moveToFolderId ? true : initial.enabled,
+      enabled:
+        existing?.warning?.kind === 'damaged' ||
+        (existing && existing.warning && folderId && folderId !== existing.actions.moveToFolderId)
+          ? true
+          : initial.enabled,
       accountId,
       matchMode,
       conditions: conditions.map((c) => (c.field === 'hasAttachment' ? { field: c.field } : { field: c.field, value: (c.value ?? '').trim() })),

@@ -1,6 +1,6 @@
 // Pure parts of: message window, printing, mailto: handling, and the new IPC channels.
 import { describe, expect, it } from 'vitest';
-import { computeMailtoStatus, DEFAULT_APPS_URI, findMailtoArg } from '../../src/main/mailto';
+import { mayRegisterWithWindows, computeMailtoStatus, DEFAULT_APPS_URI, findMailtoArg } from '../../src/main/mailto';
 import {
   buildPrintDocument,
   printScale,
@@ -28,6 +28,14 @@ describe('findMailtoArg', () => {
   it('rejects control characters and huge values', () => {
     expect(findMailtoArg(['mailto:a@b.com\r\nBcc: evil@x.com'])).toBeNull();
     expect(findMailtoArg([`mailto:${'a'.repeat(9000)}@b.com`])).toBeNull();
+  });
+});
+
+describe('mayRegisterWithWindows', () => {
+  it('only an installed Letterdock with its normal data folder', () => {
+    expect(mayRegisterWithWindows({ isPackaged: true, dataDirOverride: undefined })).toBe(true);
+    expect(mayRegisterWithWindows({ isPackaged: true, dataDirOverride: 'C:\\Temp\\test' })).toBe(false);
+    expect(mayRegisterWithWindows({ isPackaged: false, dataDirOverride: undefined })).toBe(false);
   });
 });
 

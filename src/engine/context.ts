@@ -212,12 +212,27 @@ export interface DraftsApi {
   discardRow(messageId: number): Promise<void>;
 }
 
+/**
+ * The steps of a send, in order: before the connection; the whole message is with the server except for its
+ * end mark; the server said yes; that is written down; the work on this PC is done (draft gone, replied mark);
+ * the copy is in Sent.
+ */
+export type SendPoint = 'beforeConnect' | 'handedOver' | 'accepted' | 'marked' | 'settled' | 'copied';
+
 /** The send-later scheduler, as the compose code sees it (implemented by ScheduledService). */
 export interface SchedulerApi {
   /** Picked files that scheduled messages still need (the cleanup must keep them). */
   protectedTokens(): Set<string>;
-  /** A message that came from a scheduled send left the Outbox: sent (ok) or failed for good. */
-  onOutboxFinished(outboxId: number, scheduledId: number | undefined, ok: boolean, error?: AppError): void;
+  /**
+   * A message that came from a scheduled send is finished for the schedule: 'sent', 'failed' for good, or
+   * 'unclear' (it may have been sent). The last two wait in the Outbox for the user.
+   */
+  onOutboxFinished(
+    outboxId: number,
+    scheduledId: number | undefined,
+    result: 'sent' | 'failed' | 'unclear',
+    error?: AppError,
+  ): void;
   /**
    * The user cancelled a scheduled message's Outbox row ("Undo send" / remove): the schedule is over,
    * the message becomes a normal draft again. Returns that draft's id.
@@ -283,6 +298,10 @@ export interface EngineContext {
   actionRetryDelaysMs?: number[];
   /** Pauses before the automatic re-sends of a message that failed temporarily. */
   sendRetryDelaysMs?: number[];
+  /** Waits between two looks into the Sent folder for a message that may have been sent. */
+  sentCheckDelaysMs?: number[];
+  /** Test-only: called at the named points of a send, so a test can stop the process exactly there. */
+  sendCheckpoint?: (point: SendPoint) => Promise<void> | void;
   /** Test-only: extra CA certificate trusted for SMTP TLS. Never set in production. */
   smtpTrustedCa?: string | Buffer;
   /** Test-only: extra nodemailer transport options (e.g. a fixed port). */

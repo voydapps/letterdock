@@ -307,7 +307,6 @@ export function hasRemoteImages(html: string | null): boolean {
 }
 
 export { safeFileName } from '../../shared/fileName';
-export { isExecutableName } from '../../shared/safety';
 
 /**
  * SQL (SQLite) test for "the stored preview starts with a web address" (column `m.snippet`):

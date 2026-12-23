@@ -993,6 +993,11 @@ export class MessageRepo {
     return r?.id ?? null;
   }
 
+  /** Give a row that has no Message-ID one. */
+  setMessageId(id: MessageId, messageIdHeader: string): void {
+    this.db.prepare('UPDATE message SET message_id = ? WHERE id = ? AND message_id IS NULL').run(messageIdHeader, id);
+  }
+
   /** Rows of a folder with this RFC Message-ID header (used when a move gave no new UID). */
   idsByMessageId(folderId: FolderId, messageIdHeader: string): MessageId[] {
     return (

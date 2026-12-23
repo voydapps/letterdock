@@ -39,5 +39,14 @@ export function computeMailtoStatus(i: MailtoStatusInput): { registered: boolean
   };
 }
 
+/**
+ * May this run write to the user's Windows profile (mailto: handler, start at sign-in, notifications)? Only an installed
+ * Letterdock. Never a dev run, and never a packaged run with its own data folder (LETTERDOCK_DATA_DIR):
+ * that is a test, often of a build that is deleted afterwards, and the entry would point to nothing.
+ */
+export function mayRegisterWithWindows(i: { isPackaged: boolean; dataDirOverride: string | undefined }): boolean {
+  return i.isPackaged && !i.dataDirOverride;
+}
+
 /** The only address ever passed to shell.openExternal for the Default apps page. */
 export const DEFAULT_APPS_URI = 'ms-settings:defaultapps';

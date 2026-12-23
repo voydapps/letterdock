@@ -26,6 +26,7 @@ import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import { FolderOps } from '../folders/folderOps';
 import type { MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { rowKey } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import { clearCommandFailure, takeCommandFailure, type CommandFailure } from '../imap/connectionPool';
 import { isTransientRefusal } from '../imap/errors';
@@ -52,6 +53,8 @@ interface MoveEntry {
   destFolderId: FolderId;
   origUid: number;
   messageIdHeader: string | null;
+  /** Fingerprint of the message: its row id may belong to another mail later. */
+  key?: string;
   /** Where undo puts it back: the folder the user saw it in before this action. */
   restoreFolderId?: FolderId;
   /** The uid to use on the server (differs from `origUid` after a UIDVALIDITY remap). */
@@ -148,7 +151,8 @@ export class ActionService implements PendingOpsApi {
   }
 
   findMove(accountId: string, msgId: number) {
-    const op = this.queue.findAnyMove(accountId, msgId);
+    const row = this.ctx.messages.row(msgId);
+    const op = this.queue.findAnyMove(accountId, msgId, row ? { mid: row.message_id, key: rowKey(row) } : undefined);
     return op
       ? {
           srcFolderId: op.p.srcFolderId,
@@ -350,6 +354,7 @@ export class ActionService implements PendingOpsApi {
         this.queue.addFlag(r.account_id, {
           msgId: r.id,
           mid: r.message_id,
+          key: rowKey(r),
           folderId: r.folder_id,
           col: column,
           value,
@@ -432,7 +437,7 @@ export class ActionService implements PendingOpsApi {
     const restored: MessageId[] = [];
     const removed: MessageId[] = [];
     for (const op of ops) {
-      const row = this.ctx.messages.row(op.p.msgId);
+      const row = this.rowOf(op.p.msgId, op.p.mid, op.p.key);
       if (!row || row.folder_id !== folderId) {
         this.queue.remove(op);
         continue;
@@ -479,7 +484,7 @@ export class ActionService implements PendingOpsApi {
       let row = original;
       const visibleFolderId = original.folder_id;
       try {
-        const waiting = this.queue.findMove(row.account_id, row.id);
+        const waiting = this.queue.findMove(row.account_id, row.id, { mid: row.message_id, key: rowKey(row) });
         if (waiting) {
           row = this.restoreWaitingMove(row, waiting, restoredFolders, removedDups);
           restored.push(row.id);
@@ -556,6 +561,7 @@ export class ActionService implements PendingOpsApi {
           destFolderId: dest.id,
           origUid: row.uid,
           messageIdHeader: row.message_id,
+          key: rowKey(row),
           restoreFolderId: visibleFolderId !== src.id ? visibleFolderId : undefined,
         });
         groups.set(key, g);
@@ -577,6 +583,7 @@ export class ActionService implements PendingOpsApi {
           this.queue.addMove(e.accountId, {
             msgId: e.id,
             mid: e.messageIdHeader,
+            key: e.key,
             srcFolderId: g.src.id,
             destFolderId: g.dest.id,
             origUid: e.origUid,
@@ -593,6 +600,7 @@ export class ActionService implements PendingOpsApi {
           this.queue.addDelete(r.account_id, {
             msgId: r.id,
             mid: r.message_id,
+            key: rowKey(r),
             folderId: g.src.id,
             uv,
           });
@@ -710,12 +718,29 @@ export class ActionService implements PendingOpsApi {
     }
   }
 
-  /** The row an op is about; found again by Message-ID if its id is gone. */
-  private resolveRow(msgId: number, folderId: number, mid: string | null): MessageRow | null {
+  /**
+   * The row with this id, if it is still the remembered message. SQLite gives the id of a deleted row to
+   * the next new mail: a waiting change or an undo must never act on that one.
+   */
+  private rowOf(msgId: number, mid: string | null, key: string | undefined): MessageRow | null {
     const r = this.ctx.messages.row(msgId);
+    if (!r) return null;
+    if (key !== undefined ? rowKey(r) === key : r.message_id === mid) return r;
+    this.ctx.log.info({ messageId: msgId }, 'the message is gone and its id belongs to another mail; left alone');
+    return null;
+  }
+
+  /** Ids of the rows that are still the messages they were before the command. */
+  private stillThere(items: readonly { row: MessageRow }[]): MessageId[] {
+    return items.filter((i) => this.rowOf(i.row.id, i.row.message_id, rowKey(i.row))).map((i) => i.row.id);
+  }
+
+  /** The row an op is about; found again by Message-ID if its id is gone or was given to another mail. */
+  private resolveRow(p: { msgId: number; folderId: number; mid: string | null; key?: string }): MessageRow | null {
+    const r = this.rowOf(p.msgId, p.mid, p.key);
     if (r) return r;
-    if (mid) {
-      const id = this.ctx.messages.idsByMessageId(folderId, mid)[0];
+    if (p.mid) {
+      const id = this.ctx.messages.idsByMessageId(p.folderId, p.mid)[0];
       if (id !== undefined) return this.ctx.messages.row(id);
     }
     return null;
@@ -854,9 +879,12 @@ export class ActionService implements PendingOpsApi {
     this.queue.removeMany(ops);
     const folderIds = new Set<FolderId>();
     const removed: MessageId[] = [];
+    const keys = new Set<string | null>();
+    for (const o of ops) if ('msgId' in o.p) keys.add(o.p.key ?? o.p.mid);
     for (const id of rowIds) {
       const row = this.ctx.messages.row(id);
-      if (!row) continue;
+      // A sync may have removed the row while the command ran, and given its id to a new mail.
+      if (!row || !(keys.has(rowKey(row)) || keys.has(row.message_id))) continue;
       folderIds.add(row.folder_id);
       this.ctx.messages.deleteById(id);
       removed.push(id);
@@ -952,7 +980,7 @@ export class ActionService implements PendingOpsApi {
     const byFolder = new Map<FolderId, Item[]>();
     const lost: FlagOp[] = [];
     for (const op of ops) {
-      const row = this.resolveRow(op.p.msgId, op.p.folderId, op.p.mid);
+      const row = this.resolveRow(op.p);
       if (!row || row.uid <= 0) lost.push(op);
       else byFolder.set(row.folder_id, [...(byFolder.get(row.folder_id) ?? []), { op, row }]);
     }
@@ -996,7 +1024,7 @@ export class ActionService implements PendingOpsApi {
           toAppError(e),
           items.map((i) => i.row.id),
           () => {
-            const ids = items.map((i) => i.row.id);
+            const ids = this.stillThere(items);
             this.ctx.messages.setFlagColumn(ids, col, !value);
             this.ctx.folders.recomputeCounts(folderId);
             this.ctx.hub.changed({ folderIds: [folderId], updated: ids });
@@ -1035,7 +1063,7 @@ export class ActionService implements PendingOpsApi {
     const stale: MoveOp[] = [];
     const opOf = new Map<MoveEntry, MoveOp>();
     for (const op of ops) {
-      const row = this.ctx.messages.row(op.p.msgId);
+      const row = this.rowOf(op.p.msgId, op.p.mid, op.p.key);
       if (!row || row.folder_id !== dest.id) {
         stale.push(op); // the row changed in the meantime: nothing sensible to send
         continue;
@@ -1047,6 +1075,7 @@ export class ActionService implements PendingOpsApi {
         destFolderId: dest.id,
         origUid: op.p.origUid,
         messageIdHeader: op.p.mid,
+        key: op.p.key,
       };
       entries.push(e);
       opOf.set(e, op);
@@ -1123,7 +1152,7 @@ export class ActionService implements PendingOpsApi {
     const removed: MessageId[] = [];
     const unmapped: MoveEntry[] = [];
     for (const e of entries) {
-      const row = this.ctx.messages.row(e.id);
+      const row = this.rowOf(e.id, e.messageIdHeader, e.key);
       if (!row || row.folder_id !== dest.id) continue; // changed again meanwhile
       // A sync may have noticed the message in both places before we finished: drop the extras.
       for (const stale of this.ctx.messages.deleteByUids(src.id, [e.origUid])) removed.push(stale);
@@ -1163,7 +1192,7 @@ export class ActionService implements PendingOpsApi {
     const { src, dest, entries } = g;
     const removed: MessageId[] = [];
     for (const e of entries) {
-      const row = this.ctx.messages.row(e.id);
+      const row = this.rowOf(e.id, e.messageIdHeader, e.key);
       if (!row || row.folder_id !== dest.id) continue;
       const dup = this.ctx.messages.idAt(src.id, e.origUid);
       if (dup !== null && dup !== e.id) {
@@ -1191,7 +1220,7 @@ export class ActionService implements PendingOpsApi {
     const byFolder = new Map<FolderId, Item[]>();
     const lost: DeleteOp[] = [];
     for (const op of ops) {
-      const row = this.resolveRow(op.p.msgId, op.p.folderId, op.p.mid);
+      const row = this.resolveRow(op.p);
       if (!row || row.uid <= 0) lost.push(op);
       else byFolder.set(row.folder_id, [...(byFolder.get(row.folder_id) ?? []), { op, row }]);
     }
@@ -1245,7 +1274,7 @@ export class ActionService implements PendingOpsApi {
           toAppError(e),
           items.map((i) => i.row.id),
           () => {
-            const ids = items.map((i) => i.row.id);
+            const ids = this.stillThere(items);
             this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
             this.ctx.folders.recomputeCounts(folderId);
             this.ctx.hub.changed({ folderIds: [folderId], added: ids });
@@ -1317,9 +1346,10 @@ export class ActionService implements PendingOpsApi {
         toAppError(e),
         ids,
         () => {
-          this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
+          const back = this.stillThere(items);
+          this.ctx.messages.setFlagColumn(back, 'flag_deleted', false);
           this.ctx.folders.recomputeCounts(from.id);
-          this.ctx.hub.changed({ folderIds: [from.id], added: ids });
+          this.ctx.hub.changed({ folderIds: [from.id], added: back });
         },
         'delete',
       );
@@ -1378,7 +1408,7 @@ export class ActionService implements PendingOpsApi {
     const bySrc = new Map<FolderId, MessageId[]>();
     for (const e of rec.entries) {
       let id: MessageId | null = null;
-      const row = this.ctx.messages.row(e.id);
+      const row = this.rowOf(e.id, e.messageIdHeader, e.key);
       if (row && row.folder_id === e.destFolderId) id = row.id;
       else if (e.messageIdHeader) {
         // The id was lost (server gave no UID mapping): find it again by Message-ID.
@@ -1448,6 +1478,7 @@ export class ActionService implements PendingOpsApi {
     this.queue.addRaw(row.account_id, 'replied', {
       msgId: row.id,
       mid: row.message_id,
+      key: rowKey(row),
       folderId: row.folder_id,
       flag: kind === 'answered' ? '\\Answered' : '$Forwarded',
     });
@@ -1457,7 +1488,7 @@ export class ActionService implements PendingOpsApi {
   /** Set the Answered / Forwarded flag. Best effort: a final refusal just drops the mark. */
   private async execReplied(accountId: string, ops: RepliedOp[]): Promise<Outcome> {
     const op = ops[0]!;
-    const row = this.resolveRow(op.p.msgId, op.p.folderId, op.p.mid);
+    const row = this.resolveRow(op.p);
     const folder = row ? this.ctx.folders.row(row.folder_id) : null;
     if (!row || row.uid <= 0 || !folder) {
       this.dropOps(accountId, ops, [], null);

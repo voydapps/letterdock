@@ -48,6 +48,23 @@ export interface EngineInit {
   nativeBinding?: string;
 }
 
+/** What quitting now would leave behind. */
+export interface QuitInfo {
+  /** Scheduled messages that are due within 24 hours. */
+  scheduled: number;
+  /** Outbox messages whose account has no connection. */
+  waiting: number;
+  /** Outbox messages that can leave right away (undo delay, a retry) or are leaving now. */
+  ready: number;
+}
+
+export interface SendNowResult {
+  /** Still waiting in the Outbox. */
+  unsent: number;
+  /** Tried, and now failed or unclear: the user has to decide. */
+  failed: number;
+}
+
 export interface PreparedAttachment {
   path: string;
   filename: string;
@@ -59,6 +76,11 @@ export interface PreparedAttachment {
 export interface MainToEngineMethods {
   'engine.init': { req: EngineInit; res: void };
   'engine.settings': { req: AppSettings; res: void };
+  'quit.info': { req: void; res: QuitInfo };
+  /** Quitting: send what waits for its undo delay or a retry now, and wait `limitMs` at most. */
+  'quit.sendNow': { req: { limitMs: number }; res: SendNowResult };
+  /** Finish and close the database. The process is stopped after the answer (or after the limit). */
+  'engine.shutdown': { req: { limitMs: number }; res: void };
   'attachments.prepare': { req: { attachmentId: number }; res: PreparedAttachment };
   /** The raw message (RFC 822 bytes) and its subject, for "Save as .eml". Needs a connection. */
   'messages.sourceBytes': { req: { messageId: number }; res: { data: Uint8Array; subject: string } };
@@ -91,8 +113,13 @@ export interface MainToEngineMethods {
   };
   /** A button on a notification was pressed (Mark as read / Archive / Delete). */
   'notifications.action': {
-    req: { accountId: string; messageId: number; action: 'read' | 'archive' | 'delete' };
+    req: { accountId: string; messageId: number; key: string; action: 'read' | 'archive' | 'delete' };
     res: { done: boolean; undoToken?: string };
+  };
+  /** A notification was clicked: does this id still belong to the message it was about? */
+  'notifications.check': {
+    req: { accountId: string; messageId: number; key: string };
+    res: { same: boolean };
   };
   /** A .eml file read by main (3.14): the engine parses it and keeps the message under `token`. Rejects INVALID_INPUT with `details` = an EmlErrorCode. */
   'eml.open': {

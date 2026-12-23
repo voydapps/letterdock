@@ -272,6 +272,15 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     keepCopy();
   });
 
+  // Windows is about to sign out: there is no time for the 10 seconds below.
+  useEffect(
+    () =>
+      window.api.on((e) => {
+        if (e.type === 'app:saveDrafts') void save();
+      }),
+    [save],
+  );
+
   // Autosave 10 seconds after the last change.
   const changed = useCallback(() => {
     touched.current = true;

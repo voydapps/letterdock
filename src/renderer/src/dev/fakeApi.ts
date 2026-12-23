@@ -1904,8 +1904,14 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
     case 'outbox.retry': {
       const list = readOutbox();
       const it = list.find((x) => x.id === (r as { outboxId: number }).outboxId);
-      if (it) Object.assign(it, { state: 'queued', lastError: null, sendAt: Date.now() });
+      if (it) Object.assign(it, { state: 'queued', lastError: null, sendAt: Date.now(), maybeSent: undefined });
       writeOutbox(list);
+      emit({ type: 'outbox:changed' });
+      return delay(undefined, 30);
+    }
+    case 'outbox.markSent': {
+      const id = (r as { outboxId: number }).outboxId;
+      writeOutbox(readOutbox().filter((x) => x.id !== id));
       emit({ type: 'outbox:changed' });
       return delay(undefined, 30);
     }
@@ -2121,7 +2127,7 @@ export function installFakeApi(): void {
 // ---------- status bar scenarios (dev only) ----------
 const SCENARIOS = [
   'upToDate', 'upToDateOne', 'prefetch', 'syncing', 'syncingUnknown', 'syncingMany', 'error', 'errorMany', 'signIn', 'signInOne',
-  'offline', 'online', 'pending', 'outboxSending', 'outboxQueued', 'outboxFailed', 'updateDownloading', 'updateReady',
+  'offline', 'online', 'pending', 'outboxSending', 'outboxQueued', 'outboxFailed', 'outboxMaybeSent', 'updateDownloading', 'updateReady',
   'updateIdle', 'reset', 'longThread',
 ];
 
@@ -2132,7 +2138,7 @@ function setStatus(id: string, patch: Partial<AccountStatus>): void {
   emit({ type: 'account:status', status: { ...st } });
 }
 
-function putOutbox(state: OutboxItem['state']): void {
+function putOutbox(state: OutboxItem['state'], maybeSent = false): void {
   const accountId = 'a1';
   const req = { draftId: 'dev-scenario', accountId, to: [], cc: [], bcc: [], subject: 'x', html: '', attachments: [] } as unknown as SendReq;
   const item: StoredOutbox = {
@@ -2140,9 +2146,14 @@ function putOutbox(state: OutboxItem['state']): void {
     accountId,
     subject: state === 'failed' ? 'Quarterly budget review (fail)' : 'Quarterly budget review',
     state,
-    lastError: state === 'failed' ? 'The server refused the connection (fake).' : null,
+    lastError: maybeSent
+      ? 'The connection to the mail server was lost before it confirmed the message.'
+      : state === 'failed'
+        ? 'The server refused the connection (fake).'
+        : null,
     sendAt: Date.now() + (state === 'queued' ? 10 * 60_000 : 0),
     attempts: state === 'queued' ? 1 : state === 'failed' ? 1 : 0,
+    ...(maybeSent ? { maybeSent: true as const } : {}),
     req,
   };
   writeOutbox([item]);
@@ -2250,6 +2261,9 @@ function runScenario(name: string): void {
       break;
     case 'outboxFailed':
       putOutbox('failed');
+      break;
+    case 'outboxMaybeSent':
+      putOutbox('failed', true);
       break;
     case 'updateDownloading':
       setUpdate({ state: 'downloading', currentVersion: VERSION_NOW, newVersion: VERSION_NEXT, percent: 42 });

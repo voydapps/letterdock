@@ -6,6 +6,7 @@ import { simpleParser, type AddressObject, type Attachment, type ParsedMail } fr
 import type { Account, Address, AttachmentInfo, EmlComposeMode, EmlMessage, MessageBody, MessageHeader } from '../../shared/ipc';
 import { EML_ERROR_TEXT, EML_MAX_BYTES, EML_MAX_OPEN, hasMsgMagic, type EmlErrorCode } from '../../shared/emlErrors';
 import { AppException } from '../../shared/errors';
+import { displayFileName } from '../../shared/fileName';
 import type { EngineContext } from '../context';
 import { hasRemoteImages, makeSnippet } from './bodyUtils';
 
@@ -203,6 +204,7 @@ export class EmlService {
         // Only the first 20 are named from their subject, so many nested parts cannot stretch the 10 s limit.
         filename = ++named <= 20 ? await nestedName(a.content) : 'message.eml';
       }
+      filename = filename === null ? null : displayFileName(filename) || null;
       atts.push({
         info: { id: index, filename, contentType, size: a.size ?? a.content.length, contentId: cid, inline },
         content: a.content,

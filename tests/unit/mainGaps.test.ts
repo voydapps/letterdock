@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { QuitState } from '../../src/main/quitGuard';
 import { relayUndoToMain, type RelayTarget } from '../../src/main/undoRelay';
 import { SavedPaths, saveEml, type SaveEmlDeps } from '../../src/main/saveEml';
 import { emlFileName, safeFileStem } from '../../src/shared/fileName';
@@ -223,44 +222,6 @@ describe('ui.showUndo and messages.saveEml handlers', () => {
     showUndoInMain.mockReturnValue(false);
     expect(await handlers['ui.showUndo']({ label: 'Deleted', undoToken: 'tk' })).toEqual({ delivered: false });
     expect(showUndoInMain).toHaveBeenLastCalledWith({ label: 'Deleted', undoToken: 'tk', count: 0 });
-  });
-});
-
-describe('quit prompt state', () => {
-  it('starts unanswered, remembers an answer, and forgets it when the quit is cancelled', () => {
-    const q = new QuitState();
-    expect(q.confirmed).toBe(false);
-    q.confirm();
-    expect(q.confirmed).toBe(true);
-    q.cancel();
-    expect(q.confirmed).toBe(false);
-  });
-
-  it('closing the main window through the prompt while a compose window stays open: the next quit asks again', () => {
-    const q = new QuitState();
-    q.confirm(); // "Quit anyway"
-    q.mainWindowClosed({ windowsLeft: 1, quitting: false });
-    expect(q.confirmed).toBe(false);
-  });
-
-  it('closing the last window keeps the answer, so the quit that follows does not ask twice', () => {
-    const q = new QuitState();
-    q.confirm();
-    q.mainWindowClosed({ windowsLeft: 0, quitting: false });
-    expect(q.confirmed).toBe(true);
-  });
-
-  it('a quit that is really under way keeps its answer even with windows left', () => {
-    const q = new QuitState();
-    q.confirm();
-    q.mainWindowClosed({ windowsLeft: 2, quitting: true });
-    expect(q.confirmed).toBe(true);
-  });
-
-  it('a window closing with no answer given changes nothing', () => {
-    const q = new QuitState();
-    q.mainWindowClosed({ windowsLeft: 1, quitting: false });
-    expect(q.confirmed).toBe(false);
   });
 });
 

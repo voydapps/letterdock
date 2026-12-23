@@ -507,9 +507,9 @@ describe('after a crash while sending', () => {
     expect(smtp!.mails).toHaveLength(1);
   });
 
-  it('sends it again when the Sent folder has no copy', async () => {
+  it('a message the server refused for now goes on after a restart, in the Outbox, exactly once', async () => {
     const c = await boot({ persistent: true });
-    // The first attempt fails with a temporary error and the retry is far away.
+    // The first attempt fails with a temporary error (so the server certainly has nothing); the retry is far away.
     smtp!.failNextData(1, 451);
     (c.h.engine.ctx as { sendRetryDelaysMs?: number[] }).sendRetryDelaysMs = [60 * MIN];
     await schedule(c, HOUR, { subject: 'resend me' });
@@ -526,15 +526,92 @@ describe('after a crash while sending', () => {
     harnesses.push(h2);
     h2.engine.start();
     await waitFor('online', () => h2.engine.sessions.statuses()[0]?.state === 'online');
-    // The Outbox did not re-send it behind our back.
-    await new Promise((r) => setTimeout(r, 300));
-    expect(smtp!.mails).toHaveLength(0);
-    expect(h2.engine.compose.list()).toHaveLength(0);
+    // It keeps its place and its retry time; the schedule does not hand it over a second time.
     c.clock.offset += 6 * MIN;
     await h2.engine.scheduled.recheck();
-    await waitFor('sent again', () => smtp!.mails.length === 1);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(smtp!.mails).toHaveLength(0);
+    expect(h2.engine.compose.list()).toHaveLength(1);
+    await call(h2, 'outbox.retry', { outboxId: h2.engine.compose.list()[0]!.id });
+    await waitFor('sent', () => smtp!.mails.length === 1);
     expect(smtp!.mails[0]!.parsed.subject).toBe('resend me');
     await waitFor('finished', () => h2.engine.scheduled.list().length === 0);
+    expect(h2.engine.compose.list()).toHaveLength(0);
+  });
+
+  it('never left and more than a day late after the restart: held, not sent', async () => {
+    const c = await boot({ persistent: true });
+    smtp!.failNextData(1, 451);
+    (c.h.engine.ctx as { sendRetryDelaysMs?: number[] }).sendRetryDelaysMs = [60 * MIN];
+    await schedule(c, HOUR, { subject: 'old by now' });
+    c.clock.offset += 2 * HOUR;
+    await recheck(c);
+    await waitFor('waiting for a retry', async () => (await outbox(c)).some((o) => o.attempts === 1));
+    await c.h.engine.shutdown();
+    harnesses.splice(harnesses.indexOf(c.h), 1);
+
+    c.clock.offset += 3 * DAY;
+    const h2 = await createHarness(imap!, { smtp: smtp!, now: c.clock.now, scheduledSpacingMs: 20, ...c.extra });
+    harnesses.push(h2);
+    h2.engine.start();
+    await waitFor('held', () => h2.engine.scheduled.list()[0]?.status === 'held');
+    expect(h2.engine.compose.list()).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(smtp!.mails).toHaveLength(0);
+  });
+
+  it('left in "sending" by an older version and not in Sent: the user decides, nothing is sent blindly', async () => {
+    const c = await boot({ persistent: true });
+    const item = await schedule(c, HOUR, { subject: 'unclear' });
+    c.h.engine.ctx.db
+      .prepare("UPDATE scheduled_send SET status = 'sending', sending_since = ? WHERE id = ?")
+      .run(c.clock.now(), item.id);
+    c.clock.offset += 6 * MIN;
+    await recheck(c);
+    const row = await waitFor('asks the user', async () => (await outbox(c)).find((o) => o.maybeSent));
+    expect(row).toMatchObject({ state: 'failed', subject: 'unclear' });
+    expect(await listAll(c)).toHaveLength(0);
+    expect(c.h.eventsOfType('scheduled:failed')).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(smtp!.mails).toHaveLength(0);
+  });
+});
+
+describe('damaged data', () => {
+  it('one damaged message is shown as failed and does not stop the others', async () => {
+    const c = await boot();
+    const bad = await schedule(c, HOUR, { subject: 'damaged' });
+    const badDue = await schedule(c, HOUR + 1, { subject: 'damaged addresses' });
+    await schedule(c, HOUR + 2, { subject: 'fine' });
+    const db = c.h.engine.ctx.db;
+    db.prepare("UPDATE scheduled_send SET meta_json = '{\"req\":' WHERE id = ?").run(bad.id);
+    db.prepare(`UPDATE scheduled_send SET to_json = 'null', meta_json = json_set(meta_json, '$.req.to', 'x') WHERE id = ?`).run(badDue.id);
+    c.clock.offset += 2 * HOUR;
+    await recheck(c);
+    await waitFor('the good one left', () => smtp!.mails.length === 1);
+    expect(smtp!.mails[0]!.parsed.subject).toBe('fine');
+    const left = await listAll(c);
+    expect(left.map((i) => i.status)).toEqual(['failed', 'failed']);
+    expect(left[0]!.lastError).toMatch(/damaged/);
+    expect(left[1]!.to).toEqual([]);
+    // It can be deleted; editing says why it cannot.
+    await expect(call(c.h, 'scheduled.cancel', { id: bad.id })).rejects.toMatchObject({
+      appError: { message: expect.stringContaining('damaged') },
+    });
+    await call(c.h, 'scheduled.delete', { id: bad.id });
+    expect(await listAll(c)).toHaveLength(1);
+  });
+
+  it('a damaged message is shown at the start already, before it is due', async () => {
+    const c = await boot({ persistent: true });
+    await schedule(c, 5 * DAY, { subject: 'later' });
+    c.h.engine.ctx.db.prepare("UPDATE scheduled_send SET meta_json = 'not json'").run();
+    await c.h.engine.shutdown();
+    harnesses.splice(harnesses.indexOf(c.h), 1);
+    const h2 = await createHarness(imap!, { smtp: smtp!, now: c.clock.now, ...c.extra });
+    harnesses.push(h2);
+    h2.engine.start();
+    expect(h2.engine.scheduled.list()[0]).toMatchObject({ status: 'failed', lastError: expect.stringContaining('damaged') });
   });
 });
 
@@ -636,7 +713,7 @@ describe('ids are never reused', () => {
 });
 
 describe('a send that was retrying keeps its history over a restart', () => {
-  it('keeps the number of tries and the last error when the Outbox row is made again', async () => {
+  it('keeps the number of tries and the last error of a scheduled message', async () => {
     const c = await boot({ persistent: true });
     smtp!.failNextData(1, 451);
     (c.h.engine.ctx as { sendRetryDelaysMs?: number[] }).sendRetryDelaysMs = [60 * MIN];
@@ -652,26 +729,16 @@ describe('a send that was retrying keeps its history over a restart', () => {
     const h2 = await createHarness(imap!, { smtp: smtp!, now: c.clock.now, scheduledSpacingMs: 20, ...c.extra });
     harnesses.push(h2);
     (h2.engine.ctx as { sendRetryDelaysMs?: number[] }).sendRetryDelaysMs = [60 * MIN, 60 * MIN];
-    h2.engine.start();
-    await waitFor('online', () => h2.engine.sessions.statuses()[0]?.state === 'online');
-    expect(h2.engine.compose.list()).toHaveLength(0);
-    // The schedule remembers the history until the Outbox row is made again.
-    expect(h2.engine.ctx.db.prepare('SELECT resume_attempts AS a, resume_error AS e FROM scheduled_send').get()).toEqual({
-      a: 1,
-      e: before.lastError,
-    });
-    // The Sent folder has no copy: it is sent again. This time the server fails once more.
+    // The server fails once more when the retry is due.
     smtp!.failNextData(1, 451);
-    c.clock.offset += 6 * MIN;
-    await h2.engine.scheduled.recheck();
+    h2.engine.start();
+    expect(h2.engine.compose.list()[0]).toMatchObject({ attempts: 1, lastError: before.lastError });
+    c.clock.offset += 61 * MIN;
+    h2.engine.compose.onOnline(); // the network came back: waiting messages are tried now
     // 1 earlier try + this one = 2, not "1 try" as if it had just started.
     await waitFor('second failure counted', () => h2.engine.compose.list()[0]?.attempts === 2);
     expect(h2.engine.compose.list()[0]!.lastError).toBeTruthy();
-    // The history was handed over: nothing is kept on the schedule row any more.
-    expect(h2.engine.ctx.db.prepare('SELECT resume_attempts AS a, resume_error AS e FROM scheduled_send').get()).toEqual({
-      a: 0,
-      e: null,
-    });
+    expect(h2.engine.scheduled.list()[0]).toMatchObject({ status: 'sending' });
   });
 
   it('a normal Outbox message that was retrying keeps its tries and error after a restart', async () => {

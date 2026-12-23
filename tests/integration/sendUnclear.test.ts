@@ -1,0 +1,228 @@
+// The connection breaks after the whole message was given to the server: Letterdock never tries again by
+// itself. It looks into the Sent folder and else asks the user. (Crashes: sendCrash.test.ts.)
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ComposeDraft, OutboxItem, ScheduledItem, SendReq } from '../../src/shared/ipc';
+import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
+import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
+import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
+
+let imap: FakeImapServer | null = null;
+let smtp: FakeSmtpServer | null = null;
+const harnesses: Harness[] = [];
+const dirs: string[] = [];
+
+afterEach(async () => {
+  for (const h of harnesses.splice(0)) await h.cleanup();
+  await imap?.close().catch(() => undefined);
+  await smtp?.close().catch(() => undefined);
+  imap = smtp = null;
+  for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
+});
+
+const call = <T>(h: Harness, ch: string, req?: unknown) => h.engine.handle(ch, req) as Promise<T>;
+const outbox = (h: Harness) => call<OutboxItem[]>(h, 'outbox.list');
+const quiet = (ms = 400) => new Promise((r) => setTimeout(r, ms));
+const midOf = (raw: unknown) => /^Message-ID:\s*(<[^>]+>)/im.exec(String(raw))![1]!;
+
+async function boot(o: { settings?: Record<string, unknown> } = {}) {
+  imap = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'Hello', messageId: '<hello@x>' }) }] });
+  smtp = await startFakeSmtp();
+  const dir = await mkdtemp(join(tmpdir(), 'letterdock-unclear-'));
+  dirs.push(dir);
+  const extra = { dbFile: join(dir, 'mail.db'), dataDir: dir, secrets: new Map<string, string>() };
+  const h = await createHarness(imap, { smtp, settings: o.settings, ...extra });
+  harnesses.push(h);
+  h.engine.ctx.draftPushDelayMs = 0;
+  h.engine.ctx.sentCheckDelaysMs = [0, 150, 150, 150];
+  const acc = await h.addAccount({ smtp: { host: smtp.host, port: smtp.port, security: smtp.security } });
+  await waitFor('synced', () => h.inboxMessages(acc.id).length === 1);
+  await waitFor('folders', () => h.engine.ctx.folders.rowByRole(acc.id, 'sent'));
+  await waitFor('online', () => h.engine.sessions.statuses()[0]?.state === 'online');
+  return { h, acc, extra };
+}
+
+async function newReq(h: Harness, accountId: string, subject = 'Once'): Promise<SendReq> {
+  const d = await call<ComposeDraft>(h, 'compose.prepare', { mode: 'new', accountId });
+  return { draftId: d.draftId, accountId, to: [{ address: 'x@example.com' }], cc: [], bcc: [], subject, html: '<p>t</p>', attachmentTokens: [] };
+}
+
+describe('no answer after the whole message', () => {
+  it('is not sent again; the Outbox asks; "Send again" keeps the Message-ID', async () => {
+    const { h, acc } = await boot();
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    const item = await waitFor('asks', async () => (await outbox(h)).find((o) => o.maybeSent));
+    expect(item).toMatchObject({ state: 'failed', lastError: expect.stringContaining('before it confirmed') });
+    const events = h.eventsOfType('send:result');
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ ok: false, maybeSent: true });
+    await quiet(700); // the retry delays of the test engine are 30 ms: a blind retry would show here
+    expect(smtp!.mails).toHaveLength(1);
+    h.engine.compose.onOnline();
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+
+    await call(h, 'outbox.retry', { outboxId: item.id });
+    await waitFor('sent by the user', () => smtp!.mails.length === 2);
+    expect(midOf(smtp!.mails[1]!.raw)).toBe(midOf(smtp!.mails[0]!.raw));
+    await waitFor('outbox empty', async () => (await outbox(h)).length === 0);
+  });
+
+  it('a copy that shows up in Sent later answers the question by itself', async () => {
+    const { h, acc } = await boot();
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('asks', async () => (await outbox(h)).some((o) => o.maybeSent));
+    imap!.deliver('Sent', { raw: smtp!.mails[0]!.raw.toString('utf8') });
+    await waitFor('settled', async () => (await outbox(h)).length === 0);
+    expect(h.eventsOfType('send:result').at(-1)).toMatchObject({ ok: true });
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+    expect(imap!.mailbox('Sent').messages).toHaveLength(1);
+  });
+
+  it('"Send again" looks into Sent one last time and does not send what is there', async () => {
+    const { h, acc } = await boot();
+    h.engine.ctx.sentCheckDelaysMs = [0];
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    const item = await waitFor('asks', async () => (await outbox(h)).find((o) => o.maybeSent));
+    await quiet(); // the automatic look is over
+    imap!.deliver('Sent', { raw: smtp!.mails[0]!.raw.toString('utf8') });
+    await call(h, 'outbox.retry', { outboxId: item.id });
+    await waitFor('settled', async () => (await outbox(h)).length === 0);
+    expect(smtp!.mails).toHaveLength(1);
+  });
+
+  it('a Sent folder that cannot be searched is not taken for "not there"', async () => {
+    const { h, acc } = await boot();
+    imap!.rejectCommands(['UID SEARCH']);
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('asks', async () => (await outbox(h)).some((o) => o.maybeSent));
+    await quiet(700);
+    expect(smtp!.mails).toHaveLength(1);
+    expect((await outbox(h))[0]!.maybeSent).toBe(true);
+  });
+
+  it('a scheduled message ends in the same state, and Delete really ends it', async () => {
+    const { h, acc } = await boot();
+    const draft = await newReq(h, acc.id, 'Planned');
+    const s = await call<ScheduledItem>(h, 'scheduled.create', { draftId: draft.draftId, sendAt: Date.now() + 60_000, draft });
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'scheduled.sendNow', { id: s.id });
+    const item = await waitFor('asks', async () => (await outbox(h)).find((o) => o.maybeSent));
+    expect(await call(h, 'scheduled.list', {})).toEqual([]);
+    expect(h.eventsOfType('scheduled:failed')).toHaveLength(0);
+    await quiet();
+    const r = await call<{ draftId: string | null }>(h, 'outbox.cancel', { outboxId: item.id });
+    await call(h, 'compose.discard', { draftId: r.draftId });
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+    expect(await outbox(h)).toEqual([]);
+  });
+
+  it('writing the message again from its draft gives it a new Message-ID', async () => {
+    const { h, acc } = await boot();
+    const req = await newReq(h, acc.id);
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', req);
+    await waitFor('asks', async () => (await outbox(h)).some((o) => o.maybeSent));
+    await call(h, 'compose.send', { ...req, subject: 'Once, corrected' });
+    await waitFor('second mail', () => smtp!.mails.length === 2);
+    expect(midOf(smtp!.mails[1]!.raw)).not.toBe(midOf(smtp!.mails[0]!.raw));
+  });
+});
+
+describe('trouble after the server said yes', () => {
+  it('no connection for the copy in Sent: the message is not sent again, the copy follows when online', async () => {
+    const { h, acc } = await boot();
+    await call(h, 'system.networkChanged', { online: false });
+    await waitFor('offline', () => h.engine.sessions.statuses()[0]?.state === 'offline');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('sent', () => h.eventsOfType('send:result').some((e) => e.ok));
+    expect(await outbox(h)).toEqual([]);
+    expect(imap!.mailbox('Sent').messages).toHaveLength(0);
+    await quiet();
+    await call(h, 'system.networkChanged', { online: true });
+    await waitFor('copy in Sent', () => imap!.mailbox('Sent').messages.length === 1);
+    await quiet();
+    expect(imap!.mailbox('Sent').messages).toHaveLength(1);
+    expect(smtp!.mails).toHaveLength(1);
+  });
+
+  it('the server refuses the copy: sent once, nothing left behind', async () => {
+    const { h, acc } = await boot();
+    imap!.rejectCommands(['APPEND'], 'No more space');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('sent', () => h.eventsOfType('send:result').some((e) => e.ok));
+    await waitFor('row gone', () => (h.engine.ctx.db.prepare('SELECT COUNT(*) AS n FROM outbox').get() as { n: number }).n === 0);
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+  });
+
+  it('a database error in the follow-up work never sends again; the work is done at the next start', async () => {
+    const { h, acc, extra } = await boot();
+    const settle = h.engine.ctx.messages.deleteById.bind(h.engine.ctx.messages);
+    const req = await newReq(h, acc.id);
+    await call(h, 'compose.saveDraft', req);
+    await waitFor('server draft', () => imap!.mailbox('Drafts').messages.length === 1);
+    h.engine.ctx.messages.deleteById = () => {
+      throw new Error('database is locked');
+    };
+    await call(h, 'compose.send', req);
+    await waitFor('told', () => h.eventsOfType('send:result').some((e) => e.ok));
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+    h.engine.ctx.messages.deleteById = settle;
+    await h.engine.shutdown();
+    harnesses.length = 0;
+    const h2 = await createHarness(imap!, { smtp: smtp!, ...extra });
+    harnesses.push(h2);
+    h2.engine.start();
+    await waitFor('draft gone', () => imap!.mailbox('Drafts').messages.length === 0);
+    await waitFor('copy in Sent', () => imap!.mailbox('Sent').messages.length === 1);
+    expect(smtp!.mails).toHaveLength(1);
+  });
+});
+
+describe('damaged Outbox rows', () => {
+  it('are set aside, visible, deletable, and do not stop the others', async () => {
+    const { h, acc } = await boot({ settings: { undoSendDelayMs: 1500 } });
+    const a = await call<{ outboxId: number }>(h, 'compose.send', await newReq(h, acc.id, 'broken'));
+    await call(h, 'compose.send', await newReq(h, acc.id, 'fine'));
+    h.engine.ctx.db.prepare(`UPDATE outbox SET meta_json = '{"req":{"to":5}}' WHERE id = ?`).run(a.outboxId);
+    await waitFor('the good one left', () => smtp!.mails.length === 1);
+    expect(smtp!.mails[0]!.parsed.subject).toBe('fine');
+    const item = await waitFor('set aside', async () => (await outbox(h)).find((o) => o.id === a.outboxId && o.state === 'failed'));
+    expect(item).toMatchObject({ damaged: true, lastError: expect.stringContaining('damaged') });
+    await expect(call(h, 'outbox.retry', { outboxId: a.outboxId })).rejects.toMatchObject({ appError: { code: 'INVALID_INPUT' } });
+    await call(h, 'outbox.cancel', { outboxId: a.outboxId });
+    expect((await outbox(h)).some((o) => o.id === a.outboxId)).toBe(false);
+  });
+
+  it('a missing or empty message file is a clear failure, not an empty mail', async () => {
+    const { h, acc } = await boot({ settings: { undoSendDelayMs: 800 } });
+    const a = await call<{ outboxId: number }>(h, 'compose.send', await newReq(h, acc.id, 'gone'));
+    const { raw_path } = h.engine.ctx.db.prepare('SELECT raw_path FROM outbox WHERE id = ?').get(a.outboxId) as { raw_path: string };
+    await writeFile(raw_path, '');
+    const item = await waitFor('failed', async () => (await outbox(h)).find((o) => o.state === 'failed'));
+    expect(item.lastError).toMatch(/file is missing/);
+    expect(smtp!.mails).toHaveLength(0);
+  });
+
+  it('a failed scheduled message can still be edited: its text comes back as a draft', async () => {
+    const { h, acc } = await boot();
+    const draft = await newReq(h, acc.id, 'Refused');
+    const s = await call<ScheduledItem>(h, 'scheduled.create', { draftId: draft.draftId, sendAt: Date.now() + 60_000, draft });
+    smtp!.failNextData(9, 554);
+    await call(h, 'scheduled.sendNow', { id: s.id });
+    const item = await waitFor('failed', async () => (await outbox(h)).find((o) => o.state === 'failed'));
+    const r = await call<{ draftId: string | null }>(h, 'outbox.cancel', { outboxId: item.id });
+    const d = await call<ComposeDraft>(h, 'compose.prepare', { mode: 'new', draftId: r.draftId! });
+    expect(d.subject).toBe('Refused');
+  });
+});

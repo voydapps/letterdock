@@ -2,7 +2,7 @@
 // It loads the third renderer entry (viewer.html); the message id travels in the URL hash.
 // Size, position and maximized state are remembered between runs (see windowBounds.ts).
 import { join } from 'node:path';
-import { BrowserWindow, nativeTheme, shell } from 'electron';
+import { app, BrowserWindow, nativeTheme, shell } from 'electron';
 import type { EmlErrorItem } from '../shared/emlErrors';
 import { isSafeExternalUrl } from '../shared/safety';
 import { appIconPath } from './appIcon';
@@ -90,6 +90,7 @@ export class ViewerWindows {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
       webSecurity: true,
       allowRunningInsecureContent: false,
       spellcheck: false,

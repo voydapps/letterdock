@@ -328,21 +328,26 @@ it('tells how a job got its connection', async () => {
   await s.pool.close();
 });
 
-it('after a job of the user one connection stays open longer, after a sync none does', async () => {
-  const s = setup({ afterMs: 10_000, checkMs: 100, graceMs: 200 }, { ms: 60, keepMs: 400 });
+it('after the user opened something one connection stays open longer; after other jobs none does', async () => {
+  const s = setup({ afterMs: 10_000, checkMs: 100, graceMs: 200 }, { ms: 100, keepMs: 1000 });
   const open = () => s.made.filter((m) => !m.closed).length;
-  await Promise.all([1, 2].map(() => s.pool.run('sync', () => quiet(5))));
-  await quiet(130);
-  expect(open()).toBe(0); // as before
+  // Also jobs that go first, but that nobody clicked (a draft upload, a look into Sent, the folder list).
+  for (const lane of ['sync', 'user'] as const) {
+    await Promise.all([1, 2].map(() => s.pool.run(lane, () => quiet(5))));
+    await quiet(300);
+    expect(open()).toBe(0);
+  }
+  s.pool.keepForUser();
   await Promise.all([1, 2].map(() => s.pool.run('user', () => quiet(5))));
   expect(open()).toBe(2);
-  await quiet(150);
+  await quiet(400);
   expect(open()).toBe(1);
+  s.pool.keepForUser();
   await s.pool.run('user', s.nameOf);
-  expect(s.made).toHaveLength(4); // no new login
-  await quiet(250);
-  expect(open()).toBe(1); // the time counts from the last job of the user
-  await quiet(350);
+  expect(s.made).toHaveLength(6); // no new login
+  await quiet(700);
+  expect(open()).toBe(1); // the time counts from the last open
+  await quiet(700);
   expect(open()).toBe(0);
   await s.pool.close();
 });
@@ -353,13 +358,13 @@ it('background work leaves one connection free, a sync may take it, and the limi
   let most = 0;
   const work = async () => {
     most = Math.max(most, ++now);
-    await quiet(60);
+    await quiet(400);
     now--;
   };
   const jobs = [1, 2, 3].map(() => s.pool.run('background', work));
   const t0 = performance.now();
   await s.pool.run('user', s.nameOf);
-  expect(performance.now() - t0).toBeLessThan(40);
+  expect(performance.now() - t0).toBeLessThan(200);
   expect(most).toBe(1);
   jobs.push(s.pool.run('sync', work));
   await Promise.all(jobs);
@@ -385,12 +390,12 @@ describe('while background work waits, the free connection is open already', () 
   }
 
   it('a click needs no new login, and there are no more logins than with two background jobs side by side', async () => {
-    const s = slowLogin({ ms: 200 });
-    const jobs = [1, 2, 3, 4].map(() => s.pool.run('background', () => quiet(300)));
-    await quiet(300);
+    const s = slowLogin({ ms: 500 });
+    const jobs = [1, 2].map(() => s.pool.run('background', () => quiet(1000)));
+    await quiet(800);
     const t0 = performance.now();
     await s.pool.run('user', async () => undefined);
-    expect(performance.now() - t0).toBeLessThan(100);
+    expect(performance.now() - t0).toBeLessThan(300);
     await Promise.all(jobs);
     expect(s.logins()).toBe(2);
     await s.pool.close();

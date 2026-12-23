@@ -187,7 +187,7 @@ describe('no answer after the whole message', () => {
     await waitFor('outbox empty', async () => (await outbox(h)).length === 0);
   });
 
-  it('logins are held back for a long time: no look is used up, and none costs a login', async () => {
+  it('logins are held back for a long time: the looks start again after that, and none costs a login', async () => {
     const { h, acc } = await boot({ connTimings: { busyDelaysMs: [3000], busyGapMs: { auto: 100, user: 100 } } });
     h.engine.ctx.sentCheckDelaysMs = [0]; // one try
     h.engine.ctx.sentLookRetryMs = [20, 20];

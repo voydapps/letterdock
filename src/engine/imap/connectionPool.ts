@@ -234,7 +234,7 @@ export class WorkPool {
   /** Ends the jobs that wait for one of the two (`dropAll`, `close`). */
   private cuts = new Set<() => void>();
   private drops = 0;
-  /** When the last job of the user ended. */
+  /** When the user opened something last. */
   private userAt = -Infinity;
 
   constructor(
@@ -247,7 +247,7 @@ export class WorkPool {
     private readonly onSilent: () => void = () => undefined,
     /** When a rested connection is checked before the user's job (connTimings.ts, `workRest`). */
     private readonly rest: { afterMs: number; checkMs: number; graceMs: number } = DEFAULT_TIMINGS.workRest,
-    /** One unused connection stays open for this long after a job of the user. */
+    /** One unused connection stays open for this long after `keepForUser`. */
     private readonly keepMs = 0,
     /** A background job that runs longer than this does not hold up the others any more. */
     private readonly backgroundLongMs = DEFAULT_TIMINGS.backgroundLongMs,
@@ -344,7 +344,6 @@ export class WorkPool {
       jobStarts.set(client, { queueMs: got - job.since, connectMs: performance.now() - got, newConnection });
       const result = await job.run(client);
       job.resolve(result);
-      if (job.priority === 'user') this.userAt = performance.now();
       this.giveBack(client);
     } catch (e) {
       if (client) this.discard(client);
@@ -533,6 +532,11 @@ export class WorkPool {
   /** Take over a client that is already signed in; the next job uses it. */
   adopt(client: ImapFlow): void {
     this.giveBack(client);
+  }
+
+  /** The user opened something, and may open more soon. (The 'user' lane also has jobs that nobody clicked.) */
+  keepForUser(): void {
+    this.userAt = performance.now();
   }
 
   /** Close the unused connections (after sleep they are most likely dead without knowing it). */

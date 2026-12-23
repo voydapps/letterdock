@@ -744,9 +744,12 @@ export class AccountSession {
     await this.bootstrap(gen);
   }
 
-  /** See `ConnTimings.openSilenceMs`, `WorkPool.doubt` and `WorkPool.giveUp`. */
+  /** See `ConnTimings.openSilenceMs`, `WorkPool.doubt`, `giveUp` and `keepForUser`. */
   get openSilenceMs(): number {
     return this.t.openSilenceMs;
+  }
+  keepForUser(): void {
+    this.pool?.keepForUser();
   }
   doubtResting(): void {
     this.pool?.doubt();

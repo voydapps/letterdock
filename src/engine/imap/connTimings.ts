@@ -42,7 +42,7 @@ export interface ConnTimings {
   workIdleCloseMs: number;
   workIdleCloseNoIdleMs: number;
   /**
-   * After the user opened or did something, one unused work connection stays this long instead, so the next open
+   * After the user opened a message, one unused work connection stays this long instead, so the next open
    * needs no new login. (Shorter than the 5 minutes after which some routers forget a quiet connection.)
    */
   workKeepMs: number;

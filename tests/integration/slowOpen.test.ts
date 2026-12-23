@@ -73,6 +73,32 @@ it('the connection died right after it was used: the mail comes over another one
   expect(Date.now() - t0).toBeLessThan(4000);
 });
 
+it('a download that an open replaced does nothing, and closes no good connection', async () => {
+  const ids = await boot({ settings: { maxWorkConnectionsPerAccount: 1 } });
+  const session = h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId);
+  await session.run('user', (c) => c.noop());
+  const logins = imap.loginCount();
+  const busy = session.run('background', () => quiet(300));
+  const download = h.engine.ctx.prefetchMessage!(ids[0]!); // waits for its turn
+  const opening = open(ids[0]!); // goes first
+  await busy;
+  expect((await opening).text).toContain('Hello');
+  expect(await download).toEqual({ kind: 'skip' });
+  await session.run('user', (c) => c.noop());
+  expect(imap.loginCount()).toBe(logins);
+});
+
+it('an open keeps a connection for the next one; automatic work does not', async () => {
+  const ids = await boot({ connTimings: { workIdleCloseMs: 200, workKeepMs: 1500 } });
+  const session = h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId);
+  await session.run('user', (c) => c.noop()); // as an upload of a draft
+  await quiet(800);
+  expect(imap.connectionCount()).toBe(1);
+  await open(ids[0]!);
+  await quiet(800);
+  expect(imap.connectionCount()).toBe(2);
+});
+
 it('both work connections died: still never more than the limit allows', async () => {
   const ids = await boot({ connTimings: QUICK });
   const session = h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId);

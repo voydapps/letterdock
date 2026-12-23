@@ -180,7 +180,10 @@ export class MessageService {
       if (!auto) this.opened(id);
     };
     const row = this.requireRow(id);
-    if (!auto) this.countOpen(row);
+    if (!auto) {
+      this.countOpen(row);
+      if (this.sessions.has(row.account_id)) this.sessions.get(row.account_id).keepForUser();
+    }
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
     // Mail that could not be read completely gets another try, until it failed too often.
     if (cached && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
@@ -395,7 +398,7 @@ export class MessageService {
       return winner.s;
     } finally {
       clearTimeout(timer);
-      again.aborted = true; // when it still waits for a connection: no login for nothing
+      again.aborted = true; // when it still waits for its turn: it does nothing then
     }
   }
 
@@ -407,8 +410,8 @@ export class MessageService {
     const asked = performance.now();
     const loc = await this.sourceLocation(row);
     const session = this.sessions.get(row.account_id);
-    return session.run(lane, async (c) => {
-      if (ctl?.aborted) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
+    const source = await session.run(lane, async (c) => {
+      if (ctl?.aborted) return null; // (not an error here: the pool would close a good connection)
       const times: Fetching['times'] = ctl?.times ?? {};
       if (ctl) {
         ctl.started = true;
@@ -463,6 +466,8 @@ export class MessageService {
       }
       return m.source;
     });
+    if (!source) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
+    return source;
   }
 
   private async fetchAndCache(row: MessageRow, ctl: Fetching, lane: Priority): Promise<MessageBody> {

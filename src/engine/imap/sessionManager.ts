@@ -214,7 +214,7 @@ export class SessionManager {
     for (const s of this.sessions.values()) s.prefetchSettingsChanged();
   }
 
-  /** Some list snippets were emptied after the backfill may have run (SnippetRepair): read them now. */
+  /** Some list snippets are to be read again, and the backfill may have run already (SnippetRepair): read them now. */
   readSnippetsAgain(): void {
     for (const s of this.sessions.values()) s.readSnippetsAgain();
   }

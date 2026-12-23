@@ -3,8 +3,8 @@
 //   v2 (0.6.16), v3 (0.6.17): snippets that show code or start with a web address.
 //   v4: opening a mail replaced a good snippet by one from the parser's text ("BIG NEWS [data:image/png...").
 //   codes (0.8): text with HTML codes in it ("Name &zwnj; &zwnj; ..."). Only this step also looks at mail
-//   whose body was never downloaded: its snippet is cleaned, or emptied when padding hid the text, and then
-//   the snippet backfill reads that mail again (as after migrations 016-018).
+//   whose body was never downloaded: its snippet is cleaned. When padding hid the text, the few words in
+//   front of it stay in the list, and the snippet backfill reads that mail once more if its folder is synced.
 // Works for a few milliseconds at a time with a pause in between, so a 50k mailbox is never blocked;
 // progress is kept in the kv table, so a restart continues where it stopped.
 import { promisify } from 'node:util';
@@ -47,12 +47,13 @@ export class SnippetRepair {
 
   constructor(
     private readonly ctx: EngineContext,
-    /** Some previews were emptied: the backfill must read them, also when it already ran. */
-    private readonly onEmptied: () => void = () => undefined,
+    /** Some previews are to be read again: the backfill must do it, also when it already ran. */
+    private readonly onReadAgain: () => void = () => undefined,
   ) {}
 
   start(): void {
     this.stopped = false;
+    this.ctx.messages.tidySnippetsToReadAgain();
     if (getKv(this.ctx, CODES_DONE) === '1' && getKv(this.ctx, DONE) === '1') return;
     this.finished = this.run().catch((e: unknown) => {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snippet repair failed');
@@ -78,7 +79,7 @@ export class SnippetRepair {
 
   /** Walks over all rows, a fixed number at a time: a long stretch without a match is not one long query. */
   private async repairCodes(): Promise<void> {
-    let emptied = false;
+    let readAgain = false;
     while (!this.stopped) {
       const { last, rows } = this.ctx.messages.codedSnippetRows(Number(getKv(this.ctx, CODES_KEY) ?? '0'), CODES_SPAN);
       if (last === null) {
@@ -90,19 +91,20 @@ export class SnippetRepair {
         async (r) => {
           if (r.cached) return this.fromBody(r, CODES_KEY);
           setKv(this.ctx, CODES_KEY, String(r.id));
-          // Padding hid the text: ask the server again. Else the text is there, only with codes in it.
+          // Padding hid the text: ask the server again, and keep the words until it answers (the folder may never
+          // be synced, or the account is offline). Else the text is there, only with codes in it.
           const again = r.canAsk && isPadded(r.snippet);
-          const snippet = again ? '' : makeSnippet(r.snippet.length < PREVIEW_CHARS ? r.snippet : dropCutCode(r.snippet), null);
-          this.ctx.messages.rewriteBareSnippet(r.id, snippet);
+          const snippet = makeSnippet(r.snippet.length < PREVIEW_CHARS ? r.snippet : dropCutCode(r.snippet), null);
+          this.ctx.messages.rewriteBareSnippet(r.id, snippet, again);
           this.changed.push(r);
-          emptied ||= again;
+          readAgain ||= again;
           return true;
         },
       );
       if (!all) break;
       setKv(this.ctx, CODES_KEY, String(last));
     }
-    if (emptied) this.onEmptied();
+    if (readAgain) this.onReadAgain();
   }
 
   /** Runs `work` for the rows, with pauses. False: we were stopped (`work` answers false then). */

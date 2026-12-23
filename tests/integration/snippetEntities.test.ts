@@ -76,3 +76,85 @@ it('old previews of mail without a body are read again in the same session', asy
   await waitFor('read again', () => ['near', 'far', 'html'].every((s) => row(s).snippet === MAILS[s]!.want));
   expect(server!.mailbox('INBOX').messages.some((m) => m.flags.includes('\\Seen'))).toBe(false);
 });
+
+/** The app starts again with previews as an older version left them. */
+function oldPreviews(h: Harness, subjects: string[]): void {
+  const db = h.engine.ctx.db;
+  for (const s of subjects) db.prepare('UPDATE message SET snippet = ?, snippet_checked = 1 WHERE subject = ?').run(`Example Bank ${pad(100)}`.slice(0, 200), s);
+  db.prepare("DELETE FROM kv WHERE k LIKE 'snippet_repair%' OR k LIKE 'snippet_codes%'").run();
+  h.engine.restartSnippetRepair();
+}
+const repaired = (h: Harness) =>
+  waitFor('repaired', () => h.engine.ctx.db.prepare("SELECT 1 FROM kv WHERE k = 'snippet_codes_done'").get() !== undefined);
+const settle = (ms = 400) => new Promise((r) => setTimeout(r, ms));
+
+it('a folder that is never synced: the preview keeps its words', async () => {
+  const { h, row } = await boot();
+  await settle();
+  const { account_id } = h.engine.ctx.folders.row(row('near').folderId)!;
+  const db = h.engine.ctx.db;
+  // As mail that a search on the server found in a folder we do not sync.
+  db.prepare("INSERT INTO folder (account_id, path, name, role) VALUES (?, 'Never', 'Never', 'all')").run(account_id);
+  db.prepare("UPDATE message SET folder_id = (SELECT id FROM folder WHERE path = 'Never') WHERE subject = 'near'").run();
+  oldPreviews(h, ['near']);
+  await repaired(h);
+  await settle();
+  expect(db.prepare("SELECT snippet FROM message WHERE subject = 'near'").get()).toEqual({ snippet: 'Example Bank' });
+});
+
+it('offline: the preview keeps its words, and gets the real text when the account is back', async () => {
+  const { h, row } = await boot();
+  await settle();
+  await h.engine.handle('system.networkChanged', { online: false });
+  await waitFor('offline', () => h.engine.sessions.statuses()[0]?.state === 'offline');
+  oldPreviews(h, ['near', 'far']);
+  await repaired(h);
+  expect([row('near').snippet, row('far').snippet]).toEqual(['Example Bank', 'Example Bank']);
+  await h.engine.handle('system.networkChanged', { online: true });
+  await waitFor('read again', () => ['near', 'far'].every((s) => row(s).snippet === MAILS[s]!.want));
+});
+
+it('the server refuses to give the text again: the words stay, and it is asked once', async () => {
+  const { h, row } = await boot();
+  await settle();
+  let asked = 0;
+  server!.raw.commandChecks.push((_c, p) => void (/FETCH/i.test(p.command ?? '') && asked++));
+  server!.rejectCommands(['UID FETCH']);
+  oldPreviews(h, ['near', 'far']);
+  await waitFor('asked', () => asked > 0);
+  await settle();
+  expect([row('near').snippet, row('far').snippet]).toEqual(['Example Bank', 'Example Bank']);
+  const before = asked;
+  h.engine.sessions.readSnippetsAgain(); // what every new connection does
+  await settle();
+  expect(asked).toBe(before);
+});
+
+for (const how of ['refused', 'cut'] as const) {
+  it(`only the read of the text is ${how}: the words stay${how === 'cut' ? ', and the next connection reads it' : ', and it is asked once'}`, async () => {
+    const { h, row } = await boot();
+    await settle();
+    let asked = 0;
+    let trouble = true;
+    server!.raw.commandChecks.push((conn, p) => {
+      if (!/FETCH/i.test(p.command ?? '') || !/"BODY\.PEEK/i.test(JSON.stringify(p.attributes ?? []))) return undefined;
+      asked++;
+      if (!trouble) return undefined;
+      if (how === 'refused') return { command: 'NO', text: 'Permission denied' };
+      conn.socket?.destroy();
+      return undefined;
+    });
+    oldPreviews(h, ['near']);
+    await waitFor('asked', () => asked > 0);
+    await settle();
+    expect(row('near').snippet).toBe('Example Bank');
+    trouble = false;
+    const before = asked;
+    h.engine.sessions.readSnippetsAgain(); // what every new connection does
+    if (how === 'cut') await waitFor('read', () => row('near').snippet === MAILS['near']!.want);
+    else {
+      await settle();
+      expect(asked).toBe(before);
+    }
+  });
+}

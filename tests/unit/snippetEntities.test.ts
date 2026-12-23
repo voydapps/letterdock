@@ -129,13 +129,14 @@ describe('repair of stored previews with codes', () => {
       row(REAL, 0),
       row('AT&T; and a &foo; here', 0),
       row('Not touched', 0),
-      row('', 0), // the next sync reads it again
+      row('Example Bank', 1), // the words that are there; the backfill reads it once more
       row("We're open, perché no", 1),
       row('AT&T; Q&A;', 1),
       row('Plain & simple; text', 1),
       row('Example Bank', 1),
     ]);
-    expect(ctx.messages.snippetTodo(1, 10).map((r) => r.id)).toEqual([added[4]]);
+    expect(ctx.messages.snippetTodo(1, 10)).toEqual([]);
+    expect(ctx.messages.snippetsToReadAgain(1, 10).map((r) => r.id)).toEqual([added[4]]);
     expect(emptied).toBe(1);
     ctx.hub.flush();
     expect(events.flatMap((e) => (e.type === 'messages:changed' ? e.updated : []))).toEqual([0, 1, 4, 5, 8].map((i) => added[i]));
@@ -144,6 +145,23 @@ describe('repair of stored previews with codes', () => {
     await run(ctx, () => emptied++);
     expect(ctx.messages.row(added[5]!)!.snippet).toBe('We&rsquo;re open');
     expect(emptied).toBe(1);
+    db.close();
+  });
+
+  it('the note to read a preview again does not outlive its reason', async () => {
+    const { ctx, db } = setup();
+    const { added } = ctx.messages.upsertHeaders([1, 2, 3].map((uid) => header({ folderId: 1, uid })));
+    for (const id of added) bare(db, id, `Example Bank ${PAD}`.slice(0, 200));
+    await run(ctx);
+    const notes = () => (db.prepare("SELECT count(*) AS n FROM kv WHERE k LIKE 'snippet_again:%'").get() as { n: number }).n;
+    expect(notes()).toBe(3);
+    db.prepare('DELETE FROM message WHERE id = ?').run(added[0]);
+    ctx.messages.saveBody(added[1]!, { rawZ: null, text: REAL, html: null, snippet: REAL, attachments: [], ftsBodyText: '' }, 1);
+    expect(ctx.messages.snippetsToReadAgain(1, 10).map((r) => r.id)).toEqual([added[2]]);
+    await run(ctx); // the next start
+    expect(notes()).toBe(1);
+    ctx.messages.markSnippetChecked([added[2]!]);
+    expect(notes()).toBe(0);
     db.close();
   });
 

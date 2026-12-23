@@ -6,6 +6,7 @@ import { simpleParser } from 'mailparser';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { dropCutCode, fullerPreview, isPadded, isThinPreview, looksLikeMarkup, makeSnippet, PREVIEW_CHARS } from '../messages/bodyUtils';
+import { isRefusal } from './badMail';
 import { pickSnippetPart, type FetchedLike, type SnippetPart } from './parse';
 import { toSequenceSet } from './syncDiff';
 
@@ -116,8 +117,8 @@ export async function fillSnippets(
   client: ImapFlow,
   fetched: FetchedLike[],
   idByUid: Map<number, number>,
-  /** Set to `failed: true` when a server fetch failed (the rows may work next time). */
-  stats?: { failed: boolean },
+  /** `failed`: a server fetch failed (the rows may work next time). `lost`: and that was not a plain "no". */
+  stats?: { failed: boolean; lost: boolean },
 ): Promise<number[]> {
   const parts = new Map<number, SnippetPart>();
   const byKey = new Map<string, { part: SnippetPart; uids: number[] }>();
@@ -158,6 +159,7 @@ export async function fillSnippets(
       }
     } catch (e) {
       if (stats) stats.failed = true;
+      if (stats && !isRefusal(client, e)) stats.lost = true;
       ctx.log.debug({ err: (e as Error).message }, 'snippet peek failed');
     }
   }
@@ -177,6 +179,7 @@ export async function fillSnippets(
       }
     } catch (e) {
       if (stats) stats.failed = true;
+      if (stats && !isRefusal(client, e)) stats.lost = true;
       ctx.log.debug({ err: (e as Error).message }, 'snippet fallback peek failed');
     }
   }
@@ -193,6 +196,8 @@ export const BACKFILL_BATCH = 50;
  * with an empty snippet in the folder that is open on `client`. Returns how many rows it looked at
  * (0 = nothing left to do). Rows with no text part, or whose message is gone, are marked as checked.
  * A fetch that failed (network) is not marked, so a later run tries again.
+ * When no empty ones are left: the rows that have a few words and are to be read once more. They have
+ * something to show, so a server that refuses is not asked for them again.
  */
 export async function backfillSnippetBatch(
   ctx: EngineContext,
@@ -200,17 +205,23 @@ export async function backfillSnippetBatch(
   folder: FolderRow,
   limit = BACKFILL_BATCH,
 ): Promise<number> {
-  const todo = ctx.messages.snippetTodo(folder.id, limit);
+  let todo = ctx.messages.snippetTodo(folder.id, limit);
+  const again = todo.length === 0;
+  if (again) todo = ctx.messages.snippetsToReadAgain(folder.id, limit);
   if (todo.length === 0) return 0;
+  const ids = todo.map((t) => t.id);
   const idByUid = new Map(todo.map((t) => [t.uid, t.id] as const));
   const rows = (await client.fetchAll(
     toSequenceSet([...idByUid.keys()]),
     { uid: true, bodyStructure: true },
     { uid: true },
-  )) as unknown as FetchedLike[];
-  const stats = { failed: false };
+  ).catch((e: unknown) => {
+    if (again && isRefusal(client, e)) ctx.messages.markSnippetChecked(ids);
+    throw e;
+  })) as unknown as FetchedLike[];
+  const stats = { failed: false, lost: false };
   const filled = await fillSnippets(ctx, client, rows, idByUid, stats);
-  const tried = stats.failed ? filled : todo.map((t) => t.id);
+  const tried = stats.failed && !(again && !stats.lost) ? filled : ids;
   ctx.messages.markSnippetChecked(tried);
   if (filled.length > 0) ctx.hub.changed({ folderIds: [folder.id], updated: filled });
   if (stats.failed) throw new Error('snippet peek failed');

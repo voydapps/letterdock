@@ -140,9 +140,8 @@ export function notBackNow(n: ReturnType<typeof notYet> & { gone: number }, fold
   const one = all + n.gone === 1;
   const [what, they] = one ? ['message', 'It'] : ['messages', 'They'];
   if ((n.maybe ?? 0) > 0 && (n.maybe ?? 0) + (n.still ?? 0) === all) {
-    return new AppException('SERVER_REJECTED', `Letterdock could not tell for sure which ${what} to put back. ${they} may still be in ${folder}. Please look there.`, {
-      retryable: false,
-    });
+    const no = one ? 'The message was not restored.' : 'Letterdock could not tell for sure which messages to put back.';
+    return new AppException('SERVER_REJECTED', `${no} ${they} may still be in ${folder}. Please look there.`, { retryable: false });
   }
   const at = n.still === all ? folder : null;
   return new AppException(
@@ -2014,7 +2013,7 @@ export class ActionService implements PendingOpsApi {
       return { restored: r.restored, asked: r.restored.length + gone + open.length, ...n };
     }
     if (open.length > 0) throw notBackNow(n, this.ctx.folders.row(open[0]!.destFolderId)?.name ?? 'the other folder');
-    throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
+    return { restored: [], asked: gone, ...n };
   }
 
   /**

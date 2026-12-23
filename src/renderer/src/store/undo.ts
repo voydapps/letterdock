@@ -418,10 +418,9 @@ function resultOf(o: Outcome): UndoResult | null {
   // The server refused the move, or the user took the mail back: it is not lost.
   if (o.asked + o.restored + o.failed === 0 && !o.error)
     return { text: 'Nothing to restore. Your mail is where it was before.', partial: false };
-  if (o.restored === 0 && o.later + o.unsure === 0) {
-    toastError(
-      o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : "It's too late to undo this.",
-    );
+  const error = o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : null;
+  if (o.restored === 0 && o.later + o.unsure === 0 && (error || o.gone === 0 || o.asked === 0)) {
+    toastError(error ?? "It's too late to undo this.");
     return null;
   }
   if (o.failed > 0) {

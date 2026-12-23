@@ -166,9 +166,9 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 3 }]);
     answer = async () => ({ restored: [], asked: 3, gone: 3, later: 0, unsure: 0 });
     await act(async () => t.undo.undoLast());
-    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
-      "It's too late to undo this.",
-    ]);
+    expect(t.text()).toBe('0 of 3 restored. 3 are no longer in Trash.');
+    expect(t.toasts.getState().items).toEqual([]);
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
   });
 
   it('says that mail is still in Trash when that is known', async () => {
@@ -318,6 +318,37 @@ describe('one growing toast', () => {
         ? `The message was not restored. ${words}`
         : 'The message can be restored when you are online.',
     );
+  });
+
+  it('one message that was deleted in Trash is not "too late"; a token that is over is', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    answer = async () => ({ restored: [], asked: 1, gone: 1, later: 0, unsure: 0 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('The message was not restored. It is no longer in Trash.');
+    await t.push('b-1');
+    answer = async () => {
+      throw { code: 'NOT_FOUND', message: 'This can no longer be undone.', retryable: false };
+    };
+    await act(async () => t.undo.undoLast());
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      "It's too late to undo this.",
+    ]);
+  });
+
+  it('the message window has no undo toast of its own: the same words in a plain one', async () => {
+    const t = await setup();
+    await act(async () => root?.unmount());
+    root = null;
+    await act(async () =>
+      t.undo.useUndo.getState().push({ tokens: ['w-1'], count: 1, kind: 'delete' }),
+    );
+    answer = async () => ({ restored: [], asked: 1, gone: 1, later: 0, unsure: 0 });
+    await act(async () => t.undo.undoWithToken('w-1'));
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      'The message was not restored. It is no longer in Trash.',
+    ]);
   });
 
   it('one message that the server refuses to put back', async () => {

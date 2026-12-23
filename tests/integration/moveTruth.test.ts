@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { notBackNow } from '../../src/engine/messages/actionService';
 import { Resting } from '../../src/engine/messages/heldOps';
 import type { AppEvent, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
@@ -717,6 +718,31 @@ describe('an undo says "gone" only when that is known', () => {
     expect(await undo(second.undoToken)).toMatchObject({ asked: 1 });
     await sent();
     await expect(undo(second.undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+  });
+
+  it.each([
+    ['toast', 1],
+    ['toast', 2],
+    ['clean-up toast', 1],
+    ['clean-up toast', 2],
+  ])('all of it was deleted in Trash on another device: gone, not "too late" (%s, %i)', async (from, many) => {
+    const names = ['One', 'Two'].slice(0, many);
+    await boot({ inbox: names.map((s) => mail(s)) });
+    const { undoToken } = from === 'toast' ? await act(rows('INBOX').map((m) => m.id), { type: 'delete' }) : await clean();
+    await sent();
+    for (const s of names) await server!.expunge('Trash', uidOn('Trash', s));
+    await sync('Trash');
+    expect(await undo(undoToken)).toEqual({ restored: [], asked: many, gone: many, later: 0, unsure: 0 });
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } }); // (now it is over)
+  });
+
+  it('the words for one message and for more', () => {
+    const says = (n: object) => notBackNow({ gone: 0, later: 0, unsure: 0, ...n }, 'Trash').appError.message;
+    expect(says({ unsure: 1, maybe: 1 })).toBe('The message was not restored. It may still be in Trash. Please look there.');
+    expect(says({ unsure: 1, still: 1 })).toBe('The message could not be moved back now. It is still in Trash.');
+    expect(says({ unsure: 1 })).toBe('The message could not be looked up on the server now. Try Undo again in a moment.');
+    expect(says({ unsure: 1, gone: 1 })).toBe('The messages could not be looked up on the server now. Try Undo again in a moment.');
+    expect(says({ unsure: 2, maybe: 2 })).toBe('Letterdock could not tell for sure which messages to put back. They may still be in Trash. Please look there.');
   });
 
   it.each(['toast', 'History'])('it could not be moved back now: it is said that it is still in Trash (%s)', async (from) => {

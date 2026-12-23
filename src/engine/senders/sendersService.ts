@@ -533,7 +533,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
     this.log.dropIfEmpty(id);
     if (res.restored === 0 && !choices) {
       if (res.later + res.unsure > 0) throw notBackNow(res, 'Trash');
-      throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
+      if (res.gone === 0) throw new AppException('NOT_FOUND', 'This can no longer be undone.');
     }
     const { ids, ...n } = res;
     return { ...n, restored: ids };

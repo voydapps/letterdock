@@ -884,7 +884,8 @@ export interface UndoRes {
    * `restored` is what this PC did; the server is told after that. When it refuses, `undo:changed` follows.
    * A message that is already where it was (the server refused the move, the user took it back) is not counted. So
    * `asked` 0 = there was nothing to put back.
-   * When there was, and not one message came back, the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
+   * When some are `later` or `unsure` and not one message came back, the call fails instead (mostly `retryable`).
+   * NOT_FOUND: this token is over. All `gone` is an answer, not an error.
    */
   asked?: number;
   gone?: number;

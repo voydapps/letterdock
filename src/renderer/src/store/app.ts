@@ -8,6 +8,7 @@ import type {
   AppSettings,
   Folder,
   FolderCounts,
+  FolderId,
   OAuthSettings,
 } from '../../../shared/ipc';
 import { asAppError, call } from '../lib/api';
@@ -221,6 +222,7 @@ export const useApp = create<AppState>((set, get) => ({
 
 // ---------- selectors / helpers ----------
 export function unreadOfFolder(counts: FolderCounts | null, f: Folder): number {
+  if (f.role === 'sent' || f.role === 'drafts') return 0;
   const c = counts?.perFolder.find((p) => p.folderId === f.id);
   return c ? c.unread : f.unreadCount;
 }
@@ -229,6 +231,22 @@ export function unreadOfFolder(counts: FolderCounts | null, f: Folder): number {
 export function totalOfFolder(counts: FolderCounts | null, f: Folder): number {
   const c = counts?.perFolder.find((p) => p.folderId === f.id);
   return c ? c.total : f.totalCount;
+}
+
+/**
+ * Sent and Drafts never look unread: what is there is your own. (A mail to yourself can carry the unread flag of its
+ * Inbox copy, on Gmail it is the same mail.) Display only: no flag changes, and opening it marks it as read as before.
+ */
+export function neverUnread(folderId: FolderId): boolean {
+  const role = useApp.getState().folders.find((f) => f.id === folderId)?.role;
+  return role === 'sent' || role === 'drafts';
+}
+
+/** False when every one of these rows is in Sent or Drafts: "Mark as read / unread" has nothing to show there. */
+export function canMarkRead(rows: readonly { id: number; folderId: FolderId }[], ids: readonly number[]): boolean {
+  const set = new Set(ids);
+  const picked = rows.filter((r) => set.has(r.id));
+  return picked.length === 0 || !picked.every((r) => neverUnread(r.folderId));
 }
 
 export function accountInbox(folders: Folder[], accountId: AccountId): Folder | undefined {

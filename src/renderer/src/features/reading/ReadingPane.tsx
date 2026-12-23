@@ -2,7 +2,7 @@ import { memo, useEffect, useRef, useState } from 'react';
 import type { AppError, MessageBody, MessageHeader } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
 import { Banner, Button, Dialog, Skeleton } from '../../components/ui';
-import { useApp } from '../../store/app';
+import { neverUnread, useApp } from '../../store/app';
 import { tipOfThisStart, tips } from './tips';
 import { openIdOf, useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
@@ -118,6 +118,7 @@ function MultiCard({ ids, items }: { ids: number[]; items: ListItem[] }) {
   const sel = items.filter((m) => ids.includes(m.id));
   const sameAccount = new Set(sel.map((m) => m.accountId)).size <= 1;
   const allRead = sel.every((m) => m.seen);
+  const own = sel.length > 0 && sel.every((m) => m.draft || neverUnread(m.folderId));
   const allFlagged = sel.every((m) => m.flagged);
   return (
     <div className="empty" style={{ height: '100%' }}>
@@ -131,9 +132,11 @@ function MultiCard({ ids, items }: { ids: number[]; items: ListItem[] }) {
         <Button icon="folder" disabled={!sameAccount} onClick={() => useUi.getState().set({ moveDialog: ids })}>
           Move
         </Button>
-        <Button icon="unread" onClick={() => void applyToMessages(ids, { type: 'markRead', read: !allRead })}>
-          {allRead ? 'Mark unread' : 'Mark read'}
-        </Button>
+        {own ? null : (
+          <Button icon="unread" onClick={() => void applyToMessages(ids, { type: 'markRead', read: !allRead })}>
+            {allRead ? 'Mark unread' : 'Mark read'}
+          </Button>
+        )}
         <Button icon="flag" onClick={() => void applyToMessages(ids, { type: 'flag', flagged: !allFlagged })}>
           {allFlagged ? 'Unflag' : 'Flag'}
         </Button>

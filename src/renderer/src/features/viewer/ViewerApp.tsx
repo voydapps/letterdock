@@ -7,7 +7,7 @@ import { ContactPopoverHost } from '../../components/ContactPopover';
 import { Icon } from '../../components/Icon';
 import { MessageView } from '../reading/ReadingPane';
 import { MailDialogsHost } from '../dialogs/MailDialogs';
-import { useApp } from '../../store/app';
+import { neverUnread, useApp } from '../../store/app';
 import { useList } from '../../store/list';
 import { undoRefused, undoWithToken } from '../../store/undo';
 import { handleOutboxEvent } from '../../store/outbox';
@@ -216,7 +216,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
           });
         case 'markUnread':
           return run(() => {
-            if (live) void applyToMessages([messageId], { type: 'markRead', read: false });
+            if (live && !(header && neverUnread(header.folderId))) void applyToMessages([messageId], { type: 'markRead', read: false });
           });
         case 'move':
           return run(() => {
@@ -237,7 +237,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [messageId, gone, left]);
+  }, [messageId, gone, left, header]);
 
   let content;
   if (load.status === 'loading' || (load.status === 'ready' && !header)) {

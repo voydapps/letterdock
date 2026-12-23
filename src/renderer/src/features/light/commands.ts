@@ -2,7 +2,7 @@
 // the box opens: no database query, no network. This file loads with the box (dynamic import).
 import type { Account, Folder, MessageHeader } from '../../../../shared/ipc';
 import type { IconName } from '../../components/Icon';
-import { useApp, accountInbox } from '../../store/app';
+import { useApp, accountInbox, canMarkRead } from '../../store/app';
 import { selectAllStep } from '../list/SelectAll';
 import { cleanUpRows, sendersOfRows } from '../../store/cleanup';
 import { targetIds, useList, type ListItem } from '../../store/list';
@@ -131,10 +131,11 @@ function messageCommands(): Command[] {
   add({ id: 'delete', label: 'Delete', icon: 'trash', hint: 'Delete', run: () => deleteMessages(ids) });
   add({ id: 'deletePermanent', label: 'Delete for good...', icon: 'trash', hint: 'Shift+Delete', run: () => deleteMessagesPermanently(ids) });
   if (sameAccount) add({ id: 'move', label: 'Move to...', icon: 'folder', hint: 'Ctrl+Shift+M', run: () => useUi.getState().set({ moveDialog: ids }) });
-  if (rows.some((r) => !r.seen)) {
+  const markable = canMarkRead(rows, ids);
+  if (markable && rows.some((r) => !r.seen)) {
     add({ id: 'markRead', label: 'Mark as read', icon: 'mail-open', hint: 'Ctrl+Q', run: () => void applyToMessages(ids, { type: 'markRead', read: true }) });
   }
-  if (rows.some((r) => r.seen)) {
+  if (markable && rows.some((r) => r.seen)) {
     add({ id: 'markUnread', label: 'Mark as unread', icon: 'unread', hint: 'Ctrl+U', run: () => void applyToMessages(ids, { type: 'markRead', read: false }) });
   }
   const flagged = rows.every((r) => r.flagged);

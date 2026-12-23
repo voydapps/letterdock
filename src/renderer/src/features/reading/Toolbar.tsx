@@ -45,6 +45,8 @@ export function Toolbar({
   if (file) return <FileToolbar file={file} onSource={onSource} onPrint={print} />;
   const readIcon = header.seen ? 'unread' : 'mail-open';
   const role = roleOf(header);
+  // Sent and Drafts never look unread, so there is no "Mark as read / unread" there.
+  const own = role === 'sent' || role === 'drafts';
   const snoozeable = !isDraft && (canSnoozeRole(role) || header.snoozedUntil !== undefined);
   const mutable = !isDraft && role !== 'sent';
   const unsubState = unsubscribeMenuState(unsub.info);
@@ -87,13 +89,17 @@ export function Toolbar({
               disabled: gone,
               onSelect: () => void applyToMessages([header.id], { type: 'flag', flagged: !header.flagged }),
             },
-            {
-              label: header.seen ? 'Mark as unread' : 'Mark as read',
-              icon: readIcon,
-              disabled: gone,
-              hint: 'Ctrl+U',
-              onSelect: () => void applyToMessages([header.id], { type: 'markRead', read: !header.seen }),
-            },
+            ...(own
+              ? []
+              : ([
+                  {
+                    label: header.seen ? 'Mark as unread' : 'Mark as read',
+                    icon: readIcon,
+                    disabled: gone,
+                    hint: 'Ctrl+U',
+                    onSelect: () => void applyToMessages([header.id], { type: 'markRead', read: !header.seen }),
+                  },
+                ] as MenuEntry[])),
             {
               label: 'Move to...',
               icon: 'folder',
@@ -121,11 +127,15 @@ export function Toolbar({
                     icon: 'flag',
                     onSelect: () => void applyToMessages([header.id], { type: 'flag', flagged: !header.flagged }),
                   },
-                  {
-                    label: header.seen ? 'Mark as unread' : 'Mark as read',
-                    icon: readIcon,
-                    onSelect: () => void applyToMessages([header.id], { type: 'markRead', read: !header.seen }),
-                  },
+                  ...(own
+                    ? []
+                    : [
+                        {
+                          label: header.seen ? 'Mark as unread' : 'Mark as read',
+                          icon: readIcon,
+                          onSelect: () => void applyToMessages([header.id], { type: 'markRead', read: !header.seen }),
+                        },
+                      ]),
                   'sep',
                 ] as MenuEntry[])
               : []),
@@ -244,15 +254,17 @@ export function Toolbar({
             >
               <Icon name="flag" size={20} filled={header.flagged} />
             </button>
-            <button
-              type="button"
-              className="tbtn ico fold"
-              title={header.seen ? 'Mark as unread' : 'Mark as read'}
-              aria-label={header.seen ? 'Mark as unread' : 'Mark as read'}
-              onClick={() => void applyToMessages([header.id], { type: 'markRead', read: !header.seen })}
-            >
-              <Icon name={readIcon} size={20} />
-            </button>
+            {own ? null : (
+              <button
+                type="button"
+                className="tbtn ico fold"
+                title={header.seen ? 'Mark as unread' : 'Mark as read'}
+                aria-label={header.seen ? 'Mark as unread' : 'Mark as read'}
+                onClick={() => void applyToMessages([header.id], { type: 'markRead', read: !header.seen })}
+              >
+                <Icon name={readIcon} size={20} />
+              </button>
+            )}
             <span style={{ marginLeft: 'auto' }} />
             {moreButton}
           </>

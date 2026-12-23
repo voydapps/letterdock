@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { FolderId, AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Banner, Button, IconButton, Initials, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
-import { useApp } from '../../store/app';
+import { neverUnread, useApp } from '../../store/app';
 import { useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { touches, useConvSignal } from '../../store/conversations';
@@ -461,16 +461,18 @@ export function ConversationView({
               >
                 <Icon name="flag" size={20} filled={flagged} />
               </button>
-              <button
-                type="button"
-                className="tbtn ico fold"
-                title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
-                aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
-                disabled={gone}
-                onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
-              >
-                <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
-              </button>
+              {row && neverUnread(row.folderId) ? null : (
+                <button
+                  type="button"
+                  className="tbtn ico fold"
+                  title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
+                  aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
+                  disabled={gone}
+                  onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
+                >
+                  <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
+                </button>
+              )}
               <span style={{ marginLeft: 'auto' }} />
               <button
                 type="button"
@@ -607,7 +609,8 @@ function Card({
   const ref = useRef<HTMLElement>(null);
   const markDelay = useApp((s) => s.settings?.markReadDelayMs ?? 1500);
   const [seenLocal, setSeenLocal] = useState(h.seen);
-  const isUnread = unread && !seenLocal;
+  // A card from Sent never looks unread; it opens and is marked as read like any other.
+  const isUnread = unread && !seenLocal && !neverUnread(h.folderId);
   // Keep the on-screen flag in step when the message changes elsewhere (Ctrl+U, a menu, another window).
   const [seenProp, setSeenProp] = useState(h.seen);
   if (seenProp !== h.seen) {
@@ -764,7 +767,7 @@ function Card({
 }
 
 function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void, color: ColorToggle | null): MenuEntry[] {
-  return [
+  const entries: MenuEntry[] = [
     {
       label: h.seen ? 'Mark as unread' : 'Mark as read',
       icon: h.seen ? 'unread' : 'mail-open',
@@ -797,6 +800,8 @@ function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void, 
       },
     },
   ];
+  // Sent and Drafts never look unread: the first entry is left out there.
+  return neverUnread(h.folderId) ? entries.slice(1) : entries;
 }
 
 /** "..." of the conversation toolbar. A narrow pane also gets the buttons it has no room for. */
@@ -812,11 +817,15 @@ function conversationMenu(row: ListItem, folded: boolean, canSnooze: boolean): M
         icon: 'flag',
         onSelect: () => void applyToMessages([row.id], { type: 'flag', flagged: !row.flagged }),
       },
-      {
-        label: row.seen ? 'Mark as unread' : 'Mark as read',
-        icon: row.seen ? 'unread' : 'mail-open',
-        onSelect: () => void applyToMessages([row.id], { type: 'markRead', read: !row.seen }),
-      },
+      ...(neverUnread(row.folderId)
+        ? []
+        : ([
+            {
+              label: row.seen ? 'Mark as unread' : 'Mark as read',
+              icon: row.seen ? 'unread' : 'mail-open',
+              onSelect: () => void applyToMessages([row.id], { type: 'markRead', read: !row.seen }),
+            },
+          ] as MenuEntry[])),
       ...(canSnooze
         ? ([{ label: 'Snooze', icon: 'alarm', hint: 'H', onSelect: () => undefined, children: snoozeMenuEntries([row.id]) }] as MenuEntry[])
         : []),

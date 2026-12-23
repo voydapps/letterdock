@@ -189,3 +189,47 @@ describe('tip in the empty reading pane', () => {
     expect(tips('gmail')[0]).toBe('Press C to write a new message.');
   });
 });
+
+describe('Sent and Drafts never look unread', () => {
+  const folder = (role: string) =>
+    ({ id: 1, accountId: 'a1', path: role, name: role, delimiter: '/', role, selectable: true, unreadCount: 3, totalCount: 7 }) as never;
+
+  async function folderScreen(role: string) {
+    const s = await screen('stay');
+    const { MenuHost, useMenu } = await import('../../src/renderer/src/components/ui');
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () => root.render(createElement(MenuHost)));
+    await act(async () => s.useApp.setState({ folders: [folder(role)] }));
+    await s.open(3);
+    const row = document.querySelector<HTMLElement>('#msg-3')!;
+    await s.press('ContextMenu');
+    await s.wait(40);
+    const menu = [...document.querySelectorAll('[role=menu] .mi')].map((e) => e.textContent ?? '');
+    await act(async () => useMenu.getState().close());
+    return { ...s, row, menu };
+  }
+
+  it.each(['sent', 'drafts'])('%s: no bold, dot, word, "Mark as" action or unread count', async (role) => {
+    const s = await folderScreen(role);
+    expect(s.row.classList.contains('unread')).toBe(false);
+    expect(document.querySelector('.row .ud')).toBeNull();
+    expect(s.row.getAttribute('aria-label')).not.toContain('Unread');
+    expect(s.row.querySelector('[aria-label^="Mark as"]')).toBeNull();
+    expect(s.menu.some((m) => m.startsWith('Mark as'))).toBe(false);
+    expect(document.querySelector('.rtool [aria-label^="Mark as"]')).toBeNull();
+    const { unreadOfFolder, canMarkRead } = await import('../../src/renderer/src/store/app');
+    expect(unreadOfFolder(null, folder(role))).toBe(0);
+    expect(canMarkRead(s.list.getState().items, [3])).toBe(false);
+    // Display only: opening it marks it as read, as before.
+    await s.wait(80);
+    if (role === 'sent') expect(marked).toContain(3);
+  });
+
+  it('other folders stay as they were', async () => {
+    const s = await folderScreen('inbox');
+    expect(document.querySelector('.row.unread .ud')).not.toBeNull();
+    expect(s.menu.some((m) => m.startsWith('Mark as'))).toBe(true);
+  });
+});

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { CONV_MOVE_EVENT, LIST_MOVE_EVENT, isPlainKey, isTypingTarget, matchShortcut, startsSequence, worksWhileTyping, type ShortcutId } from '../../lib/shortcuts';
-import { useApp, accountInbox, activePreset } from '../../store/app';
+import { useApp, accountInbox, activePreset, canMarkRead } from '../../store/app';
 import { openIdOf, targetIds, useList } from '../../store/list';
 import { selectAllStep } from '../list/SelectAll';
 import { useUi } from '../../store/ui';
@@ -225,8 +225,10 @@ export function useGlobalShortcuts(): void {
         case 'archive':
           return run(() => void applyToMessages(ids, { type: 'archive' }));
         case 'markRead':
+          if (!canMarkRead(useList.getState().items, ids)) return;
           return run(() => void applyToMessages(ids, { type: 'markRead', read: true }));
         case 'markUnread':
+          if (!canMarkRead(useList.getState().items, ids)) return;
           return run(() => void applyToMessages(ids, { type: 'markRead', read: false }));
         case 'flag':
           return run(() => void applyToMessages(ids, { type: 'flag', flagged: !(first?.flagged ?? false) }));

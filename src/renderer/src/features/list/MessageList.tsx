@@ -14,7 +14,7 @@ import {
   useMenu,
   type MenuEntry,
 } from '../../components/ui';
-import { useApp } from '../../store/app';
+import { neverUnread, useApp } from '../../store/app';
 import { useList, type ListItem } from '../../store/list';
 import { GROUP_HEADING_H, ROW_HEIGHT, defaultDirection, isUnified, useUi, type Density, type View } from '../../store/ui';
 import { useAccountColor, useAccountMap } from '../../lib/hooks';
@@ -95,7 +95,8 @@ export function viewTitle(view: View, accounts: Account[], folders: Folder[]): s
 export function MessageList({ className }: { className?: string }) {
   const view = useUi((s) => s.view);
   const mode = useUi((s) => s.mode);
-  const unreadOnly = useUi((s) => s.unreadOnly);
+  // Sent and Drafts have no "Unread only": the filter chosen elsewhere does not count there.
+  const unreadOnly = useUi((s) => s.unreadOnly && !(s.view.kind === 'folder' && neverUnread(s.view.folderId)));
   const density = useUi((s) => s.density);
   const accounts = useApp((s) => s.accounts);
   const folders = useApp((s) => s.folders);
@@ -677,9 +678,10 @@ function useUiInactive(): boolean {
 
 // ---------- list header pieces ----------
 function FilterButton() {
-  const unreadOnly = useUi((s) => s.unreadOnly);
   const view = useUi((s) => s.view);
-  const disabled = view.kind === 'unread' || view.kind === 'flagged';
+  const own = view.kind === 'folder' && neverUnread(view.folderId);
+  const unreadOnly = useUi((s) => s.unreadOnly) && !own;
+  const disabled = view.kind === 'unread' || view.kind === 'flagged' || own;
   return (
     <button
       type="button"
@@ -767,7 +769,8 @@ function SelectionBar({ count, ids, items }: { count: number; ids: number[]; ite
     label: allFlagged ? 'Unflag' : 'Flag',
     run: () => void applyToMessages(ids, { type: 'flag', flagged: !allFlagged }),
   };
-  const extra = [spam, read, flag];
+  // Sent and Drafts never look unread, so there is nothing to mark there.
+  const extra = sel.length > 0 && sel.every((m) => m.draft || neverUnread(m.folderId)) ? [spam, flag] : [spam, read, flag];
   return (
     <div className="sel-bar" role="toolbar" aria-label="Actions for selected messages">
       <HeaderCheck />
@@ -1062,12 +1065,13 @@ export const MessageRow = memo(function MessageRow({
   // The reply/forward mark is never shown in Sent or Drafts: those flags sit on the original message, not the sent copy.
   const inOutbound = folder?.role === 'sent' || folder?.role === 'drafts' || m.draft;
   const replied = inOutbound ? '' : repliedLabel(m.answered, m.forwarded);
+  const looksRead = m.seen || inOutbound;
   const date = listDate(m.date);
   const label = [
     m.snoozeReturnedAt ? 'Snoozed, back from snooze' : '',
     m.pinned ? 'Pinned' : '',
     m.muted ? 'Muted conversation' : '',
-    m.seen ? 'Read' : 'Unread',
+    looksRead ? 'Read' : 'Unread',
     m.flagged ? 'Flagged' : '',
     replied,
     m.hasAttachments ? 'Has attachment' : '',
@@ -1075,7 +1079,7 @@ export const MessageRow = memo(function MessageRow({
     .filter(Boolean)
     .join(', ');
   const aria = conv
-    ? `${m.snoozeReturnedAt ? 'Snoozed, back from snooze, ' : ''}${m.pinned ? 'Pinned, ' : ''}${m.muted ? 'Muted conversation, ' : ''}${m.seen ? 'Read' : 'Unread'}, ${m.flagged ? 'Flagged, ' : ''}${replied ? `${replied}, ` : ''}${m.hasAttachments ? 'Has attachment, ' : ''}conversation with ${who}, ${conv.count} messages${conv.unreadCount > 0 ? `, ${conv.unreadCount} unread` : ''}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${conv.latest.fromMe ? 'You: ' : ''}${m.snippet}`
+    ? `${m.snoozeReturnedAt ? 'Snoozed, back from snooze, ' : ''}${m.pinned ? 'Pinned, ' : ''}${m.muted ? 'Muted conversation, ' : ''}${looksRead ? 'Read' : 'Unread'}, ${m.flagged ? 'Flagged, ' : ''}${replied ? `${replied}, ` : ''}${m.hasAttachments ? 'Has attachment, ' : ''}conversation with ${who}, ${conv.count} messages${conv.unreadCount > 0 && !inOutbound ? `, ${conv.unreadCount} unread` : ''}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${conv.latest.fromMe ? 'You: ' : ''}${m.snippet}`
     : `${label}, from ${who}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${m.snippet}`;
   const youPrefix = conv?.latest.fromMe ? 'You: ' : '';
   const scopeWord = conv ? `conversation (${conv.count} messages)` : '';
@@ -1088,7 +1092,7 @@ export const MessageRow = memo(function MessageRow({
       aria-setsize={setsize}
       aria-label={openOnly ? `Open in the reading pane, not selected. ${aria}` : aria}
       aria-busy={m.draftSync === 'saving' ? true : undefined}
-      className={`row d-${density} ${m.seen ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''}`}
+      className={`row d-${density} ${looksRead ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''}`}
       onClick={(e) => onClick(e, m)}
       onDoubleClick={() => onOpen(m)}
       draggable
@@ -1114,7 +1118,7 @@ export const MessageRow = memo(function MessageRow({
         onMenu(e.clientX, e.clientY, m);
       }}
     >
-      {!m.seen ? <i className="ud" /> : null}
+      {!looksRead ? <i className="ud" /> : null}
       <span className="slot">
         <button
           type="button"
@@ -1136,7 +1140,7 @@ export const MessageRow = memo(function MessageRow({
       </span>
       <div className="l1">
         <span className={`snd ${conv ? 'conv' : ''}`} title={conv ? who : outgoing ? undefined : m.from?.address}>
-          {conv ? <ConversationParticipants conv={conv} /> : <Highlight text={who} terms={terms} />}
+          {conv ? <ConversationParticipants conv={conv} quiet={inOutbound} /> : <Highlight text={who} terms={terms} />}
         </span>
         <span className="ico">
           {replied ? (
@@ -1257,16 +1261,18 @@ export const MessageRow = memo(function MessageRow({
             void applyToMessages([m.id], { type: 'flag', flagged: !m.flagged });
           }}
         />
-        <IconButton
-          icon={m.seen ? 'unread' : 'mail-open'}
-          label={conv ? `Mark conversation as ${m.seen ? 'unread' : 'read'}` : m.seen ? 'Mark as unread' : 'Mark as read'}
-          size="sm"
-          tabIndex={-1}
-          onClick={(e) => {
-            e.stopPropagation();
-            void applyToMessages([m.id], { type: 'markRead', read: !m.seen });
-          }}
-        />
+        {inOutbound ? null : (
+          <IconButton
+            icon={m.seen ? 'unread' : 'mail-open'}
+            label={conv ? `Mark conversation as ${m.seen ? 'unread' : 'read'}` : m.seen ? 'Mark as unread' : 'Mark as read'}
+            size="sm"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              void applyToMessages([m.id], { type: 'markRead', read: !m.seen });
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -1442,11 +1448,15 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
     { label: 'Reply all', icon: 'replyall', hint: 'Ctrl+Shift+R', disabled: multi, onSelect: () => composeFrom('replyAll', m.id) },
     { label: 'Forward', icon: 'fwd', hint: 'Ctrl+F', disabled: multi, onSelect: () => composeFrom('forward', m.id) },
     'sep',
-    {
-      label: m.seen ? 'Mark as unread' : 'Mark as read',
-      icon: m.seen ? 'unread' : 'mail-open',
-      onSelect: () => void applyToMessages(ids, { type: 'markRead', read: !m.seen }),
-    },
+    ...(sel.every((x) => x.draft || neverUnread(x.folderId))
+      ? []
+      : ([
+          {
+            label: m.seen ? 'Mark as unread' : 'Mark as read',
+            icon: m.seen ? 'unread' : 'mail-open',
+            onSelect: () => void applyToMessages(ids, { type: 'markRead', read: !m.seen }),
+          },
+        ] as MenuEntry[])),
     {
       label: m.flagged ? 'Unflag' : 'Flag',
       icon: 'flag',

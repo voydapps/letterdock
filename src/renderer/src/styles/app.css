@@ -2413,6 +2413,16 @@ select.inp {
   gap: 2px;
   overflow: auto;
 }
+.snav .srow {
+  height: 34px;
+  gap: 8px;
+}
+.snav .sback {
+  margin-bottom: 8px;
+}
+.snav .spage {
+  display: none;
+}
 .scont {
   flex: 1;
   overflow: auto;
@@ -2443,6 +2453,34 @@ select.inp {
 .sin p.lead {
   color: var(--t2);
   margin-bottom: 8px;
+}
+/* One setting = a control and its help text right under it; the same space after each one. */
+.sin .field,
+.sin .set {
+  margin-bottom: 16px;
+}
+.sin .set .field {
+  margin-bottom: 0;
+}
+.sin .set .field + .field {
+  margin-top: 16px;
+}
+.sin .set p.hint,
+.sin .set .field-ok {
+  margin-top: 4px;
+}
+.sin .set .rad-hint,
+.sin .set p.indent {
+  margin: 0 0 0 28px;
+}
+.sin .set .rad-hint + .rad {
+  margin-top: 8px;
+}
+.sin .set p.set-lead {
+  margin: 0 0 8px;
+}
+.sin .set .snz-times .field {
+  margin-top: 0;
 }
 .arow {
   display: flex;
@@ -2553,6 +2591,14 @@ table.keys td:first-child {
   width: 220px;
   white-space: nowrap;
 }
+/* Tighter rows on the Settings page, so the whole table is at most two screens (DESIGN-SPEC 0.9 G). */
+.sin table.keys td {
+  padding-top: 1px;
+  padding-bottom: 1px;
+}
+.sin table.keys th.kgroup {
+  padding-top: 8px;
+}
 .kalt,
 .kseq,
 .kpart {
@@ -2648,7 +2694,7 @@ kbd {
   transition: opacity 0.15s;
 }
 .field-ok {
-  margin: -8px 0 12px;
+  margin-top: 4px;
 }
 .btn-row {
   display: flex;
@@ -3085,6 +3131,36 @@ kbd {
   }
   .scont {
     padding: 16px;
+  }
+}
+
+/* Narrow Settings: no side column, a bar on top. */
+@media (max-width: 599px) {
+  .sbody {
+    flex-direction: column;
+  }
+  .snav {
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    overflow: visible;
+    border-bottom: 1px solid var(--border);
+  }
+  .snav .srow {
+    display: none;
+  }
+  .snav .sback {
+    display: flex;
+    width: auto;
+    margin: 0;
+  }
+  .snav .spage {
+    display: block;
+    flex: 1;
+    width: auto;
+    min-width: 140px;
   }
 }
 

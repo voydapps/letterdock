@@ -55,11 +55,14 @@ const SETTINGS_PAGES: [SettingsSection, string, string][] = [
   ['accounts', 'Accounts', ''],
   ['general', 'General', ''],
   ['appearance', 'Appearance', ''],
-  ['mail', 'Mail', ''],
+  ['reading', 'Reading', ''],
+  ['writing', 'Writing', ''],
+  ['privacy', 'Privacy', ''],
+  ['storage', 'Storage', ''],
   ['rules', 'Rules', ''],
   ['notifications', 'Notifications', ''],
-  ['keys', 'Advanced (sign-in keys)', ''],
   ['shortcuts', 'Shortcuts', ''],
+  ['keys', 'Advanced (sign-in keys)', ''],
   ['about', 'About', ''],
 ];
 

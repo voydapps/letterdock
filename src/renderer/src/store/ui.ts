@@ -32,7 +32,7 @@ export const DEFAULT_SORT: ListSort = { sort: 'date', direction: 'desc' };
 
 export type Page = 'mail' | 'settings';
 export type SettingsSection =
-  'accounts' | 'general' | 'appearance' | 'mail' | 'rules' | 'notifications' | 'keys' | 'shortcuts' | 'about';
+  'accounts' | 'general' | 'appearance' | 'reading' | 'writing' | 'privacy' | 'storage' | 'rules' | 'notifications' | 'shortcuts' | 'keys' | 'about';
 export type SettingsAnchor = 'quick-replies';
 export type Density = 'compact' | 'comfortable' | 'roomy';
 export type LayoutMode = 'wide' | 'medium' | 'narrow';
@@ -167,7 +167,8 @@ interface UiState {
   set: (p: Partial<UiState>) => void;
   setView: (v: View) => void;
   toggleExpanded: (id: AccountId, value?: boolean) => void;
-  openSettings: (section?: SettingsSection, accountId?: AccountId | null, anchor?: SettingsAnchor) => void;
+  /** 'mail' is the old name of Reading and Writing: the main process and the message windows still send it. */
+  openSettings: (section?: SettingsSection | 'mail', accountId?: AccountId | null, anchor?: SettingsAnchor) => void;
   closeSettings: () => void;
   startSearch: (query: string, accountId: AccountId | null) => void;
   exitSearch: () => void;
@@ -238,7 +239,8 @@ export const useUi = create<UiState>()(
         set((s) => ({
           page: 'settings',
           drawerOpen: false,
-          settingsSection: section ?? s.settingsSection,
+          settingsSection:
+            section === 'mail' ? (anchor === 'quick-replies' ? 'writing' : 'reading') : (section ?? s.settingsSection),
           settingsAccountId: accountId === undefined ? null : accountId,
           settingsAnchor: anchor ?? null,
         })),

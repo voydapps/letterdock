@@ -604,7 +604,7 @@ function Card({
     autoTimer.current?.cancel();
   }, [unread]);
 
-  // Mark as read once the open card is at least half visible (Settings > Mail > Mark a message as read).
+  // Mark as read once the open card is at least half visible (Settings > Reading > Mark a message as read).
   // This starts when the card opens, not when the unread flag changes, so "Mark as unread" stays.
   useEffect(() => {
     if (!open || held || markDelay < 0 || m.isDraft || !unreadRef.current) return;

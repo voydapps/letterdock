@@ -243,7 +243,7 @@ export function MessageView({
       await call('senders.allowImages', { address: senderAddress, allow: true });
       if (remoteImages === 'block') await useApp.getState().updateSettings({ remoteImages: 'allowKnownSenders' });
       setImagesLoaded(true);
-      toast(`Images from ${senderAddress} will load automatically. Change this in Settings, Mail.`);
+      toast(`Images from ${senderAddress} will load automatically. Change this in Settings, Privacy.`);
     } catch (e) {
       reportActionError(e);
     }
@@ -393,7 +393,7 @@ export function BodyPanel({ body, senderAddress, attachments, trackerNote = true
       await call('senders.allowImages', { address: senderAddress, allow: true });
       if (remoteImages === 'block') await useApp.getState().updateSettings({ remoteImages: 'allowKnownSenders' });
       setImagesLoaded(true);
-      toast(`Images from ${senderAddress} will load automatically. Change this in Settings, Mail.`);
+      toast(`Images from ${senderAddress} will load automatically. Change this in Settings, Privacy.`);
     } catch (e) {
       reportActionError(e);
     }

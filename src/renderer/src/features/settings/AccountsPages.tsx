@@ -21,7 +21,7 @@ export function AccountsList() {
     <>
       <h1>Accounts</h1>
       <p className="lead">Add as many accounts as you like. It is free.</p>
-      <div style={{ margin: '16px 0 12px' }}>
+      <div className="set" data-setting="add-account" style={{ marginTop: 16 }}>
         <Button variant="primary" icon="plus" onClick={() => useUi.getState().set({ addAccount: {} })}>
           Add account
         </Button>
@@ -246,15 +246,13 @@ export function AccountSettings({ accountId }: { accountId: string }) {
         value={String(account.syncDays)}
         onChange={(e) => void save({ syncDays: Number(e.target.value) })}
         style={{ maxWidth: 240 }}
+        help="Older mail is removed from this PC only. It stays on the server. Use 'Search on server' to find it."
       >
         {[30, 90, 180, 365].map((d) => (
           <option key={d} value={d}>{d === 365 ? '1 year' : `${d} days`}</option>
         ))}
         {![30, 90, 180, 365].includes(account.syncDays) ? <option value={account.syncDays}>{account.syncDays} days</option> : null}
       </SelectField>
-      <p className="hint" style={{ marginTop: -6, marginBottom: 12 }}>
-        Older mail is removed from this PC only. It stays on the server. Use 'Search on server' to find it.
-      </p>
       <Checkbox
         checked={account.enabled}
         label="Check this account for new mail"

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// Settings > Mail: "Download new mail in the background" (prefetchDays).
+// Settings > Storage: "Download new mail in the background" (prefetchDays).
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import { DEFAULT_SETTINGS } from '../../src/main/settings';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe('Settings > Mail prefetch row', () => {
+describe('Settings > Storage prefetch row', () => {
   it('shows the choices, the help text, and sends the picked number', async () => {
     const patches: unknown[] = [];
     (window as unknown as { api: unknown }).api = {
@@ -24,7 +24,7 @@ describe('Settings > Mail prefetch row', () => {
     const { useUi } = await import('../../src/renderer/src/store/ui');
     const { SettingsPage } = await import('../../src/renderer/src/features/settings/SettingsPage');
     useApp.setState({ settings: { ...DEFAULT_SETTINGS }, accounts: [] });
-    useUi.getState().openSettings('mail', null);
+    useUi.getState().openSettings('storage', null);
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);

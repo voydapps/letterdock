@@ -6,7 +6,7 @@ import { call } from '../../lib/api';
 import { reportActionError } from '../../store/toasts';
 import { useUpdates } from '../../store/updates';
 import { updateLine } from '../../lib/updateText';
-import { useSetting } from './common';
+import { Setting, useSetting } from './common';
 
 // ---------- General ----------
 type DefaultAppState = 'default' | 'other' | 'unknown';
@@ -97,64 +97,74 @@ export function General() {
     <>
       <h1>General</h1>
       <h2>STARTUP</h2>
-      <Checkbox checked={settings.launchAtLogin} label="Start Letterdock when I sign in to Windows" onChange={(v) => void set({ launchAtLogin: v })} />
-      <Checkbox
-        checked={settings.startMinimizedToTray}
-        disabled={!settings.launchAtLogin}
-        label="Start hidden in the background"
-        onChange={(v) => void set({ startMinimizedToTray: v })}
-      />
-      <p className="hint indent">
-        Start hidden when Windows starts. This only works together with &ldquo;Start Letterdock when I sign in to Windows&rdquo;.
-      </p>
-      <Checkbox checked={settings.closeToTray} label="Keep running in the background when I close the window" onChange={(v) => void set({ closeToTray: v })} />
-      <p className="hint indent">
-        Letterdock keeps checking for mail and shows notifications. To close it fully, use Quit in the menu of its icon near the clock.
-      </p>
+      <Setting id="launch-at-login">
+        <Checkbox checked={settings.launchAtLogin} label="Start Letterdock when I sign in to Windows" onChange={(v) => void set({ launchAtLogin: v })} />
+      </Setting>
+      <Setting id="start-hidden">
+        <Checkbox
+          checked={settings.startMinimizedToTray}
+          disabled={!settings.launchAtLogin}
+          label="Start hidden in the background"
+          onChange={(v) => void set({ startMinimizedToTray: v })}
+        />
+        <p className="hint indent">
+          Start hidden when Windows starts. This only works together with &ldquo;Start Letterdock when I sign in to Windows&rdquo;.
+        </p>
+      </Setting>
+      <Setting id="close-to-tray">
+        <Checkbox checked={settings.closeToTray} label="Keep running in the background when I close the window" onChange={(v) => void set({ closeToTray: v })} />
+        <p className="hint indent">
+          Letterdock keeps checking for mail and shows notifications. To close it fully, use Quit in the menu of its icon near the clock.
+        </p>
+      </Setting>
 
       <h2>DEFAULT EMAIL APP</h2>
-      <DefaultAppRow
-        status={defaultApp.status}
-        announce={defaultApp.announce}
-        onOpenWindowsSettings={() => void call('app.openDefaultAppsSettings').catch((e) => reportActionError(e))}
-      />
+      <Setting id="default-app">
+        <DefaultAppRow
+          status={defaultApp.status}
+          announce={defaultApp.announce}
+          onOpenWindowsSettings={() => void call('app.openDefaultAppsSettings').catch((e) => reportActionError(e))}
+        />
+      </Setting>
 
       <h2>UPDATES</h2>
-      <Checkbox
-        checked={settings.autoUpdateCheck}
-        disabled={unavailable}
-        label="Check for updates automatically"
-        onChange={(v) => void set({ autoUpdateCheck: v })}
-      />
-      {unavailable ? (
-        <p className="hint indent">Updates work in the installed app. This is a development run.</p>
-      ) : (
-        <div className="btn-row" style={{ marginTop: 8 }}>
-          {update?.state === 'ready' ? (
-            <Button
-              variant="primary"
-              onClick={() => void call('updates.install').catch((e) => reportActionError(e))}
-            >
-              Restart now
-            </Button>
-          ) : (
-            <Button
-              loading={update?.state === 'checking'}
-              disabled={busy}
-              onClick={() =>
-                void call('updates.check')
-                  .then((s) => useUpdates.getState().setStatus(s))
-                  .catch((e) => reportActionError(e))
-              }
-            >
-              {update?.state === 'checking' ? 'Checking...' : 'Check now'}
-            </Button>
-          )}
-          <span className="hint" role="status" aria-live="polite">
-            {updateLine(update)}
-          </span>
-        </div>
-      )}
+      <Setting id="updates">
+        <Checkbox
+          checked={settings.autoUpdateCheck}
+          disabled={unavailable}
+          label="Check for updates automatically"
+          onChange={(v) => void set({ autoUpdateCheck: v })}
+        />
+        {unavailable ? (
+          <p className="hint indent">Updates work in the installed app. This is a development run.</p>
+        ) : (
+          <div className="btn-row" style={{ marginTop: 8 }}>
+            {update?.state === 'ready' ? (
+              <Button
+                variant="primary"
+                onClick={() => void call('updates.install').catch((e) => reportActionError(e))}
+              >
+                Restart now
+              </Button>
+            ) : (
+              <Button
+                loading={update?.state === 'checking'}
+                disabled={busy}
+                onClick={() =>
+                  void call('updates.check')
+                    .then((s) => useUpdates.getState().setStatus(s))
+                    .catch((e) => reportActionError(e))
+                }
+              >
+                {update?.state === 'checking' ? 'Checking...' : 'Check now'}
+              </Button>
+            )}
+            <span className="hint" role="status" aria-live="polite">
+              {updateLine(update)}
+            </span>
+          </div>
+        )}
+      </Setting>
     </>
   );
 }

@@ -5,7 +5,7 @@ import { Button, Checkbox, SelectField, TextField } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { asAppError, call } from '../../lib/api';
 import { reportActionError, toastError } from '../../store/toasts';
-import { useSetting, useSavedFlag } from './common';
+import { Setting, useSetting, useSavedFlag } from './common';
 
 const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -55,7 +55,7 @@ export function Advanced() {
       <h1>Advanced</h1>
       <p className="lead">Most people never need to change these.</p>
       <h2>MICROSOFT SIGN-IN KEY</h2>
-      <p className="hint" style={{ marginBottom: 8 }}>
+      <p className="hint set-lead">
         Letterdock has its own key for &ldquo;Sign in with Microsoft&rdquo;. If you registered your own app, you can use its key instead. Your key stays on this PC.
       </p>
       {usingBuiltIn ? (
@@ -66,17 +66,19 @@ export function Advanced() {
       {!oauth.microsoft.effectiveClientId ? (
         <div className="bad" style={{ marginBottom: 12 }}><Icon name="warn" />No key is set, so Microsoft sign-in will not work yet.</div>
       ) : null}
-      <TextField
-        label="Application (client) ID"
-        mono
-        value={id}
-        placeholder={oauth.microsoft.builtInClientId ?? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'}
-        onChange={(e) => setId(e.target.value)}
-        error={idErr}
-        hint={undefined}
-      />
-      {id && !idErr ? <div className="ok field-ok"><Icon name="check" />Looks good</div> : null}
-      <div style={{ maxWidth: 260 }}>
+      <Setting id="microsoft-key">
+        <TextField
+          label="Application (client) ID"
+          mono
+          value={id}
+          placeholder={oauth.microsoft.builtInClientId ?? 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'}
+          onChange={(e) => setId(e.target.value)}
+          error={idErr}
+          hint={undefined}
+        />
+        {id && !idErr ? <div className="ok field-ok"><Icon name="check" />Looks good</div> : null}
+      </Setting>
+      <div className="set" data-setting="tenant" style={{ maxWidth: 260 }}>
         <SelectField
           label="Tenant"
           value={['common', 'consumers', 'organizations'].includes(tenant) ? tenant : 'custom'}
@@ -96,10 +98,12 @@ export function Advanced() {
         <span className="saved" role="status" style={{ opacity: saved ? 1 : 0 }}><Icon name="check" />Saved</span>
       </div>
       <h2>LOGGING</h2>
-      <Checkbox checked={settings.verboseLogging} label="Write detailed logs (for troubleshooting)" onChange={(v) => void set({ verboseLogging: v })} />
-      <div style={{ marginTop: 8 }}>
+      <Setting id="verbose-logs">
+        <Checkbox checked={settings.verboseLogging} label="Write detailed logs (for troubleshooting)" onChange={(v) => void set({ verboseLogging: v })} />
+      </Setting>
+      <Setting id="log-folder">
         <Button onClick={() => void call('app.openLogs').catch((e) => reportActionError(e))}>Open log folder</Button>
-      </div>
+      </Setting>
     </>
   );
 }

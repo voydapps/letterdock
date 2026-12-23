@@ -178,15 +178,23 @@ export function SelectField({
   label,
   children,
   className,
+  help,
+  helpId,
   ...rest
-}: SelectHTMLAttributes<HTMLSelectElement> & { label: string }) {
+}: SelectHTMLAttributes<HTMLSelectElement> & { label: string; help?: ReactNode; helpId?: string }) {
   const id = useId();
+  const hid = helpId ?? `${id}-help`;
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <select id={id} className={`inp ${className ?? ''}`} {...rest}>
+      <select id={id} className={`inp ${className ?? ''}`} aria-describedby={help ? hid : undefined} {...rest}>
         {children}
       </select>
+      {help ? (
+        <div className="hint" id={hid}>
+          {help}
+        </div>
+      ) : null}
     </div>
   );
 }

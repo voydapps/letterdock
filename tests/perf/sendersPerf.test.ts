@@ -1,5 +1,5 @@
 // One measured run of the 0.8 clean-up work on 50,000 messages and 20 accounts (DESIGN-SPEC 0.8 C9 budgets).
-// Opt-in: PERF_SENDERS=1 npx vitest run tests/perf/sendersPerf.test.ts   (one process, under a minute)
+// Opt-in: npm run perf:senders   (one process, under a minute; PERF_ROWS=5000 for a quick look)
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

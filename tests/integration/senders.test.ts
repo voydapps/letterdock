@@ -174,6 +174,25 @@ describe('clean up, with a server', () => {
     expect((await history()).items).toMatchObject([{ count: 3, restored: 2, gone: 1, undone: true }]);
   });
 
+  it('the server did the move, but the answer never came (crash): undo finds the mail in Trash', async () => {
+    const acc = await boot({ inbox: [mail('One'), mail('Two')] });
+    await call('system.networkChanged', { online: false });
+    await waitFor('offline', () => h!.engine.sessions.statuses()[0]?.state === 'offline');
+    const end = await run();
+    await server!.withClient(async (c) => {
+      const lock = await c.getMailboxLock('INBOX');
+      await c.messageMove(String(server!.mailbox('INBOX').messages.find((m) => String(m.raw).includes('Subject: One'))!.uid), 'Trash', { uid: true });
+      lock.release();
+    });
+    await call('system.networkChanged', { online: true });
+    await waitFor('sent', () => h!.engine.sessions.statuses()[0]?.state === 'online' && h!.engine.actions.count(acc.id) === 0);
+    expect(on('Trash')).toEqual(['One', 'Two']);
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 2, gone: 0, later: 0 });
+    await sent(acc.id);
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+    expect(on('Trash')).toEqual([]);
+  });
+
   it('offline: undo of mail that cannot be looked up now can be done later', async () => {
     const acc = await boot({ inbox: [mail('One')] });
     const end = await run();

@@ -27,6 +27,7 @@
     "test:watch": "vitest",
     "bench": "node scripts/bench.mjs",
     "perf": "node scripts/perf-baseline.mjs",
+    "perf:senders": "node scripts/perf-senders.mjs",
     "postinstall": "node node_modules/electron/install.js && electron-builder install-app-deps",
     "icons": "node scripts/build-icons.mjs",
     "badges": "node scripts/build-badges.mjs",

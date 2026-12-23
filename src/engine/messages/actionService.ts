@@ -1634,6 +1634,7 @@ export class ActionService implements PendingOpsApi {
     const taken = new Set<MessageId>();
     let snoozed = false;
     while (left.length > 0) {
+      if (this.stopped) throw new AppException('CANCELLED', 'Letterdock is closing.');
       const part = left.slice(-PART);
       const found = new Map<MessageId, MoveEntry>();
       const missing: MoveEntry[] = [];

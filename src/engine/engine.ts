@@ -386,7 +386,7 @@ export function createEngine(opts: EngineOptions): Engine {
       if (!row || row.flag_deleted === 1) return { done: false };
       if (r.action === 'read') {
         if (row.flag_seen === 1) return { done: false };
-        const res = await actions.applyQuiet([row.id], { type: 'markRead', read: true });
+        const res = await actions.apply({ messageIds: [row.id], action: { type: 'markRead', read: true } });
         return { done: res.succeeded.length > 0 };
       }
       if (ctx.folders.row(row.folder_id)?.role !== 'inbox') return { done: false };
@@ -526,7 +526,7 @@ export function createEngine(opts: EngineOptions): Engine {
         actions.stop();
         await within(actions.drain(), left(1000));
         await within(sessions.shutdown(), left());
-        const rest = Promise.allSettled([compose.drain(), jobs.drain(), actions.drain(), cacheCleaning]);
+        const rest = Promise.allSettled([compose.drain(), jobs.drain(), senders.choices.idle(), actions.drain(), cacheCleaning]);
         const finished = (await within(rest, left())) !== undefined;
         ctx.hub.close();
         // Something still runs: leave the database open for it. The process ends now, and what was
@@ -540,6 +540,7 @@ export function createEngine(opts: EngineOptions): Engine {
       actions.stop();
       await actions.drain().catch(() => undefined);
       await sessions.shutdown();
+      await senders.choices.idle();
       // A body-cache cleanup may still be deleting files and reading the database.
       await cacheCleaning?.catch(() => undefined);
       ctx.hub.close();

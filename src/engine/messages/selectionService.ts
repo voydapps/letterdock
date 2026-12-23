@@ -64,8 +64,9 @@ export class SelectionService {
     if (!req.scope === !req.search) throw new AppException('INVALID_INPUT', 'Give a list or a search.');
     const db = this.ctx.db;
     const cols = `m.id, m.account_id, m.folder_id, m.message_id, m.thread_id, m.date_ms, m.flag_flagged, m.pinned_at`;
-    // Inbox first: when Gmail shows one message twice, the Inbox row is the one that moves (and comes back).
-    const order = `ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'archive' THEN 2 WHEN 'all' THEN 2 ELSE 1 END, m.date_ms DESC, m.id DESC`;
+    // Account by account, so a part touches few folders (their counts are read again after every part). Inbox
+    // first: when Gmail shows one message twice, the Inbox row is the one that moves (and comes back).
+    const order = `ORDER BY m.account_id, CASE f.role WHEN 'inbox' THEN 0 WHEN 'archive' THEN 2 WHEN 'all' THEN 2 ELSE 1 END, m.date_ms DESC, m.id DESC`;
     let rows: Raw[];
     if (req.scope) {
       const f = scopeFilter(req.scope, req.unreadOnly, excludedFromUnified(db));

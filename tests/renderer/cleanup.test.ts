@@ -187,8 +187,7 @@ describe('the quiet offer', () => {
     expect($('.toast.offer')!.contains(document.activeElement)).toBe(false);
     await click(button('Clean up...'));
     await until(() => $<HTMLSelectElement>('.cl-choice select')?.value === 'trash', 'preset');
-    // Never beside a dialog. (The next day: one offer a day.)
-    localStorage.clear();
+    // Never beside a dialog.
     await act(async () => offer());
     await tick();
     expect($('.toast.offer')).toBeNull();
@@ -199,19 +198,18 @@ describe('the quiet offer', () => {
     await until(() => useApp.getState().settings?.offerCleanup === false, 'setting saved');
   });
 
-  it('shows at most one offer a day; a withdrawn one does not count', async () => {
+  it('shows every offer of the engine, which decides how often; a withdrawn one goes away', async () => {
     const offer = { address: NEWS, name: 'Brightloop Weekly', count: 3, accountId: 'a1' };
-    const open = () => useCleanup.getState().offer;
+    const open = () => useCleanup.getState().offer?.address;
     await act(async () => showOffer(offer));
+    // 24 hours later it can be the same day here (the clock was changed), and the card was closed long ago.
     await act(async () => useCleanup.getState().setOffer(null));
-    await act(async () => showOffer(offer));
-    expect(open()).toBeNull();
-    localStorage.clear();
-    await act(async () => showOffer(offer));
-    await act(async () => withdrawOffer(NEWS));
-    expect(open()).toBeNull();
-    await act(async () => showOffer(offer));
-    expect(open()).not.toBeNull();
+    await act(async () => showOffer({ ...offer, address: 'other@x.example' }));
+    expect(open()).toBe('other@x.example');
+    await act(async () => withdrawOffer(NEWS)); // (not the one on screen)
+    expect(open()).toBe('other@x.example');
+    await act(async () => withdrawOffer('other@x.example'));
+    expect(open()).toBeUndefined();
   });
 });
 

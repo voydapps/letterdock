@@ -43,13 +43,8 @@ export const useCleanup = create<CleanupState>((set) => ({
   setOffer: (offer) => set({ offer }),
 }));
 
-/** At most one offer a day. The day of the last one, kept on this PC. */
-const OFFER_DAY = 'letterdock.offerDay';
-
+/** The engine decides how often: at most one in 24 hours. */
 export function showOffer(offer: CleanupOffer): void {
-  const today = new Date().toDateString();
-  if (localStorage.getItem(OFFER_DAY) === today) return;
-  localStorage.setItem(OFFER_DAY, today);
   useCleanup.getState().setOffer(offer);
 }
 
@@ -57,7 +52,6 @@ export function showOffer(offer: CleanupOffer): void {
 export function withdrawOffer(address: string): void {
   if (useCleanup.getState().offer?.address !== address) return;
   useCleanup.getState().setOffer(null);
-  localStorage.removeItem(OFFER_DAY);
 }
 
 export function isOwnAddress(address: string): boolean {

@@ -689,6 +689,18 @@ describe('the quiet offer', () => {
     expect(offers()).toHaveLength(2);
   });
 
+  it('an offer that was taken back does not use up the day: the next sender can be offered', async () => {
+    fresh().addAccount('a');
+    const three = (address: string) => [1, 2, 3].map((i) => box.add('a', 'INBOX', NAMED(i, address)));
+    const first = await del(...three('a@x.example'));
+    await undo(first.undoToken);
+    await del(...three('b@x.example'));
+    expect(offers()).toMatchObject([{ address: 'a@x.example' }, { address: 'b@x.example' }]);
+    // This one stays, so the day is used up.
+    await del(...three('c@x.example'));
+    expect(offers()).toHaveLength(2);
+  });
+
   it('a big "Select all" delete makes at most one offer, at its end', async () => {
     fresh().addAccount('a');
     for (let i = 0; i < 1100; i++) box.add('a', 'INBOX', NAMED(i, `s${i % 7}@x.example`));

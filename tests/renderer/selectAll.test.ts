@@ -318,7 +318,7 @@ describe('select all past the loaded rows', () => {
     await s.wait();
     expect(s.useUndo.getState().steps).toHaveLength(0);
     const said = s.toasts();
-    expect(said).toContain('2,328 messages deleted permanently');
+    expect(said).toContain('2,328 messages deleted for good');
     expect(said).not.toContain('Trash');
   });
 
@@ -336,7 +336,7 @@ describe('select all past the loaded rows', () => {
     expect(modal).toContain(
       '340 messages in an account without a Trash folder will be deleted for good.',
     );
-    await s.click(document.querySelector('.modal .foot .primary')!);
+    await s.click(document.querySelector('.modal .foot .danger')!);
     const jobId = of('selection.apply')[0]!.jobId as string;
     await act(async () =>
       s.useBulk.getState().event({

@@ -141,7 +141,7 @@ describe('Shift+Delete (permanent delete)', () => {
     expect(list.getState().items.map((m) => m.id)).toEqual([1, 3]);
     expect(undo.getState().steps).toEqual([]);
     const t = toasts.getState().items.at(-1)!;
-    expect(t.message).toBe('1 message deleted permanently');
+    expect(t.message).toBe('1 message deleted for good');
     expect(t.actionLabel).toBeUndefined();
   });
 });

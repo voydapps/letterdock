@@ -106,6 +106,29 @@ export const useUndo = create<UndoState>((set) => ({
 const word = (n: number) => (n === 1 ? 'message' : 'messages');
 export const countMessages = (n: number) => `${n.toLocaleString('en-US')} ${word(n)}`;
 
+/**
+ * What an Undo brought back, saying only what is known. `unsure`: the server did not confirm yet.
+ */
+export function restoreWords(r: {
+  asked: number;
+  restored: number;
+  gone?: number;
+  later?: number;
+  unsure?: number;
+}): string {
+  const n = (v: number) => v.toLocaleString('en-US');
+  if (r.restored >= r.asked && !r.later && !r.unsure)
+    return `${countMessages(r.restored)} restored.`;
+  return [
+    `${n(r.restored)} of ${n(r.asked)} restored.`,
+    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer in Trash.` : '',
+    r.later ? `${n(r.later)} can be restored when you are online.` : '',
+    r.unsure ? `${n(r.unsure)} could not be checked yet.` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 const KIND_WORDS: Record<UndoKind, string> = {
   delete: 'deleted',
   archive: 'archived',
@@ -220,7 +243,7 @@ function resultOf(o: Outcome): UndoResult | null {
   }
   if (o.failed > 0) {
     return {
-      text: `${o.restored.toLocaleString('en-US')} restored. ${o.failed.toLocaleString('en-US')} could not be restored.`,
+      text: restoreWords({ asked: o.restored + o.failed, restored: o.restored }),
       partial: true,
     };
   }

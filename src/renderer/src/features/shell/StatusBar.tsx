@@ -243,7 +243,7 @@ export function StatusBar() {
                   useUi.getState().setView({ kind: 'senders' });
                 }}
               >
-                {cleaned.toLocaleString('en-US')} cleaned today
+                {cleaned.toLocaleString('en-US')} moved to Trash today
               </button>
               {right.length > 0 ? <span className="sb-div" aria-hidden="true" /> : null}
             </>

@@ -1063,6 +1063,18 @@ svg.i.fill {
   height: 2px;
   background: var(--on-accent);
 }
+.lhead-sender {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 12px 4px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.lhead-sender .grow {
+  flex: 1;
+}
 .lhead .hcheck {
   margin-right: -12px;
 }
@@ -3350,5 +3362,25 @@ kbd {
   .eml-drop-box {
     border-color: Highlight;
     color: CanvasText;
+  }
+}
+
+/* Text buttons of Clean up, the Senders page and the toasts are at least 24 px high. */
+.cl-dlg .link,
+.cl-bulk .link,
+.snd-wrap .link,
+.toast .link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+/* High contrast: a text button must still look like a link. */
+@media (forced-colors: active) {
+  .link {
+    color: LinkText;
+    text-decoration: underline;
+  }
+  .link:disabled {
+    color: GrayText;
   }
 }

@@ -9,7 +9,7 @@ import { SendersTabPanel } from './SendersList';
 import './senders.css';
 
 const TABS: [SendersTab, string][] = [
-  ['senders', 'Senders'],
+  ['senders', 'All senders'],
   ['auto', 'Automatic'],
   ['history', 'History'],
 ];

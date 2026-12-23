@@ -3,6 +3,7 @@ import { useMemo, useRef, useState } from 'react';
 import type { CleanupPreview, SenderRow, SenderUnsubscribe } from '../../../../shared/ipc';
 import { Button, Checkbox, Dialog } from '../../components/ui';
 import { call } from '../../lib/api';
+import { jobBusy } from '../../lib/bulk';
 import { useApp } from '../../store/app';
 import { countMessages } from '../../store/undo';
 import { toast, toastError } from '../../store/toasts';
@@ -50,7 +51,10 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
   const count = included.reduce((n, s) => n + s.count, 0);
   const ready = !!data && !preview.busy && !preview.error;
 
+  const onlyPeople = ready && count === 0 && persons.length > 0;
+
   const run = () => {
+    if (jobBusy()) return;
     onClose();
     const one = included.length === 1 ? included[0]! : null;
     void runCleanup({
@@ -67,7 +71,7 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
 
   return (
     <Dialog
-      title={ready ? `Move ${countMessages(count)} to Trash?` : 'Move to Trash?'}
+      title={ready && count > 0 ? `Move ${countMessages(count)} to Trash?` : 'Move mail to Trash?'}
       className="cl-bulk"
       onClose={onClose}
       initialFocus=".foot .btn:not(.primary)"
@@ -81,7 +85,9 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
       {data ? (
         <>
           <p className="dlg-p">
-            From {senders(included.length)}, {periodWords[req.period]}, on this PC.
+            {onlyPeople
+              ? 'You write to the people you selected.'
+              : `From ${senders(included.length)}, ${periodWords[req.period]}, on this PC.`}
           </p>
           <ul className="cl-list scroll" tabIndex={0} aria-label="Senders">
             {included.map((s) => (
@@ -95,16 +101,17 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
             <Checkbox
               checked={withPeople}
               onChange={setWithPeople}
-              label={`Also move mail from ${people(persons.length)} you write to`}
+              label={`${included.length > 0 ? 'Also move' : 'Move'} mail from ${people(persons.length)} you write to`}
             />
           ) : null}
           <p className="cl-help">Not included: flagged, pinned, snoozed.</p>
         </>
       ) : null}
+      {ready && count === 0 ? <p className="cl-reason">Nothing is selected.</p> : null}
       <div className="foot">
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" className="cl-go" disabled={!ready || count === 0} onClick={run}>
-          {ready ? `Move ${num(count)} to Trash` : 'Move to Trash'}
+          {ready && count > 0 ? `Move ${num(count)} to Trash` : 'Move to Trash'}
         </Button>
       </div>
     </Dialog>
@@ -119,14 +126,16 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
   const addresses = chosen.map((r) => r.address);
   // All their mail: the choice itself is not limited to the period of the page.
   const preview = usePreview(addresses.length > 0 ? addresses : ['nobody@invalid'], req.period);
-  const count = addresses.length > 0 ? (preview.data?.total ?? 0) : 0;
   const counting = preview.busy && addresses.length > 0;
+  const count = addresses.length > 0 && !counting ? (preview.data?.total ?? 0) : 0;
+  const moving = alsoMove && count > 0;
 
   const save = async () => {
+    if (moving && jobBusy()) return;
     onClose();
     const one = chosen.length === 1 ? chosen[0]! : null;
     const who = one ? (one.name ?? one.address) : senders(chosen.length);
-    if (alsoMove && count > 0) {
+    if (moving) {
       await runCleanup({
         req: {
           addresses,
@@ -170,18 +179,22 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
     >
       <p className="dlg-p">For {senders(chosen.length)}. Only while Letterdock is running.</p>
       {preview.error ? <CountError retry={preview.retry} /> : null}
-      <Checkbox
-        checked={alsoMove && count > 0}
-        disabled={counting || count === 0}
-        onChange={setAlsoMove}
-        label={
-          counting
-            ? 'Counting...'
-            : count === 1
+      {count > 0 ? (
+        <Checkbox
+          checked={alsoMove}
+          onChange={setAlsoMove}
+          label={
+            count === 1
               ? 'Also move their 1 message now'
               : `Also move their ${num(count)} messages now`
-        }
-      />
+          }
+        />
+      ) : null}
+      {counting ? (
+        <p className="dlg-p" aria-busy="true">
+          Counting...
+        </p>
+      ) : null}
       {persons.length > 0 ? (
         <Checkbox
           checked={withPeople}
@@ -189,6 +202,7 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
           label={`Include ${people(persons.length)} you write to`}
         />
       ) : null}
+      {chosen.length === 0 ? <p className="cl-reason">Nothing is selected.</p> : null}
       <div className="foot">
         <Button onClick={onClose}>Cancel</Button>
         <Button
@@ -197,7 +211,7 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
           disabled={chosen.length === 0 || counting}
           onClick={() => void save()}
         >
-          Save
+          {moving ? `Save and move ${num(count)}` : 'Save'}
         </Button>
       </div>
     </Dialog>
@@ -240,8 +254,20 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
   const stop = useRef(false);
   const ready = !!info.data && !info.busy;
   const label = (g: Group) => g.row.name ?? g.row.address;
+  const theirs = chosen.map((g) => g.row.address);
+  const found = useCounted<CleanupPreview>(
+    theirs.length > 0 && !run ? JSON.stringify([theirs, req.period]) : null,
+    () => call('cleanup.preview', { addresses: theirs, period: req.period }),
+  );
+  const movable =
+    theirs.length > 0 && !found.busy
+      ? (found.data?.perSender ?? []).filter((s) => !s.protected).reduce((n, s) => n + s.count, 0)
+      : 0;
+  const moving = alsoMove && movable > 0;
 
   const start = async (list: Group[]) => {
+    // Before anything that cannot be undone: the move must be able to run afterwards.
+    if (alsoMove && jobBusy()) return;
     stop.current = false;
     setShowFailed(false);
     const failed: Group[] = [];
@@ -276,7 +302,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
   };
 
   let body;
-  if (tooMany) body = <p className="dlg-p">Tick {UNSUBSCRIBE_MAX} or fewer to unsubscribe.</p>;
+  if (tooMany) body = <p className="dlg-p">Select {UNSUBSCRIBE_MAX} or fewer to unsubscribe.</p>;
   else if (!online)
     body = <p className="dlg-p">You&apos;re offline. Try again when you are connected.</p>;
   else if (info.error) {
@@ -295,7 +321,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
         <p className="dlg-p">
           {run.finished
             ? `Unsubscribed from ${num(run.done - bad)}.${bad ? ` ${num(bad)} failed.` : ''}${run.stopped ? ' Stopped.' : ''}`
-            : `${num(run.done + 1)} of ${num(run.total)}...`}
+            : `Unsubscribing... ${num(run.done + 1)} of ${num(run.total)}`}
         </p>
         {run.finished && bad > 0 ? (
           showFailed ? (
@@ -387,11 +413,11 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
             </div>
           ) : null}
         </div>
-        {direct.length > 0 ? (
+        {movable > 0 ? (
           <Checkbox
             checked={alsoMove}
             onChange={setAlsoMove}
-            label="Also move their mail to Trash"
+            label={`Also move their ${countMessages(movable)} to Trash`}
           />
         ) : null}
       </>
@@ -407,6 +433,11 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
       initialFocus=".foot .btn:not(.primary)"
     >
       {body}
+      {ready && !run && !tooMany && online && chosen.length === 0 ? (
+        <p className="cl-reason">
+          {direct.length > 0 ? 'Nothing is selected.' : 'None of these can be unsubscribed here.'}
+        </p>
+      ) : null}
       <div className="foot">
         {running ? (
           <Button onClick={() => (stop.current = true)}>Stop</Button>
@@ -421,7 +452,11 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
               disabled={!ready || chosen.length === 0}
               onClick={() => void start(chosen)}
             >
-              {ready && chosen.length > 0 ? `Unsubscribe ${num(chosen.length)}` : 'Unsubscribe'}
+              {!ready || chosen.length === 0
+                ? 'Unsubscribe'
+                : moving
+                  ? `Unsubscribe ${num(chosen.length)} and move ${num(movable)}`
+                  : `Unsubscribe ${num(chosen.length)}`}
             </Button>
           </>
         )}

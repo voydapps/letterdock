@@ -125,7 +125,7 @@ function messageCommands(): Command[] {
     add({ id: 'archive', label: 'Archive', icon: 'archive', hint: 'E', run: () => void applyToMessages(ids, { type: 'archive' }) });
   }
   add({ id: 'delete', label: 'Delete', icon: 'trash', hint: 'Delete', run: () => deleteMessages(ids) });
-  add({ id: 'deletePermanent', label: 'Delete permanently...', icon: 'trash', hint: 'Shift+Delete', run: () => deleteMessagesPermanently(ids) });
+  add({ id: 'deletePermanent', label: 'Delete for good...', icon: 'trash', hint: 'Shift+Delete', run: () => deleteMessagesPermanently(ids) });
   if (sameAccount) add({ id: 'move', label: 'Move to...', icon: 'folder', hint: 'Ctrl+Shift+M', run: () => useUi.getState().set({ moveDialog: ids }) });
   if (rows.some((r) => !r.seen)) {
     add({ id: 'markRead', label: 'Mark as read', icon: 'mail-open', hint: 'Ctrl+Q', run: () => void applyToMessages(ids, { type: 'markRead', read: true }) });

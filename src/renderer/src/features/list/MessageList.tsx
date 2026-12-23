@@ -444,11 +444,12 @@ export function MessageList({ className }: { className?: string }) {
           ) : null}
           <HeaderCheck />
           <h2 title={view.kind === 'sender' ? view.address : undefined}>{headerTitle}</h2>
-          {view.kind === 'sender' ? (
-            <IconButton icon="broom" label="Clean up..." size="sm" onClick={() => cleanUpSender(view.address, view.name)} />
-          ) : null}
-          <SortButton />
-          <FilterButton />
+          {view.kind === 'sender' ? null : (
+            <>
+              <SortButton />
+              <FilterButton />
+            </>
+          )}
           <IconButton
             icon="more"
             label="More list actions"
@@ -458,6 +459,17 @@ export function MessageList({ className }: { className?: string }) {
           />
         </div>
       )}
+      {view.kind === 'sender' && !showSelectionBar && !search ? (
+        // A line of its own, so the name above has the whole width.
+        <div className="lhead-sender">
+          <Button size="sm" icon="broom" onClick={() => cleanUpSender(view.address, view.name)}>
+            Clean up
+          </Button>
+          <span className="grow" />
+          <SortButton />
+          <FilterButton />
+        </div>
+      ) : null}
       {showSelectionBar ? <SelectAllBanner where={headerTitle} /> : null}
       {viewFolder && (viewFolder.role === 'trash' || viewFolder.role === 'junk') && items.length > 0 ? (
         <div className="empty-bar">
@@ -1319,6 +1331,7 @@ function snoozedMenu(m: ListItem, ids: number[]): MenuEntry[] {
     },
     'sep',
     { label: 'Delete', icon: 'trash', hint: 'Delete', onSelect: () => deleteMessages(ids) },
+    ...cleanEntries(m, ids),
   ];
 }
 
@@ -1412,6 +1425,7 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
       onSelect: () => void applyToMessages(ids, { type: inJunk ? 'notSpam' : 'spam' }),
     },
     { label: 'Delete', icon: 'trash', hint: 'Delete', onSelect: () => deleteMessages(ids) },
+    ...cleanEntries(m, ids),
     'sep',
     {
       label: 'Copy sender address',
@@ -1429,7 +1443,6 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
         if (m.from) useUi.getState().startSearch(`from:${m.from.address}`, null);
       },
     },
-    ...cleanEntries(m, ids),
     // Not for Sent, Drafts, Outbox or Scheduled mail, and not with several rows selected (DESIGN-SPEC 3.12.3).
     ...(!multi && !isDraft && canMakeRuleFrom(m) && ruleSender(m)
       ? ([

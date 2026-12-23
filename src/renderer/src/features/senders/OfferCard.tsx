@@ -96,7 +96,7 @@ function Card({ offer }: { offer: CleanupOffer }) {
                 useApp.getState().updateSettings({ offerCleanup: false }).catch(reportActionError);
               }}
             >
-              Don&apos;t ask again
+              Turn off these offers
             </button>
           </div>
         </>

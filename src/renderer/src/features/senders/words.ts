@@ -4,6 +4,7 @@ import type {
   SenderChoiceMode,
   SenderChoiceValue,
   SenderPeriod,
+  SenderRow,
 } from '../../../../shared/ipc';
 
 export const num = (n: number) => n.toLocaleString('en-US');
@@ -53,16 +54,27 @@ export function choiceValue(key: ChoiceKey): SenderChoiceValue | null {
 /** The "New mail" column. */
 export function choiceShort(c: { mode: SenderChoiceMode; days: SenderChoiceDays | null }): string {
   return c.mode === 'trash'
-    ? 'Trash'
+    ? 'Always move to Trash'
     : c.mode === 'newest'
       ? 'Keep newest'
       : `After ${c.days ?? 7} days`;
 }
 
-/** "...and always move new mail to Trash" */
-export function choicePhrase(key: ChoiceKey): string {
-  if (key === 'trash') return 'always move new mail to Trash';
-  if (key === 'newest') return 'keep only the newest mail';
-  if (key === 'none') return 'remove the choice for new mail';
-  return `move new mail to Trash after ${key} days`;
+/** After "Also: ": what the choice does. */
+export function alsoWords(key: ChoiceKey): string {
+  if (key === 'trash') return 'new mail from them will go to Trash';
+  if (key === 'newest') return 'only their newest mail will stay';
+  if (key === 'none') return 'the choice for new mail is removed';
+  return `new mail from them will go to Trash after ${key} days`;
+}
+
+/**
+ * How many of this sender's messages can move, for the period of the page. `toCleanInPeriod` comes
+ * from the engine; without it only "All" is known (`toClean` is all mail). Null: not known.
+ */
+export function movableOf(
+  row: SenderRow & { toCleanInPeriod?: number },
+  period: SenderPeriod,
+): number | null {
+  return row.toCleanInPeriod ?? (period === 'all' ? row.toClean : null);
 }

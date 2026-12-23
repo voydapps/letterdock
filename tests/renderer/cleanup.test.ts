@@ -13,7 +13,8 @@ const { installFakeApi } = await import('../../src/renderer/src/dev/fakeApi');
 installFakeApi();
 const { useApp } = await import('../../src/renderer/src/store/app');
 const { useUi } = await import('../../src/renderer/src/store/ui');
-const { useCleanup, cleanUpSender } = await import('../../src/renderer/src/store/cleanup');
+const { useCleanup, cleanUpSender, showOffer, withdrawOffer } =
+  await import('../../src/renderer/src/store/cleanup');
 const { useUndo } = await import('../../src/renderer/src/store/undo');
 const { useToasts } = await import('../../src/renderer/src/store/toasts');
 const { useBulk } = await import('../../src/renderer/src/lib/bulk');
@@ -21,6 +22,7 @@ const { CleanupHost } = await import('../../src/renderer/src/features/senders/Cl
 const { default: SendersPage } =
   await import('../../src/renderer/src/features/senders/SendersPage');
 const { useSenders } = await import('../../src/renderer/src/features/senders/sendersStore');
+const { runCleanup } = await import('../../src/renderer/src/features/senders/cleanupRun');
 const { ToastStack } = await import('../../src/renderer/src/features/shell/UndoToast');
 
 const NEWS = 'news@brightloop.example';
@@ -87,12 +89,14 @@ beforeAll(async () => {
   window.api.on((e) => {
     useApp.getState().handleEvent(e);
     if (e.type === 'job:progress') useBulk.getState().event(e);
-    if (e.type === 'cleanup:offer') useCleanup.getState().setOffer(e);
+    if (e.type === 'cleanup:offer') showOffer(e);
+    if (e.type === 'cleanup:offerWithdrawn') withdrawOffer(e.address);
   });
   await mount(CleanupHost);
   await mount(ToastStack);
 });
 beforeEach(async () => {
+  localStorage.clear();
   await act(async () => {
     useCleanup.setState({ dialog: null, offer: null });
     useToasts.setState({ items: [] });
@@ -108,8 +112,9 @@ describe('Clean up this sender', () => {
   it('counts, follows the account ticks, moves exactly the number shown and undoes it', async () => {
     await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
     await until(() => go()?.textContent === 'Move 32 to Trash', 'first count');
-    expect(text()).toContain('32 messages can move to Trash');
-    expect(text()).toContain('Not included: 2 flagged or pinned.');
+    expect($('.cl-total')!.textContent).toBe('Move 32 messages to Trash');
+    expect($('.cl-kept')!.textContent).toBe('2 flagged or pinned will stay. You can undo this.');
+    expect($('.cl-details summary')!.textContent).toBe('Details (all mail on this PC)');
     expect(document.activeElement!.textContent).toBe('Cancel');
     const work = [...document.querySelectorAll<HTMLInputElement>('.cl-accounts input')][1]!;
     await act(async () => work.click());
@@ -131,10 +136,10 @@ describe('Clean up this sender', () => {
     await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
     await until(() => go()?.textContent === 'Move 32 to Trash', 'count');
     await select('newest');
-    await until(() => go().textContent === 'Move 30 to Trash', 'newest stays per account');
+    await until(() => go().textContent === 'Save and move 30', 'newest stays per account');
     const box = $<HTMLInputElement>('.cl-options input')!;
     expect(box.checked && box.disabled).toBe(true);
-    expect(text()).toContain('Also: keep only the newest mail.');
+    expect(text()).toContain('Also: only their newest mail will stay.');
   });
 
   it('does not move mail of a person you write to unless ticked, and asks again for a choice', async () => {
@@ -149,7 +154,7 @@ describe('Clean up this sender', () => {
     await select('7');
     await until(() => !go().disabled, 'save possible');
     await click($('.cl-options input')!);
-    await until(() => go().textContent!.startsWith('Move '), 'age choice ticks the box');
+    await until(() => go().textContent === 'Save and move 6', 'age choice ticks the box');
   });
 
   it('choice only: saves it without moving anything', async () => {
@@ -182,15 +187,31 @@ describe('the quiet offer', () => {
     expect($('.toast.offer')!.contains(document.activeElement)).toBe(false);
     await click(button('Clean up...'));
     await until(() => $<HTMLSelectElement>('.cl-choice select')?.value === 'trash', 'preset');
-    // Never beside a dialog.
+    // Never beside a dialog. (The next day: one offer a day.)
+    localStorage.clear();
     await act(async () => offer());
     await tick();
     expect($('.toast.offer')).toBeNull();
     await act(async () => useCleanup.getState().close());
     await tick();
-    await click(button("Don't ask again"));
+    await click(button('Turn off these offers'));
     expect(text()).toContain('Offers are off.');
     await until(() => useApp.getState().settings?.offerCleanup === false, 'setting saved');
+  });
+
+  it('shows at most one offer a day; a withdrawn one does not count', async () => {
+    const offer = { address: NEWS, name: 'Brightloop Weekly', count: 3, accountId: 'a1' };
+    const open = () => useCleanup.getState().offer;
+    await act(async () => showOffer(offer));
+    await act(async () => useCleanup.getState().setOffer(null));
+    await act(async () => showOffer(offer));
+    expect(open()).toBeNull();
+    localStorage.clear();
+    await act(async () => showOffer(offer));
+    await act(async () => withdrawOffer(NEWS));
+    expect(open()).toBeNull();
+    await act(async () => showOffer(offer));
+    expect(open()).not.toBeNull();
   });
 });
 
@@ -200,8 +221,8 @@ describe('the Senders page', () => {
     await mount(SendersPage);
     await until(() => !!$('.snd-scroll .snd-row'), 'rows');
     const grid = $('[role=grid]')!;
-    await click(button('Tick all senders shown'));
-    await until(() => text().includes('1 person you write to was not ticked.'), 'note');
+    await click(button('Select all senders shown'));
+    await until(() => text().includes('1 person you write to was not selected.'), 'note');
     expect([...useSenders.getState().ticked.keys()]).not.toContain('ana@rossi.example');
     await click(button('Clear'));
     await key(grid, ' ');
@@ -236,7 +257,7 @@ describe('the Senders page', () => {
 
   it('a person with an age choice: the second question says how much moves now', async () => {
     await act(async () => cleanUpSender('ana@rossi.example', 'Ana Rossi'));
-    await until(() => text().includes('can move to Trash'), 'count');
+    await until(() => !!$('.cl-options input'), 'count');
     await select('7');
     await until(() => !go().disabled, 'ready');
     await click(go());
@@ -260,9 +281,64 @@ describe('the Senders page', () => {
     expect(useUndo.getState().steps).toHaveLength(0);
   });
 
+  it('History says how much came back, and keeps the focus in the row', async () => {
+    const fake = (n: string) =>
+      (window as unknown as { __fakeSenders: (n: string) => void }).__fakeSenders(n);
+    await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
+    await until(() => /^Move \d+ to Trash$/.test(go()?.textContent ?? ''), 'count');
+    const n = Number(go().textContent!.match(/\d+/)![0]);
+    await click(go());
+    await until(() => useUndo.getState().steps.length === 1, 'step');
+    await act(async () => useCleanup.setState({ tab: 'history' }));
+    const name = new RegExp(`^Undo, ${n} messages, Brightloop`);
+    await until(() => !!button(name), 'entry');
+    fake('undoUnsure');
+    button(name).focus();
+    await click(button(name));
+    const half = Math.ceil(n / 2);
+    await until(() => text().includes(`${n - half} could not be checked yet.`), 'unsure');
+    expect(text()).toContain(`${half} of ${n} restored.`);
+    expect(document.activeElement!.closest('.snd-log')).not.toBeNull();
+    // The rest can still be undone.
+    await until(() => !!button(new RegExp(`^Undo, ${n - half} messages?, Brightloop`)), 'rest');
+    await click(button(new RegExp(`^Undo, ${n - half} messages?, Brightloop`)));
+    await until(() => text().includes('Restored'), 'all back');
+  });
+
+  it('a move that cannot start keeps the dialog, or saves the choice and offers it again', async () => {
+    await act(async () => useCleanup.setState({ tab: 'senders' }));
+    await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
+    await until(() => !!go() && !go().disabled, 'ready');
+    await act(async () =>
+      useBulk.setState({ progress: { jobId: 'x', verb: 'Moving', done: 0, total: 900 } }),
+    );
+    const before = sent.length;
+    await click(go());
+    expect($('.cl-dlg')).not.toBeNull();
+    expect(sent.slice(before).map((s) => s.channel)).not.toContain('cleanup.run');
+    await act(async () => useCleanup.getState().close());
+    await act(async () =>
+      runCleanup({
+        req: { addresses: [NEWS], includeProtected: false, choice: { mode: 'trash' } },
+        total: 3,
+        from: 'from Brightloop Weekly',
+        extra: 'Unsubscribed.',
+      }),
+    );
+    expect(useToasts.getState().items.at(-1)).toMatchObject({
+      message: 'Unsubscribed. No mail was moved. The choice for new mail was saved.',
+      actionLabel: 'Try again',
+    });
+    expect(sent.slice(before).map((s) => s.channel)).toContain('senderChoice.set');
+    await act(async () => useBulk.setState({ progress: null }));
+    await act(
+      async () => void (await window.api.invoke('senderChoice.remove', { addresses: [NEWS] })),
+    );
+  });
+
   it('Automatic lists the choices and says which one is paused', async () => {
     await act(async () => useCleanup.setState({ tab: 'auto' }));
-    await until(() => text().includes('Paused: you write to them'), 'paused row');
+    await until(() => text().includes('Paused: you write to them.'), 'paused row');
     expect(document.querySelectorAll('.snd-item').length).toBeGreaterThanOrEqual(4);
     await act(async () => useCleanup.setState({ tab: 'senders' }));
   });

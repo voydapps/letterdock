@@ -294,7 +294,7 @@ interface Outcome {
 }
 
 function report(action: MessageAction, permanent: boolean, o: Outcome): void {
-  if (o.done > 0 && permanent) toast(`${countMessages(o.done)} deleted permanently`);
+  if (o.done > 0 && permanent) toast(`${countMessages(o.done)} deleted for good`);
   else if (o.done > 0 && o.tokens.length > 0) {
     const kind: UndoKind =
       action.type === 'delete' || action.type === 'archive' || action.type === 'spam'
@@ -313,7 +313,7 @@ function report(action: MessageAction, permanent: boolean, o: Outcome): void {
       kind,
       ...(note ? { note: o.stopped ? `${note} Stopped.` : note } : {}),
     });
-  } else if (o.done > 0 && o.forGood) toast(`${countMessages(o.done)} deleted permanently`);
+  } else if (o.done > 0 && o.forGood) toast(`${countMessages(o.done)} deleted for good`);
   // A long read or flag change has no toast: say that it ended.
   if (o.total > PROGRESS_OVER && !LEAVING.includes(action.type)) {
     useUndo.setState({ announce: `${countMessages(o.done)} changed.` });

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CleanupLogEntry } from '../../../../shared/ipc';
 import { Button, EmptyState, IconButton } from '../../components/ui';
 import { call } from '../../lib/api';
-import { countMessages, useUndo } from '../../store/undo';
+import { countMessages, restoreWords, useUndo } from '../../store/undo';
 import { toastError } from '../../store/toasts';
 import { wordsOf } from './cleanupRun';
 import { day, num, senders } from './words';
@@ -17,6 +17,14 @@ export function HistoryTab() {
   const [open, setOpen] = useState<Record<number, { subjects: string[]; more: number } | null>>({});
   const [said, setSaid] = useState<Record<number, string>>({});
   const count = useRef(PAGE);
+  /** The row whose Undo was pressed: the focus stays there when the button goes away. */
+  const undone = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (undone.current === null || document.activeElement !== document.body) return;
+    document.querySelector<HTMLElement>(`[data-log="${undone.current}"] button`)?.focus();
+    undone.current = null;
+  }, [items]);
 
   const load = useCallback(() => {
     call('cleanupLog.list', { limit: count.current }).then(
@@ -46,15 +54,20 @@ export function HistoryTab() {
   };
 
   const undo = async (e: CleanupLogEntry) => {
+    undone.current = e.id;
     try {
       const r = await call('cleanupLog.undo', { id: e.id });
       // The same step must not be undone again by Ctrl+Z or the toast.
       useUndo.getState().drop(`cleanup:${e.id}`);
-      const parts = [`${countMessages(r.restored)} restored.`];
-      if (r.gone > 0)
-        parts.push(`${num(r.gone)} could not be restored. They are no longer in Trash.`);
-      if (r.later > 0) parts.push(`${num(r.later)} can be restored when you are online.`);
-      setSaid((s) => ({ ...s, [e.id]: parts.join(' ') }));
+      // Totals of this entry, so the line agrees with the row after a second Undo.
+      const res = r as typeof r & { unsure?: number };
+      const words = restoreWords({
+        ...res,
+        asked: e.count,
+        restored: e.restored + res.restored,
+        gone: e.gone + res.gone,
+      });
+      setSaid((s) => ({ ...s, [e.id]: words }));
       load();
     } catch (err) {
       toastError(wordsOf(err));
@@ -83,9 +96,7 @@ export function HistoryTab() {
     );
   return (
     <>
-      <p className="snd-intro">
-        What was moved to Trash by Clean up and by your choices. Keeps 30 days.
-      </p>
+      <p className="snd-intro">Mail moved to Trash by Clean up. This list keeps 30 days.</p>
       <div className="snd-scroll-page scroll">
         {items.length === 0 ? (
           <EmptyState
@@ -96,7 +107,7 @@ export function HistoryTab() {
         ) : (
           <ul className="snd-items">
             {items.map((e) => {
-              const who = e.senders > 1 ? `Clean up: ${senders(e.senders)}` : (e.name ?? e.address);
+              const who = e.senders > 1 ? senders(e.senders) : (e.name ?? e.address);
               const how =
                 e.kind === 'auto'
                   ? `automatic${e.mode === 'age' ? ` (after ${e.days} days)` : e.mode === 'newest' ? ' (keep newest)' : ''}`
@@ -104,7 +115,7 @@ export function HistoryTab() {
               const left = e.count - e.restored - e.gone;
               const shown = open[e.id];
               return (
-                <li key={e.id} className="snd-item snd-log">
+                <li key={e.id} data-log={e.id} className="snd-item snd-log">
                   <IconButton
                     icon={e.id in open ? 'chev-d' : 'chev-r'}
                     label={`${e.id in open ? 'Hide' : 'Show'} subjects, ${who}`}
@@ -118,9 +129,15 @@ export function HistoryTab() {
                     <span>{[countMessages(e.count), how].filter(Boolean).join(' · ')}</span>
                   </div>
                   <div className="snd-item-actions">
-                    {e.undone || left <= 0 ? (
-                      <span className="snd-hint">Undone</span>
-                    ) : (
+                    {(e.restored > 0 || e.undone || left <= 0) &&
+                    !(said[e.id] && e.restored < e.count) ? (
+                      <span className="snd-hint">
+                        {e.restored >= e.count
+                          ? 'Restored'
+                          : `${num(e.restored)} of ${num(e.count)} restored`}
+                      </span>
+                    ) : null}
+                    {!e.undone && left > 0 ? (
                       <Button
                         size="sm"
                         aria-label={`Undo, ${countMessages(left)}, ${who}`}
@@ -128,7 +145,7 @@ export function HistoryTab() {
                       >
                         Undo
                       </Button>
-                    )}
+                    ) : null}
                   </div>
                   {said[e.id] ? (
                     <p className="snd-said" role="status">

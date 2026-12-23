@@ -93,7 +93,7 @@ function describe(action: MessageAction, n: number, permanent: boolean): string 
     case 'delete':
       return permanent ? `${what} deleted for good` : `${what} deleted`;
     case 'deletePermanent':
-      return `${what} deleted permanently`;
+      return `${what} deleted for good`;
     case 'archive':
       return `${what} archived`;
     case 'spam':
@@ -412,7 +412,7 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
   // Deleted for good is not part of the undo toast: it names the conversations.
   const label =
     gone && !(rows.length === 1 && n <= 1)
-      ? `${rows.length === 1 ? 'Conversation' : `${rows.length} conversations`} deleted ${action.type === 'deletePermanent' ? 'permanently' : 'for good'} (${countMessages(n)})`
+      ? `${rows.length === 1 ? 'Conversation' : `${rows.length} conversations`} deleted for good (${countMessages(n)})`
       : describe(action, n, gone);
   if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: res.undoCount ?? n, kind: undoKindOf(action) });
   else toast(label);

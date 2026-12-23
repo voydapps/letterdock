@@ -109,7 +109,7 @@ export function AutomaticTab() {
                     <b title={c.address}>{name}</b>
                     <span>
                       {c.paused
-                        ? 'Paused: you write to them'
+                        ? 'Paused: you write to them.'
                         : `since ${day(c.createdAt, false)} · moved ${num(c.moved)}`}
                     </span>
                   </div>
@@ -167,7 +167,7 @@ export function AutomaticTab() {
                 void set(ask.choice, ask.key, true);
               }}
             >
-              Yes, do this
+              Move their new mail
             </Button>
           </div>
         </Dialog>

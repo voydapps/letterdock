@@ -20,10 +20,18 @@ import { useApp } from '../../store/app';
 import { cleanUpSender, useCleanup } from '../../store/cleanup';
 import { useUi } from '../../store/ui';
 import { toast, toastError } from '../../store/toasts';
-import { countMessages } from '../../store/undo';
 import { wordsOf } from './cleanupRun';
 import { followChanges, rememberScroll, useSenders } from './sendersStore';
-import { CHOICES, choiceKey, choiceShort, choiceValue, day, num, type ChoiceKey } from './words';
+import {
+  CHOICES,
+  choiceKey,
+  choiceShort,
+  choiceValue,
+  day,
+  movableOf,
+  num,
+  type ChoiceKey,
+} from './words';
 
 const CHIPS: [SenderChip, string][] = [
   ['all', 'All'],
@@ -337,7 +345,7 @@ export function SendersTabPanel() {
             </button>
           </>
         ) : s.skipped > 0 ? (
-          `${num(s.skipped)} ${s.skipped === 1 ? 'person' : 'people'} you write to ${s.skipped === 1 ? 'was' : 'were'} not ticked.`
+          `${num(s.skipped)} ${s.skipped === 1 ? 'person' : 'people'} you write to ${s.skipped === 1 ? 'was' : 'were'} not selected.`
         ) : !online ? (
           "You're offline. Unsubscribe is not available."
         ) : null}
@@ -362,7 +370,7 @@ export function SendersTabPanel() {
                   role="checkbox"
                   className={`hcheck ${ticked > 0 ? 'on' : ''}`}
                   aria-checked={headState}
-                  aria-label="Tick all senders shown"
+                  aria-label="Select all senders shown"
                   onClick={() => (headState === 'true' ? s.clearTicks() : void s.tickAll())}
                 >
                   <span className="box" aria-hidden="true">
@@ -370,6 +378,16 @@ export function SendersTabPanel() {
                   </span>
                 </button>
               </span>
+              {narrow ? (
+                // The box beside it carries the name: these words are a bigger target for the mouse.
+                <span
+                  className="snd-selall"
+                  aria-hidden="true"
+                  onClick={() => (headState === 'true' ? s.clearTicks() : void s.tickAll())}
+                >
+                  Select all
+                </span>
+              ) : null}
               <span role="columnheader" aria-sort={s.sort === 'name' ? 'ascending' : 'none'}>
                 Sender
               </span>
@@ -378,7 +396,7 @@ export function SendersTabPanel() {
                 className="c-mail"
                 aria-sort={s.sort === 'mail' ? 'descending' : 'none'}
               >
-                Mail
+                Received
               </span>
               <span
                 role="columnheader"
@@ -424,6 +442,7 @@ export function SendersTabPanel() {
                       ticked={s.ticked.has(row.address)}
                       active={v.index === s.active}
                       narrow={narrow}
+                      period={s.period}
                       onAsk={setAsk}
                     />
                   );
@@ -435,7 +454,7 @@ export function SendersTabPanel() {
       </div>
 
       {ticked > 0 ? (
-        <div className="snd-bar" role="toolbar" aria-label="Actions for ticked senders">
+        <div className="snd-bar" role="toolbar" aria-label="Actions for selected senders">
           <span className="snd-count" role="status">
             {num(ticked)} selected
           </span>
@@ -457,13 +476,13 @@ export function SendersTabPanel() {
               aria-haspopup="menu"
               onClick={(e) =>
                 openMenuAt(e.currentTarget, [
-                  { label: 'Always to Trash', onSelect: () => bulk('always') },
+                  { label: 'Always move to Trash', onSelect: () => bulk('always') },
                 ])
               }
             />
           ) : (
             <Button size="sm" onClick={() => bulk('always')}>
-              Always to Trash
+              Always move to Trash
             </Button>
           )}
           {narrow ? (
@@ -493,7 +512,7 @@ export function SendersTabPanel() {
                 void saveChoice(ask.row, ask.key, true);
               }}
             >
-              Yes, do this
+              Move their new mail
             </Button>
           </div>
         </Dialog>
@@ -512,6 +531,7 @@ interface RowProps {
   ticked: boolean;
   active: boolean;
   narrow: boolean;
+  period: SenderPeriod;
   onAsk: AskFn;
 }
 
@@ -523,6 +543,7 @@ const Row = memo(function Row({
   ticked,
   active,
   narrow,
+  period,
   onAsk,
 }: RowProps) {
   const here = () => useSenders.setState({ active: index });
@@ -546,13 +567,16 @@ const Row = memo(function Row({
   const more = row.accountIds.length - badges.length;
   const last = row.lastMs ? day(row.lastMs, false) : '';
   const choice = row.choice ? (row.choice.paused ? 'Paused' : choiceShort(row.choice)) : '';
-  const toClean = row.toClean > 0 ? `${num(row.toClean)} to clean` : 'nothing to clean';
+  const movable = movableOf(row, period);
+  const canMove = movable ? `${num(movable)} can move to Trash` : '';
+  const received = `${num(row.mail)} received`;
   const label = [
     name,
     row.address,
     row.protected ? 'you write to them' : '',
-    countMessages(row.mail),
+    received,
     `${num(row.neverOpened)} never opened`,
+    canMove,
     last ? `last ${last}` : '',
     row.accountIds.map((id) => accounts.get(id)?.displayName ?? '').join(' and '),
     choice ? `new mail: ${choice}` : '',
@@ -603,7 +627,7 @@ const Row = memo(function Row({
           type="button"
           tabIndex={-1}
           className={`snd-tick ${ticked ? 'checked' : ''}`}
-          aria-label={ticked ? `Untick ${name}` : `Tick ${name}`}
+          aria-label={ticked ? `Unselect ${name}` : `Select ${name}`}
           onClick={onTick}
         >
           <span className="box">{ticked ? <Icon name="check" /> : null}</span>
@@ -624,10 +648,10 @@ const Row = memo(function Row({
           </span>
           <span className="snd-l2">
             {narrow
-              ? [`${num(row.mail)} mail`, `${num(row.neverOpened)} never opened`, last, choice]
+              ? [received, `${num(row.neverOpened)} never opened`, last, choice]
                   .filter(Boolean)
                   .join(' · ')
-              : `${row.address} · ${toClean}`}
+              : [row.address, canMove].filter(Boolean).join(' · ')}
           </span>
         </button>
       </span>
@@ -652,18 +676,20 @@ const Row = memo(function Row({
           aria-label={`New mail from ${name}: ${choice || 'nothing set'}`}
           onClick={newMail}
         >
-          {choice || 'Set'}
+          {choice || 'Choose'}
           <Icon name="chev-d" />
         </button>
       </span>
       <span role="gridcell" className="c-act">
-        <IconButton
-          icon="broom"
-          label={`Clean up ${name}...`}
-          size="sm"
+        <button
+          type="button"
           tabIndex={-1}
+          className="snd-clean"
+          aria-label={`Clean up ${name}...`}
           onClick={() => cleanUpSender(row.address, row.name)}
-        />
+        >
+          Clean up
+        </button>
       </span>
     </div>
   );

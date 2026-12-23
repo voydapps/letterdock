@@ -12,7 +12,7 @@ import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
 import { useUndo } from '../store/undo';
 import { useBulk } from './bulk';
-import { useCleanup } from '../store/cleanup';
+import { showOffer, useCleanup, withdrawOffer } from '../store/cleanup';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
@@ -110,10 +110,10 @@ export function useAppEvents(): void {
         reportFolderConflict(e);
       } else if (e.type === 'cleanup:offer') {
         if (useApp.getState().settings?.offerCleanup !== false) {
-          useCleanup.getState().setOffer({ address: e.address, name: e.name, count: e.count, accountId: e.accountId });
+          showOffer({ address: e.address, name: e.name, count: e.count, accountId: e.accountId });
         }
       } else if (e.type === 'cleanup:offerWithdrawn') {
-        if (useCleanup.getState().offer?.address === e.address) useCleanup.getState().setOffer(null);
+        withdrawOffer(e.address);
       } else if (e.type === 'cleanup:logChanged') {
         useCleanup.setState({ today: e.today });
       } else if (e.type === 'job:progress') {

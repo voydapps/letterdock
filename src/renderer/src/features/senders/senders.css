@@ -2,8 +2,8 @@
 .dlg.cl-dlg {
   width: 520px;
   max-width: 92vw;
-  /* One height while the count arrives: the title and the buttons never move. */
-  height: min(632px, 100%);
+  /* One height while the count arrives and Details opens: title and buttons never move. */
+  height: min(520px, 100%);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -39,8 +39,6 @@
 }
 .cl-counts {
   margin-top: 16px;
-  /* Room for the number and three places, so nothing below jumps when the count arrives. */
-  min-height: 92px;
 }
 .cl-total {
   display: flex;
@@ -48,7 +46,28 @@
   gap: 8px;
   font-size: 16px;
   line-height: 24px;
+  min-height: 24px;
   font-weight: 600;
+}
+.dlg p.cl-kept {
+  margin: 0;
+  min-height: 20px;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--t1);
+}
+.cl-details {
+  margin-top: 4px;
+}
+.cl-details summary {
+  min-height: 28px;
+  line-height: 28px;
+  cursor: default;
+  font-weight: 600;
+  color: var(--t2);
+}
+.cl-details summary:focus-visible {
+  outline: 2px solid var(--ring-o);
 }
 .cl-places {
   list-style: none;
@@ -78,17 +97,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-.dlg p.cl-zero,
-.cl-zero {
-  margin-top: 4px;
-}
-.cl-skel {
-  height: 12px;
-  margin: 8px 12px 0;
-  width: 40%;
-  border-radius: 4px;
-  background: var(--hover);
 }
 .cl-accounts {
   display: flex;
@@ -126,7 +134,7 @@
   margin-right: 6px;
 }
 .cl-options {
-  margin-top: 16px;
+  margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--border);
 }
@@ -137,29 +145,37 @@
   margin: 0 0 4px;
   color: var(--t2);
 }
-.cl-options > .cl-help {
+.cl-options > .cbx + .cl-help {
   padding-left: 28px;
 }
 .dlg p.cl-line {
   margin: 4px 0;
+  color: var(--t1);
 }
 .cl-choice {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin: 12px 0 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 8px 0 4px;
 }
-.cl-choice + .cl-help,
-.cl-choice + .cl-help + .cl-help {
-  padding-left: 0;
+.cl-choice select {
+  flex: 1 1 220px;
+  min-width: 0;
 }
-.dlg p.cl-also {
-  font-size: 12px;
-  line-height: 18px;
-  margin-top: 12px;
+.dlg p.cl-also,
+.dlg p.cl-reason {
+  flex: none;
+  font-size: 14px;
+  line-height: 20px;
+  margin: 8px 0 0;
+  color: var(--t1);
 }
 .dlg p.cl-also:empty {
-  margin-top: 0;
+  margin: 0;
+}
+.dlg p.cl-reason {
+  text-align: right;
 }
 .dlg.cl-dlg .foot {
   margin-top: 12px;
@@ -305,7 +321,7 @@
 }
 .snd-row {
   display: grid;
-  grid-template-columns: 44px minmax(240px, 1fr) 72px 112px 80px 80px 132px 32px;
+  grid-template-columns: 44px minmax(220px, 1fr) 72px 104px 72px 80px 168px 84px;
   align-items: center;
   column-gap: 8px;
   border-bottom: 1px solid var(--border);
@@ -447,23 +463,19 @@
 }
 .snd-choice.unset {
   color: var(--t2);
-  opacity: 0;
 }
-.snd-row .c-act .ibtn {
-  opacity: 0;
+.snd-clean {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  justify-self: end;
 }
-.snd-row:hover .snd-choice.unset,
-.snd-row.focus .snd-choice.unset,
-.snd-row:hover .c-act .ibtn,
-.snd-row.focus .c-act .ibtn,
-.snd-row .c-act .ibtn:focus-visible {
-  opacity: 1;
-}
-@media (hover: none) {
-  .snd-choice.unset,
-  .snd-row .c-act .ibtn {
-    opacity: 1;
-  }
+.snd-clean:hover {
+  background: var(--pressed);
 }
 .snd-skel {
   height: 48px;
@@ -502,20 +514,32 @@
   font-weight: 600;
   margin-right: 8px;
 }
-/* The undo toast is bottom right: keep it off the bar and the last rows. */
-.app.has-toast .snd-wrap {
-  padding-bottom: 72px;
+/* A narrow window: everything stays on one line. */
+.snd-grid.two ~ .snd-bar {
+  gap: 4px;
+  padding: 8px;
+}
+.snd-grid.two ~ .snd-bar .snd-count {
+  margin-right: 4px;
+}
+/* Toasts are bottom right: keep them off the bar and the last rows. */
+.snd-wrap {
+  padding-bottom: var(--toasts-cover, 0px);
+}
+/* The status bar below already takes its part of that. */
+.app.has-sbar .snd-wrap {
+  padding-bottom: max(0px, calc(var(--toasts-cover, 0px) - 26px));
 }
 @container (max-width: 899px) {
   .snd-row {
-    grid-template-columns: 44px minmax(0, 1fr) 56px 112px 64px 120px 32px;
+    grid-template-columns: 44px minmax(0, 1fr) 64px 96px 64px 164px 80px;
   }
   .snd-row .c-acc {
     display: none;
   }
 }
 /* Two lines per row: name, then the numbers. */
-.snd-grid.two .snd-hrow > :not(.c-tick) {
+.snd-grid.two .snd-hrow > :not(.c-tick, .snd-selall) {
   display: none;
 }
 .snd-grid.two .snd-hrow {
@@ -523,7 +547,7 @@
   background: none;
 }
 .snd-grid.two .snd-scroll .snd-row {
-  grid-template-columns: 44px minmax(0, 1fr) 32px;
+  grid-template-columns: 44px minmax(0, 1fr) 84px;
 }
 .snd-grid.two .snd-row .c-mail,
 .snd-grid.two .snd-row .c-never,
@@ -532,8 +556,9 @@
 .snd-grid.two .snd-row .c-new {
   display: none;
 }
-.snd-grid.two .snd-row .c-act .ibtn {
-  opacity: 1;
+.snd-selall {
+  font-weight: 600;
+  text-transform: none;
 }
 
 /* Automatic and History: one line per entry, wrapping in a narrow window. */

@@ -133,7 +133,7 @@ describe('one growing toast', () => {
     };
     await t.click(t.button()!);
     await t.tick(60_000);
-    expect(t.text()).toBe('21 restored. 2 could not be restored.');
+    expect(t.text()).toBe('21 of 23 restored.');
   });
 });
 

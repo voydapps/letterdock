@@ -899,7 +899,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       ) : null}
       {confirm === 'discard' ? (
         <Dialog title="Discard this message?" size="sm" onClose={() => setConfirm(null)} initialFocus=".foot .btn:not(.danger)">
-          <p>The draft will be deleted. This cannot be undone.</p>
+          <p>The draft will be deleted for good. This cannot be undone.</p>
           <div className="foot">
             <Button onClick={() => setConfirm(null)}>Keep editing</Button>
             <Button variant="danger" onClick={() => { setConfirm(null); void doDiscard(); }}>

@@ -9,17 +9,17 @@ import type {
 import { Icon } from '../../components/Icon';
 import { Button, Checkbox, Dialog } from '../../components/ui';
 import { call } from '../../lib/api';
-import { watchJob } from '../../lib/bulk';
+import { jobBusy, watchJob } from '../../lib/bulk';
 import { useAccountColor } from '../../lib/hooks';
 import { useApp } from '../../store/app';
 import { useList } from '../../store/list';
 import { countMessages } from '../../store/undo';
-import { toast, toastError } from '../../store/toasts';
+import { toast, toastError, useToasts } from '../../store/toasts';
 import type { CleanupDialogRequest } from '../../store/cleanup';
 import { runCleanup, wordsOf } from './cleanupRun';
 import { useCounted } from './useCounted';
 import { accountName, directMethod, openPage, outcomeWords, unsubscribeAll } from './unsubscribe';
-import { CHOICES, choiceKey, choicePhrase, choiceValue, day, num, type ChoiceKey } from './words';
+import { CHOICES, alsoWords, choiceKey, choiceValue, day, num, type ChoiceKey } from './words';
 import './senders.css';
 
 type One = Extract<CleanupDialogRequest, { kind: 'one' }>;
@@ -118,12 +118,17 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
   const choiceChanged = existing !== undefined && choice !== choiceKey(existing);
   const canRun = !counting && !error && (moving || unsubscribing || choiceChanged);
   const extras = [
-    unsubscribing ? 'unsubscribe' : '',
-    choiceChanged ? choicePhrase(choice) : '',
+    unsubscribing ? 'you unsubscribe' : '',
+    choiceChanged ? alsoWords(choice) : '',
   ].filter(Boolean);
+  const server = useServerSearch(address, someOff ? ticked : undefined, () =>
+    setRound((r) => r + 1),
+  );
   const noTrash = (view?.perAccount ?? []).filter((a) => a.noTrash);
 
   async function run(): Promise<void> {
+    // Checked before anything happens: the dialog stays, so nothing of it is lost.
+    if (moving && jobBusy()) return;
     const value = choiceValue(choice);
     const before = existing ?? null;
     const accountIds = someOff ? ticked : undefined;
@@ -132,7 +137,9 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
     // Order: unsubscribe, move, choice (DESIGN-SPEC 0.8 C1).
     let extra: string | undefined;
     if (unsubscribing) {
+      const busy = toast('Unsubscribing...', { duration: 0 });
       const outcome = await unsubscribeAll(direct);
+      useToasts.getState().dismiss(busy);
       extra = outcomeWords(outcome);
       const page = direct.find(
         (u) => outcome.failed.length > 0 && u.info.methods.some((m) => m.kind === 'page'),
@@ -190,7 +197,7 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
         <div className="foot">
           <Button onClick={() => setConfirming(false)}>Cancel</Button>
           <Button variant="primary" onClick={() => void run()}>
-            Yes, do this
+            Move their new mail
           </Button>
         </div>
       </Dialog>
@@ -198,10 +205,46 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
   }
 
   const label = moving
-    ? `Move ${num(total)} to Trash`
-    : extras.length > 0
+    ? choiceChanged && choice !== 'none'
+      ? `Save and move ${num(total)}`
+      : `Move ${num(total)} to Trash`
+    : choiceChanged
       ? 'Save'
-      : 'Move to Trash';
+      : unsubscribing
+        ? 'Unsubscribe'
+        : 'Move to Trash';
+  const known = !!view && !error;
+  const reason =
+    !canRun && !counting && !error
+      ? total === 0
+        ? 'Choose what happens to new mail.'
+        : 'Nothing is selected.'
+      : '';
+  const kept = view
+    ? [
+        view.kept.flaggedPinned ? `${num(view.kept.flaggedPinned)} flagged or pinned` : '',
+        view.kept.snoozed ? `${num(view.kept.snoozed)} snoozed` : '',
+      ]
+        .filter(Boolean)
+        .join(' and ')
+    : '';
+  const undoLine = !moving
+    ? ''
+    : unsubscribing
+      ? 'You can undo the move, not unsubscribe.'
+      : 'You can undo this.';
+  const onlyNames = inAccounts
+    .filter((a) => ticked.includes(a.accountId))
+    .map((a) => accountName(a.accountId));
+  const headline = error
+    ? ''
+    : !view
+      ? 'Counting...'
+      : total === 0
+        ? 'No messages to move'
+        : moving
+          ? `Move ${countMessages(total)} to Trash`
+          : `${countMessages(total)} can move to Trash`;
   return (
     <Dialog
       title="Clean up this sender"
@@ -234,97 +277,92 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
                 Try again
               </button>
             </p>
-          ) : !view ? (
-            <div aria-busy="true">
-              <div className="cl-total">Counting...</div>
-              <div className="cl-skel" />
-              <div className="cl-skel" />
-              <div className="cl-skel" />
-            </div>
           ) : (
-            <Numbers view={view} counting={counting} />
+            <div className="cl-total" aria-busy={!view}>
+              {headline}
+              {view && counting ? <i className="spin" aria-label="Counting" /> : null}
+            </div>
           )}
+          <p className="cl-kept">
+            {[
+              known && kept ? `${kept} will stay.` : '',
+              known && view.total === 0 ? 'You can still choose what happens to new mail.' : '',
+              undoLine,
+            ]
+              .filter(Boolean)
+              .join(' ')}
+          </p>
           <div className="sr-only" role="status">
-            {view && !counting && !error ? `${countMessages(total)} can move to Trash` : ''}
+            {known && !counting ? headline : ''}
           </div>
         </div>
 
-        {inAccounts.length > 1 ? (
-          <div className="cl-accounts" role="group" aria-label="Accounts">
-            <span className="cl-from">From:</span>
-            {inAccounts.map((a) => (
-              <Checkbox
-                key={a.accountId}
-                checked={!off.includes(a.accountId)}
-                onChange={(on) =>
-                  setOff((o) => (on ? o.filter((x) => x !== a.accountId) : [...o, a.accountId]))
-                }
-                label={
-                  <span className="cl-acc">
-                    <span
-                      className="cl-dot"
-                      style={{ ['--ac' as string]: colorOf(a.accountId) }}
-                      aria-hidden="true"
-                    />
-                    {accounts.find((x) => x.id === a.accountId)?.displayName ?? 'Account'}{' '}
-                    {num(a.total)}
-                  </span>
-                }
-              />
-            ))}
-          </div>
+        {someOff && onlyNames.length > 0 ? (
+          <p className="cl-line">From: {onlyNames.join(' and ')} only</p>
         ) : null}
+        {noTrash.map((a) => (
+          <p className="cl-line" key={a.accountId}>
+            {accountName(a.accountId)} has no Trash folder. Nothing is moved there.
+          </p>
+        ))}
+        {!online ? (
+          <p className="cl-line">You&apos;re offline. Only mail on this PC is counted.</p>
+        ) : null}
+        <ServerProblems server={server} />
 
-        <div className="cl-notes">
-          {view && view.kept.flaggedPinned + view.kept.snoozed > 0 ? (
-            <p>
-              Not included:{' '}
-              {[
-                view.kept.flaggedPinned ? `${num(view.kept.flaggedPinned)} flagged or pinned` : '',
-                view.kept.snoozed ? `${num(view.kept.snoozed)} snoozed` : '',
-              ]
-                .filter(Boolean)
-                .join(', ')}
-              .
-            </p>
+        <details className="cl-details">
+          <summary>Details (all mail on this PC)</summary>
+          {view && view.total > 0 ? <Places view={view} /> : null}
+          {inAccounts.length > 1 ? (
+            <div className="cl-accounts" role="group" aria-label="Accounts">
+              <span className="cl-from">From:</span>
+              {inAccounts.map((a) => (
+                <Checkbox
+                  key={a.accountId}
+                  checked={!off.includes(a.accountId)}
+                  onChange={(on) =>
+                    setOff((o) => (on ? o.filter((x) => x !== a.accountId) : [...o, a.accountId]))
+                  }
+                  label={
+                    <span className="cl-acc">
+                      <span
+                        className="cl-dot"
+                        style={{ ['--ac' as string]: colorOf(a.accountId) }}
+                        aria-hidden="true"
+                      />
+                      {accounts.find((x) => x.id === a.accountId)?.displayName ?? 'Account'}{' '}
+                      {num(a.total)}
+                    </span>
+                  }
+                />
+              ))}
+            </div>
           ) : null}
-          {noTrash.map((a) => (
-            <p key={a.accountId}>
-              {accountName(a.accountId)} has no Trash folder. Nothing is moved there.
-            </p>
-          ))}
-          <p>Sent, Drafts, Spam and Trash are not touched.</p>
-          <p>Counted on this PC{view?.oldestMs ? `, mail since ${day(view.oldestMs)}` : ''}.</p>
-          <ServerSearch
-            address={address}
-            accountIds={someOff ? ticked : undefined}
-            onFound={() => setRound((r) => r + 1)}
-          />
-        </div>
+          <div className="cl-notes">
+            {view?.oldestMs ? <p>Since {day(view.oldestMs)}.</p> : null}
+            <ServerLink server={server} />
+            <p>Sent, Drafts, Spam and Trash are not touched.</p>
+            <p>Your mail provider may empty Trash after some time.</p>
+          </div>
+        </details>
 
         <div className="cl-options">
-          <Checkbox
-            checked={move}
-            disabled={forced || total === 0}
-            onChange={setMoveTick}
-            label={
-              total === 0
-                ? 'Move mail to Trash now'
-                : total === 1
-                  ? 'Move this message to Trash now'
-                  : `Move these ${num(total)} messages to Trash now`
-            }
-          />
-          {forced ? <p className="cl-help">This choice also moves older mail.</p> : null}
+          {known && total > 0 ? (
+            <Checkbox
+              checked={move}
+              disabled={forced}
+              onChange={setMoveTick}
+              label={total === 1 ? 'Move it now' : 'Move them now'}
+            />
+          ) : null}
 
           {direct.length > 0 ? (
             <>
               <Checkbox checked={unsubTick} onChange={setUnsubTick} label="Also unsubscribe" />
-              <p className="cl-help">{unsubHelp(direct)}</p>
+              {unsubTick ? <p className="cl-help">{unsubHelp(direct)}</p> : null}
             </>
           ) : pageOnly ? (
             <p className="cl-line">
-              To unsubscribe you must use their web page.{' '}
               <button
                 type="button"
                 className="link"
@@ -334,7 +372,7 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
                   )
                 }
               >
-                Open unsubscribe page
+                Unsubscribe on their web page
               </button>
             </p>
           ) : unsure ? (
@@ -352,7 +390,7 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
           {already ? <p className="cl-line">You unsubscribed on {day(already)}.</p> : null}
 
           <label className="cl-choice">
-            <span>New mail from this sender:</span>
+            <span>New mail from them:</span>
             <select
               className="inp"
               value={choice}
@@ -366,23 +404,30 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
               ))}
             </select>
           </label>
-          <p className="cl-help">Only works while Letterdock is running. Only mail in the Inbox.</p>
-          <p className="cl-help">Your mail provider may empty Trash after some time.</p>
+          {choice !== 'none' ? (
+            <p className="cl-help">
+              Inbox only, while Letterdock is open.
+              {forced ? ' This choice also moves older mail.' : ''}
+            </p>
+          ) : null}
         </div>
       </div>
 
-      {!online ? (
-        <p className="cl-also">You&apos;re offline. Changes reach the server later.</p>
-      ) : null}
       <p className="cl-also" aria-live="polite">
         {moving && extras.length > 0 ? `Also: ${extras.join(', and ')}.` : ''}
       </p>
+      {reason ? (
+        <p className="cl-reason" id={`${descId}-why`}>
+          {reason}
+        </p>
+      ) : null}
       <div className="foot">
         <Button onClick={onClose}>Cancel</Button>
         <Button
           variant="primary"
           className="cl-go"
           disabled={!canRun}
+          aria-describedby={reason ? `${descId}-why` : undefined}
           onClick={() => {
             if (isPerson && choiceChanged && choice !== 'none') setConfirming(true);
             else void run();
@@ -395,8 +440,8 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
   );
 }
 
-/** "32 messages can move to Trash" and where they are. */
-function Numbers({ view, counting }: { view: CleanupPreview; counting: boolean }) {
+/** Where the messages are. */
+function Places({ view }: { view: CleanupPreview }) {
   const inbox = view.perAccount.reduce((n, a) => n + a.inbox, 0);
   const archive = view.perAccount.reduce((n, a) => n + a.archive, 0);
   const folders = view.perAccount.flatMap((a) => a.folders);
@@ -404,29 +449,17 @@ function Numbers({ view, counting }: { view: CleanupPreview; counting: boolean }
   const byName = new Map<string, number>();
   for (const f of folders) byName.set(f.name, (byName.get(f.name) ?? 0) + f.count);
   return (
-    <>
-      <div className="cl-total">
-        {view.total === 0
-          ? 'No messages to move'
-          : `${countMessages(view.total)} can move to Trash`}
-        {counting ? <i className="spin" aria-label="Counting" /> : null}
-      </div>
-      {view.total === 0 ? (
-        <p className="cl-zero">You can still choose what happens to new mail.</p>
-      ) : (
-        <ul className="cl-places">
-          {inbox > 0 ? <Place name="Inbox" count={inbox} /> : null}
-          {archive > 0 ? <Place name="Archive" count={archive} /> : null}
-          {other > 0 ? (
-            <Place
-              name="Other folders"
-              count={other}
-              detail={[...byName].map(([n, c]) => `${n} ${num(c)}`).join(', ')}
-            />
-          ) : null}
-        </ul>
-      )}
-    </>
+    <ul className="cl-places">
+      {inbox > 0 ? <Place name="Inbox" count={inbox} /> : null}
+      {archive > 0 ? <Place name="Archive" count={archive} /> : null}
+      {other > 0 ? (
+        <Place
+          name="Other folders"
+          count={other}
+          detail={[...byName].map(([n, c]) => `${n} ${num(c)}`).join(', ')}
+        />
+      ) : null}
+    </ul>
   );
 }
 
@@ -513,19 +546,10 @@ async function saveChoiceOnly(
 }
 
 /** "Look on the server too": older mail that was never downloaded. */
-function ServerSearch({
-  address,
-  accountIds,
-  onFound,
-}: {
-  address: string;
-  accountIds: string[] | undefined;
-  onFound: () => void;
-}) {
-  const online = useApp((s) => s.online);
+function useServerSearch(address: string, accountIds: string[] | undefined, onFound: () => void) {
   const [state, setState] = useState<
     | { status: 'idle' }
-    | { status: 'busy'; done: number; total: number }
+    | { status: 'busy' }
     | { status: 'done'; found: number; more: boolean; failed: string[] }
     | { status: 'error'; message: string }
   >({ status: 'idle' });
@@ -541,11 +565,9 @@ function ServerSearch({
 
   const search = async () => {
     const jobId = crypto.randomUUID();
-    const stop = watchJob(jobId, (e) => {
-      if (!e.finished) setState({ status: 'busy', done: e.done, total: e.total });
-    });
+    const stop = watchJob(jobId, () => undefined);
     job.current = { id: jobId, stop };
-    setState({ status: 'busy', done: 0, total: 0 });
+    setState({ status: 'busy' });
     try {
       const res = await call('cleanup.searchServer', {
         jobId,
@@ -571,54 +593,71 @@ function ServerSearch({
     }
   };
 
-  const again = (text: string) => (
-    <button type="button" className="link" onClick={() => void search()}>
-      {text}
+  return {
+    state,
+    search: () => void search(),
+    cancel: () => {
+      cancel();
+      setState({ status: 'idle' });
+    },
+  };
+}
+
+type Server = ReturnType<typeof useServerSearch>;
+
+/** What must be seen with Details closed. */
+function ServerProblems({ server }: { server: Server }) {
+  const s = server.state;
+  const again = (
+    <button type="button" className="link" onClick={server.search}>
+      Try again
     </button>
   );
   return (
-    <div className="cl-server" role="status">
-      {!online ? (
-        <p>
-          <button type="button" className="link" disabled>
-            Look on the server too
-          </button>{' '}
-          You&apos;re offline. Only mail on this PC is counted.
+    <div role="status">
+      {s.status === 'error' ? (
+        <p className="cl-line">
+          Couldn&apos;t look on the server. {s.message} {again}
         </p>
-      ) : state.status === 'idle' ? (
-        <p>{again('Look on the server too')}</p>
-      ) : state.status === 'busy' ? (
+      ) : null}
+      {s.status === 'done'
+        ? s.failed.map((a) => (
+            <p className="cl-line" key={a}>
+              Couldn&apos;t check {a}. {again}
+            </p>
+          ))
+        : null}
+      {s.status === 'done' && s.more ? (
+        <p className="cl-line">There is more on the server. Run Clean up again after this.</p>
+      ) : null}
+    </div>
+  );
+}
+
+function ServerLink({ server }: { server: Server }) {
+  const online = useApp((s) => s.online);
+  const s = server.state;
+  return (
+    <div className="cl-server" role="status">
+      {s.status === 'busy' ? (
         <p>
           <i className="spin" /> Looking on the server...{' '}
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              cancel();
-              setState({ status: 'idle' });
-            }}
-          >
+          <button type="button" className="link" onClick={server.cancel}>
             Cancel
           </button>
         </p>
-      ) : state.status === 'error' ? (
+      ) : s.status === 'done' ? (
         <p>
-          Couldn&apos;t look on the server. {state.message} {again('Try again')}
+          {s.found > 0
+            ? `Found ${num(s.found)} more on the server.`
+            : 'Nothing more on the server.'}
         </p>
       ) : (
-        <>
-          <p>
-            {state.found > 0
-              ? `Found ${num(state.found)} more on the server.`
-              : 'Nothing more on the server.'}
-          </p>
-          {state.failed.map((a) => (
-            <p key={a}>
-              Couldn&apos;t check {a}. {again('Try again')}
-            </p>
-          ))}
-          {state.more ? <p>There is more on the server. Run Clean up again after this.</p> : null}
-        </>
+        <p>
+          <button type="button" className="link" disabled={!online} onClick={server.search}>
+            Look on the server too
+          </button>
+        </p>
       )}
     </div>
   );

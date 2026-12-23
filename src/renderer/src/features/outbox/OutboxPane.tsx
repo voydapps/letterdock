@@ -114,7 +114,7 @@ function OutboxRow({
           <Button
             size="sm"
             disabled={busy}
-            onClick={() => void run(() => call('outbox.markSent', { outboxId: it.id }).then(() => toast('Marked as sent.')))}
+            onClick={() => void run(() => call('outbox.markSent', { outboxId: it.id }).then(() => void toast('Marked as sent.')))}
           >
             It was sent
           </Button>
@@ -124,7 +124,7 @@ function OutboxRow({
             size="sm"
             variant={it.maybeSent ? undefined : 'primary'}
             disabled={busy}
-            onClick={() => void run(() => call('outbox.retry', { outboxId: it.id }).then(() => toast('Trying again...')))}
+            onClick={() => void run(() => call('outbox.retry', { outboxId: it.id }).then(() => void toast('Trying again...')))}
           >
             {it.maybeSent ? 'Send again' : 'Retry'}
           </Button>

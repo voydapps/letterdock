@@ -196,14 +196,14 @@ function BulkQuestionDialog({ q }: { q: BulkQuestion }) {
       <div className="foot">
         <Button onClick={close}>Cancel</Button>
         <Button
-          variant="primary"
+          variant={forGood ? 'danger' : 'primary'}
           disabled={count <= 0}
           onClick={() => {
             close();
             q.onYes(keep && q.flaggedPinned > 0);
           }}
         >
-          {!forGood ? q.button : allForGood ? 'Delete for good' : 'Delete'}
+          {forGood ? 'Delete for good' : q.button}
         </Button>
       </div>
     </Dialog>
@@ -217,8 +217,8 @@ function ConfirmPermanentHost() {
   const close = () => useUi.getState().set({ confirmPermanent: null });
   const { ids, count: n } = req;
   return (
-    <Dialog title="Delete permanently?" size="sm" onClose={close} initialFocus=".foot .btn:not(.danger)">
-      <p>Delete {countMessages(n)} permanently? This can&apos;t be undone.</p>
+    <Dialog title="Delete for good?" size="sm" onClose={close} initialFocus=".foot .btn:not(.danger)">
+      <p>Delete {countMessages(n)} for good? This can&apos;t be undone.</p>
       <div className="foot">
         <Button onClick={close}>Cancel</Button>
         <Button
@@ -228,7 +228,7 @@ function ConfirmPermanentHost() {
             void applyToMessages(ids, { type: 'deletePermanent' }, { confirm: true });
           }}
         >
-          Delete permanently
+          Delete for good
         </Button>
       </div>
     </Dialog>

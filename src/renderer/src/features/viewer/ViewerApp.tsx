@@ -134,7 +134,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
           return;
         }
         const token = info.token;
-        call('ui.showUndo', { label: info.label, undoToken: token, count: info.count })
+        call('ui.showUndo', { label: info.label, undoToken: token, count: info.count, ...(info.kind ? { kind: info.kind } : {}) })
           .then((r) => {
             if (r.delivered) window.close();
             else setLeft({ label: info.label, token });

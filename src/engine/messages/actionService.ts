@@ -17,7 +17,7 @@ import type {
   MessageId,
   UndoRes,
 } from '../../shared/ipc';
-import { UNDO_WINDOW_MS } from '../../shared/ipc';
+import { UNDO_MAX_STEPS, UNDO_WINDOW_MS } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
 import type { ImapFlow } from 'imapflow';
@@ -630,6 +630,11 @@ export class ActionService implements PendingOpsApi {
       this.purgeUndo();
       const token = randomUUID();
       this.undoStore.set(token, { createdAt: this.ctx.now(), entries: allEntries });
+      // Records live 10 minutes now: keep only the newest ones (a Map lists the oldest first).
+      for (const k of this.undoStore.keys()) {
+        if (this.undoStore.size <= UNDO_MAX_STEPS) break;
+        this.undoStore.delete(k);
+      }
       result.undoToken = token;
     }
 

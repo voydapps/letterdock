@@ -8,6 +8,7 @@ import type {
   Folder,
   FolderId,
   MarkAllReadScope,
+  UndoKind,
   MessageAction,
   MessageHeader,
   MessageId,
@@ -16,8 +17,8 @@ import type {
 import { asAppError, call } from './api';
 import { useApp } from '../store/app';
 import { openIdOf, useList, type ListItem } from '../store/list';
-import { isUnified, useUi } from '../store/ui';
-import { useUndo, undoWithToken } from '../store/undo';
+import { useUi } from '../store/ui';
+import { countMessages, useUndo } from '../store/undo';
 import { LIST_KEEP_PLACE_EVENT } from './shortcuts';
 import { toast, toastError } from '../store/toasts';
 
@@ -30,6 +31,7 @@ export interface LeaveInfo {
   token?: string;
   /** How many messages the token covers. */
   count: number;
+  kind?: UndoKind;
 }
 let leaveHandler: ((info: LeaveInfo) => void) | null = null;
 export function setLeaveHandler(fn: (info: LeaveInfo) => void): () => void {
@@ -60,14 +62,6 @@ function conversationRows(ids: MessageId[]): ListItem[] | null {
 
 const plural = (n: number, one: string, many: string) => (n === 1 ? `1 ${one}` : `${n} ${many}`);
 
-function accountSuffix(msgs: MessageHeader[]): string {
-  if (leaveHandler || !isUnified(useUi.getState().view) || msgs.length === 0) return '';
-  const first = msgs[0]!.accountId;
-  if (!msgs.every((m) => m.accountId === first)) return '';
-  const a = useApp.getState().accounts.find((x) => x.id === first);
-  return a ? ` from ${a.displayName}` : '';
-}
-
 /** Short folder name for toasts. */
 export function folderTitle(f: Folder | undefined): string {
   if (!f) return 'folder';
@@ -83,25 +77,44 @@ export function folderTitle(f: Folder | undefined): string {
   return (f.role && names[f.role]) || f.name;
 }
 
-function describe(action: MessageAction, msgs: MessageHeader[], n: number, permanent: boolean): string {
-  const suffix = accountSuffix(msgs);
+function describe(action: MessageAction, n: number, permanent: boolean): string {
+  const what = countMessages(n);
   switch (action.type) {
     case 'delete':
-      return permanent
-        ? `${plural(n, 'message', 'messages')} deleted for good${suffix}`
-        : `${plural(n, 'message', 'messages')} deleted${suffix}`;
+      return permanent ? `${what} deleted for good` : `${what} deleted`;
     case 'deletePermanent':
-      return `${plural(n, 'message', 'messages')} deleted permanently${suffix}`;
+      return `${what} deleted permanently`;
     case 'archive':
-      return `${plural(n, 'message', 'messages')} archived${suffix}`;
+      return `${what} archived`;
     case 'spam':
-      return `${plural(n, 'message', 'messages')} moved to Spam${suffix}`;
+      return `${what} moved to Spam`;
     case 'notSpam':
-      return `${plural(n, 'message', 'messages')} moved to Inbox${suffix}`;
+      return `${what} moved to Inbox`;
     case 'move':
-      return `Moved ${plural(n, 'message', 'messages')} to ${folderTitle(folderById(action.destFolderId))}${suffix}`;
+      return `Moved ${what} to ${folderTitle(folderById(action.destFolderId))}`;
     default:
       return '';
+  }
+}
+
+/** The word of the undo toast for a leaving action. */
+export function undoKindOf(action: MessageAction): UndoKind {
+  return action.type === 'delete' || action.type === 'archive' || action.type === 'spam' ? action.type : 'move';
+}
+
+/**
+ * After messages left: an action with a token goes on the undo stack (and into the growing toast),
+ * the rest gets a plain toast. In a message window the window's own panel takes it.
+ */
+function reportLeft(action: MessageAction, label: string, token: string | undefined, count: number): void {
+  const kind = undoKindOf(action);
+  if (leaveHandler) {
+    if (token) useUndo.getState().push({ tokens: [token], count, kind });
+    leaveHandler({ label, count, ...(token ? { token, kind } : {}) });
+  } else if (token) {
+    useUndo.getState().push({ tokens: [token], count, kind });
+  } else {
+    toast(label);
   }
 }
 
@@ -200,16 +213,8 @@ export async function applyToRealMessages(ids: MessageId[], action: MessageActio
     void useList.getState().refresh();
   }
   if (res.succeeded.length === 0) return false;
-  const label = describe(action, msgs, res.succeeded.length, permanent || (action.type === 'delete' && !res.undoToken));
-  const token = res.undoToken;
-  if (token) useUndo.getState().push(token, res.succeeded.length);
-  if (leaveHandler) {
-    leaveHandler({ label, count: res.succeeded.length, ...(token ? { token } : {}) });
-  } else if (token) {
-    toast(label, { actionLabel: 'Undo', onAction: () => void undoWithToken(token), duration: 6000 });
-  } else {
-    toast(label);
-  }
+  const label = describe(action, res.succeeded.length, permanent || (action.type === 'delete' && !res.undoToken));
+  reportLeft(action, label, res.undoToken, res.succeeded.length);
   if (action.type === 'move') {
     const dest = folderById(action.destFolderId);
     if (dest) useUi.getState().rememberFolder(dest.accountId, dest.id);
@@ -271,29 +276,6 @@ export function permanentCount(ids: MessageId[]): number {
   return rows.some((m) => m.conv) ? rows.reduce((sum, m) => sum + (m.conv ? m.conv.folderMessageIds.length : 1), 0) : ids.length;
 }
 
-function convLabel(action: MessageAction, rows: ConversationRow[], n: number, permanent: boolean, suffix: string): string {
-  const one = rows.length === 1;
-  const noun = one ? 'Conversation' : `${rows.length} conversations`;
-  const tail = `(${plural(n, 'message', 'messages')})`;
-  switch (action.type) {
-    case 'delete':
-      return `${noun} deleted${permanent ? ' for good' : ''} ${tail}${suffix}`;
-    case 'deletePermanent':
-      return `${noun} deleted permanently ${tail}${suffix}`;
-    case 'archive':
-      return `${noun} archived ${tail}${suffix}`;
-    case 'spam':
-      return `${noun} moved to Spam ${tail}${suffix}`;
-    case 'notSpam':
-      return `${noun} moved to Inbox ${tail}${suffix}`;
-    case 'move': {
-      const dest = folderTitle(folderById(action.destFolderId));
-      return one ? `Moved conversation to ${dest} ${tail}${suffix}` : `Moved ${rows.length} conversations ${tail} to ${dest}${suffix}`;
-    }
-    default:
-      return '';
-  }
-}
 
 function patchRows(ids: MessageId[], header: Partial<MessageHeader>, conv: (c: ConversationRow) => Partial<ConversationRow>): void {
   const set = new Set(ids);
@@ -307,8 +289,7 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
   const scope = list.scope;
   if (!scope) return false;
   const ids = rows.map((r) => r.id);
-  const convs = rows.map((r) => r.conv!);
-  const threadIds = convs.map((c) => c.threadId);
+  const threadIds = rows.map((r) => r.conv!.threadId);
 
   if (!LEAVING.includes(action.type)) {
     const before = new Map(rows.map((m) => [m.id, m]));
@@ -359,11 +340,12 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
   if (res.succeeded.length === 0) return false;
   const n = res.messageCount;
   const gone = permanent || (action.type === 'delete' && !res.undoToken);
+  // Deleted for good is not part of the undo toast: it names the conversations.
   const label =
-    rows.length === 1 && n <= 1 ? describe(action, rows, 1, gone) : convLabel(action, convs, n, gone, accountSuffix(rows));
-  const token = res.undoToken;
-  if (token) useUndo.getState().push(token, res.succeeded.length);
-  if (token) toast(label, { actionLabel: 'Undo', onAction: () => void undoWithToken(token), duration: 6000 });
+    gone && !(rows.length === 1 && n <= 1)
+      ? `${rows.length === 1 ? 'Conversation' : `${rows.length} conversations`} deleted ${action.type === 'deletePermanent' ? 'permanently' : 'for good'} (${countMessages(n)})`
+      : describe(action, n, gone);
+  if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: n, kind: undoKindOf(action) });
   else toast(label);
   if (action.type === 'move') {
     const dest = folderById(action.destFolderId);

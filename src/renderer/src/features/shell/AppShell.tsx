@@ -42,6 +42,15 @@ export function MailPanes() {
   const List = scheduled ? ScheduledList : MessageList;
   const Reader = scheduled ? ScheduledReader : ReadingPane;
 
+  // The undo toast is never wider than the reading pane (DESIGN-SPEC 0.8 C5).
+  const readerW = mode === 'narrow' ? width : width - sidebarEff - listEff;
+  useEffect(() => {
+    document.documentElement.style.setProperty('--reader-w', `${Math.round(readerW)}px`);
+    return () => {
+      document.documentElement.style.removeProperty('--reader-w');
+    };
+  }, [readerW]);
+
   // Closing the drawer with Escape or a click outside.
   useEffect(() => {
     if (!drawerOpen) return;

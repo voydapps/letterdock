@@ -7,6 +7,8 @@ export interface ToastItem {
   tone: 'info' | 'danger';
   actionLabel?: string;
   onAction?: () => void;
+  /** The action is an undo of this token: the toast goes away when the token is used elsewhere. */
+  undoToken?: string;
   /** Optional second link that only closes the toast, for example "Later". */
   secondaryLabel?: string;
   onSecondary?: () => void;
@@ -16,7 +18,7 @@ export interface ToastItem {
 }
 
 type NewToast = Pick<ToastItem, 'message'> &
-  Partial<Pick<ToastItem, 'tone' | 'actionLabel' | 'onAction' | 'secondaryLabel' | 'onSecondary' | 'duration' | 'details'>>;
+  Partial<Pick<ToastItem, 'tone' | 'actionLabel' | 'onAction' | 'undoToken' | 'secondaryLabel' | 'onSecondary' | 'duration' | 'details'>>;
 
 interface ToastState {
   items: ToastItem[];

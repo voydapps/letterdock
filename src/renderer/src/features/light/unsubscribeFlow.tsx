@@ -7,7 +7,7 @@ import { Icon } from '../../components/Icon';
 import { useApp } from '../../store/app';
 import { useUi, type UnsubscribeRequest } from '../../store/ui';
 import { useList } from '../../store/list';
-import { useUndo, undoWithToken } from '../../store/undo';
+import { useUndo } from '../../store/undo';
 import { toast, toastError } from '../../store/toasts';
 import { asAppError, call } from '../../lib/api';
 import { applyToMessages } from '../../lib/actions';
@@ -237,11 +237,8 @@ function TrashDialog({ req }: { req: UnsubscribeRequest }) {
               const res = await call('messages.trashFromSender', { accountId: req.header.accountId, address });
               close();
               const token = res.undoToken;
-              if (token) useUndo.getState().push(token, res.succeeded.length);
-              toast(`${res.succeeded.length} ${res.succeeded.length === 1 ? 'message' : 'messages'} moved to Trash`, {
-                duration: 6000,
-                ...(token ? { actionLabel: 'Undo', onAction: () => void undoWithToken(token) } : {}),
-              });
+              if (token) useUndo.getState().push({ tokens: [token], count: res.succeeded.length, kind: 'delete' });
+              else toast(`${res.succeeded.length} ${res.succeeded.length === 1 ? 'message' : 'messages'} moved to Trash`);
               void useList.getState().refresh();
             } catch (e) {
               close();

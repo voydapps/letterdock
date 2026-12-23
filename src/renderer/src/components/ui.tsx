@@ -752,13 +752,25 @@ function MenuItem({
 }
 
 // ---------- toasts ----------
-export function ToastHost() {
+/** `corner`: the main window's stack, bottom right; `children` sit at the bottom of it (the undo toast). */
+export function ToastHost({
+  corner = false,
+  aboveDock = false,
+  children,
+  ref,
+}: {
+  corner?: boolean;
+  aboveDock?: boolean;
+  children?: ReactNode;
+  ref?: React.Ref<HTMLDivElement>;
+}) {
   const items = useToasts((s) => s.items);
   return (
-    <div className="toasts">
+    <div className={`toasts ${corner ? 'corner' : ''} ${aboveDock ? 'above-dock' : ''}`} ref={ref}>
       {items.map((t) => (
         <ToastView key={t.id} id={t.id} />
       ))}
+      {children}
     </div>
   );
 }

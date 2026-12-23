@@ -1,48 +1,274 @@
+// Undo of moves, archives, deletes and spam (DESIGN-SPEC 0.8 C5): one stack of steps, and one toast
+// that grows while new steps arrive. Ctrl+Z takes back the last step, then the one before it.
 import { create } from 'zustand';
-import { UNDO_WINDOW_MS } from '../../../shared/ipc';
+import { UNDO_MAX_STEPS, UNDO_WINDOW_MS, type UndoKind } from '../../../shared/ipc';
 import { asAppError, call } from '../lib/api';
 import { toast, toastError, useToasts } from './toasts';
 import { useList } from './list';
 
-interface UndoState {
-  token: string | null;
-  at: number;
+/** 'other' is snooze, pin and mute: Ctrl+Z takes them back, but they keep their own toast. */
+export type StepKind = UndoKind | 'other';
+
+export interface UndoStep {
+  seq: number;
+  /** One action may need several tokens (a big selection is sent in parts). */
+  tokens: string[];
+  /** How many messages the step moved. */
   count: number;
-  push: (token: string, count: number) => void;
-  clear: () => void;
+  kind: StepKind;
+  at: number;
+}
+
+/** What the toast says after an undo. It replaces the counts until the next action. */
+export interface UndoResult {
+  text: string;
+  /** Some messages could not be restored: the line stays until it is closed. */
+  partial: boolean;
+}
+
+/** How far back Ctrl+Z goes. */
+export const CTRL_Z_STEPS = 20;
+
+interface UndoState {
+  /** Oldest first. */
+  steps: UndoStep[];
+  /** The number of the newest step ever added. */
+  seq: number;
+  /** The steps the visible toast covers ("Undo all"). Empty when no toast is on screen. */
+  shown: number[];
+  result: UndoResult | null;
+  /** Said to screen readers (the toast itself is not a live region, so 20 deletes are read once). */
+  announce: string;
+  /** Changes with every new action: the toast restarts its 10 seconds. */
+  stamp: number;
+  push: (step: { tokens: string[]; count: number; kind: StepKind }) => void;
+  /** The "x" of the toast, or its time ran out. Nothing is undone. */
+  hide: () => void;
 }
 
 export const useUndo = create<UndoState>((set) => ({
-  token: null,
-  at: 0,
-  count: 0,
-  push: (token, count) => set({ token, at: Date.now(), count }),
-  clear: () => set({ token: null }),
+  steps: [],
+  seq: 0,
+  shown: [],
+  result: null,
+  announce: '',
+  stamp: 0,
+  push: ({ tokens, count, kind }) => {
+    if (tokens.length === 0 || count <= 0) return;
+    set((s) => {
+      const seq = s.seq + 1;
+      const step: UndoStep = { seq, tokens, count, kind, at: Date.now() };
+      const steps = [...s.steps, step].slice(-UNDO_MAX_STEPS);
+      if (kind === 'other') return { steps, seq };
+      // A toast that shows the outcome of an undo starts over with the new action.
+      const shown = [...(s.result ? [] : s.shown), seq];
+      return {
+        steps,
+        seq,
+        shown,
+        result: null,
+        stamp: s.stamp + 1,
+        announce: summaryText(steps, shown),
+      };
+    });
+  },
+  hide: () => set({ shown: [], result: null, announce: '' }),
 }));
 
-/** Undo a move, archive, delete or spam by token. Used by the toast button and Ctrl+Z. */
-export async function undoWithToken(token: string): Promise<void> {
-  const u = useUndo.getState();
-  if (u.token === token) u.clear();
-  // The Undo button of the message that is being undone is no longer useful.
-  useToasts.setState((s) => ({ items: s.items.filter((i) => i.actionLabel !== 'Undo' || i.message === 'Message sent.') }));
-  try {
-    const res = await call('messages.undo', { undoToken: token });
-    const n = res.restored.length;
-    toast(n === 1 ? 'Message restored.' : `${n} messages restored.`);
-    void useList.getState().refresh();
-  } catch (e) {
-    const err = asAppError(e);
-    toastError(err.code === 'NOT_FOUND' ? "It's too late to undo this." : err.message);
-  }
+const word = (n: number) => (n === 1 ? 'message' : 'messages');
+export const countMessages = (n: number) => `${n.toLocaleString('en-US')} ${word(n)}`;
+
+const KIND_WORDS: Record<UndoKind, string> = {
+  delete: 'deleted',
+  archive: 'archived',
+  spam: 'moved to Spam',
+  move: 'moved',
+};
+const KIND_ORDER: UndoKind[] = ['delete', 'archive', 'spam', 'move'];
+
+export interface UndoSummary {
+  /** "20 messages deleted" */
+  title: string;
+  /** Only for mixed kinds: "20 deleted, 3 archived" */
+  detail: string | null;
+  count: number;
+  /** "Undo" for one action, "Undo all" for more. */
+  action: 'Undo' | 'Undo all';
 }
 
-/** Ctrl+Z: undo the most recent action while the engine still holds its token. */
-export function undoLast(): void {
-  const u = useUndo.getState();
-  if (!u.token || Date.now() - u.at > UNDO_WINDOW_MS) {
-    toast('Nothing to undo.');
-    return;
+export function summarize(steps: UndoStep[], shown: number[]): UndoSummary | null {
+  const covered = new Set(shown);
+  const byKind = new Map<UndoKind, number>();
+  let count = 0;
+  let n = 0;
+  for (const s of steps) {
+    if (!covered.has(s.seq) || s.kind === 'other') continue;
+    byKind.set(s.kind, (byKind.get(s.kind) ?? 0) + s.count);
+    count += s.count;
+    n++;
   }
-  void undoWithToken(u.token);
+  if (n === 0) return null;
+  const kinds = KIND_ORDER.filter((k) => byKind.has(k));
+  const one = kinds.length === 1 ? kinds[0]! : null;
+  return {
+    title: `${countMessages(count)} ${KIND_WORDS[one ?? 'move']}`,
+    detail: one
+      ? null
+      : kinds.map((k) => `${byKind.get(k)!.toLocaleString('en-US')} ${KIND_WORDS[k]}`).join(', '),
+    count,
+    action: n === 1 ? 'Undo' : 'Undo all',
+  };
+}
+
+function summaryText(steps: UndoStep[], shown: number[]): string {
+  const s = summarize(steps, shown);
+  return s ? (s.detail ? `${s.title}: ${s.detail}` : s.title) : '';
+}
+
+// The growing toast lives in the main window. Other windows say the outcome in a plain toast.
+let hosts = 0;
+export function registerUndoHost(): () => void {
+  hosts++;
+  return () => {
+    hosts--;
+  };
+}
+
+/** Put the outcome of an undo where the user can see it. */
+function showResult(result: UndoResult): void {
+  if (hosts === 0) toast(result.text, result.partial ? { duration: 0 } : {});
+  else useUndo.setState((c) => ({ shown: [], result, stamp: c.stamp + 1, announce: result.text }));
+}
+
+// Undo calls run one after the other: a second Ctrl+Z must not overtake the first.
+let chain: Promise<unknown> = Promise.resolve();
+function queued<T>(fn: () => Promise<T>): Promise<T> {
+  const next = chain.then(fn);
+  chain = next.catch(() => undefined);
+  return next;
+}
+
+interface Outcome {
+  restored: number;
+  failed: number;
+  error: { code: string; message: string } | null;
+}
+
+/** Send the tokens of these steps back, newest first. Toasts of other kinds lose their Undo button. */
+async function takeBack(steps: UndoStep[]): Promise<Outcome> {
+  const out: Outcome = { restored: 0, failed: 0, error: null };
+  for (const step of [...steps].reverse()) {
+    dropToastsFor(step.tokens);
+    let restored = 0;
+    for (const token of [...step.tokens].reverse()) {
+      try {
+        restored += (await call('messages.undo', { undoToken: token })).restored.length;
+      } catch (e) {
+        const err = asAppError(e);
+        out.error = { code: err.code, message: err.message };
+      }
+    }
+    out.restored += restored;
+    // Snooze, pin and mute count rows in other ways: only an error counts against them.
+    if (step.kind !== 'other') out.failed += Math.max(0, step.count - restored);
+    else if (restored === 0) out.failed += step.count;
+  }
+  return out;
+}
+
+function dropToastsFor(tokens: string[]): void {
+  useToasts.setState((s) => ({
+    items: s.items.filter((i) => !i.undoToken || !tokens.includes(i.undoToken)),
+  }));
+}
+
+/** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */
+function resultOf(o: Outcome): UndoResult | null {
+  if (o.restored === 0) {
+    toastError(
+      o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : "It's too late to undo this.",
+    );
+    return null;
+  }
+  if (o.failed > 0) {
+    return {
+      text: `${o.restored.toLocaleString('en-US')} restored. ${o.failed.toLocaleString('en-US')} could not be restored.`,
+      partial: true,
+    };
+  }
+  return { text: `${countMessages(o.restored)} restored.`, partial: false };
+}
+
+/** "Undo" / "Undo all" of the growing toast: every step it covers. */
+export function undoShown(): Promise<void> {
+  const s = useUndo.getState();
+  const covered = new Set(s.shown);
+  const steps = s.steps.filter((x) => covered.has(x.seq));
+  if (steps.length === 0) return Promise.resolve();
+  // Gone at once, so a second click or Ctrl+Z cannot take the same steps again.
+  useUndo.setState({
+    steps: s.steps.filter((x) => !covered.has(x.seq)),
+    shown: [],
+    result: null,
+    announce: '',
+  });
+  return queued(async () => {
+    const result = resultOf(await takeBack(steps));
+    // A new action in the meantime owns the toast again.
+    if (result && useUndo.getState().shown.length === 0) showResult(result);
+    void useList.getState().refresh();
+  });
+}
+
+/** Undo one step by one of its tokens (the Undo button of the snooze, pin and mute toasts). */
+export function undoWithToken(token: string): Promise<void> {
+  const s = useUndo.getState();
+  const step = s.steps.find((x) => x.tokens.includes(token)) ?? {
+    seq: 0,
+    tokens: [token],
+    count: 1,
+    kind: 'other' as const,
+    at: Date.now(),
+  };
+  return undoStep(step);
+}
+
+function undoStep(step: UndoStep): Promise<void> {
+  const before = useUndo.getState();
+  const wasShown = before.shown.includes(step.seq);
+  const shown = before.shown.filter((x) => x !== step.seq);
+  useUndo.setState({ steps: before.steps.filter((x) => x.seq !== step.seq), shown });
+  return queued(async () => {
+    const result = resultOf(await takeBack([step]));
+    if (result) {
+      const cur = useUndo.getState();
+      const rest = summarize(cur.steps, cur.shown);
+      if (wasShown && rest) {
+        // The toast stays with a smaller number.
+        useUndo.setState({
+          stamp: cur.stamp + 1,
+          announce: `${result.text} ${rest.count.toLocaleString('en-US')} still ${stillWord(cur)}.`,
+        });
+        if (result.partial) toastError(result.text);
+      } else showResult(result);
+    }
+    void useList.getState().refresh();
+  });
+}
+
+function stillWord(s: Pick<UndoState, 'steps' | 'shown'>): string {
+  const sum = summarize(s.steps, s.shown);
+  if (!sum || sum.detail) return 'moved';
+  return sum.title.replace(/^[\d,]+ messages? /, '');
+}
+
+/** Ctrl+Z (Gmail "z"): the last step only. Works up to 20 steps back, for 10 minutes. */
+export function undoLast(): Promise<void> {
+  const s = useUndo.getState();
+  const step = s.steps[s.steps.length - 1];
+  if (!step || step.seq <= s.seq - CTRL_Z_STEPS || Date.now() - step.at > UNDO_WINDOW_MS) {
+    toast('Nothing to undo.');
+    return Promise.resolve();
+  }
+  return undoStep(step);
 }

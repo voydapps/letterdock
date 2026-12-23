@@ -2055,6 +2055,59 @@ select.inp {
   flex: 1;
   min-width: 0;
 }
+/* The main window's stack: bottom right, over the reading area, never over the list. */
+.toasts.corner {
+  left: auto;
+  right: 16px;
+  transform: none;
+  align-items: stretch;
+  width: clamp(280px, calc(var(--reader-w, 452px) - 32px), 420px);
+  max-width: calc(100vw - 32px);
+}
+.toast.undo {
+  min-width: min(320px, 100%);
+  gap: 12px;
+}
+.toast.undo .tx small {
+  display: block;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t2);
+}
+.toast.undo .link {
+  white-space: nowrap;
+}
+.toast.undo .tbar {
+  flex-basis: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.toast.undo .tbar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+/* Narrow window: a strip of its own, so the content gets shorter and nothing is covered. */
+.undo-dock {
+  flex: none;
+  border-top: 1px solid var(--border);
+}
+.undo-dock .toast.undo {
+  min-height: 44px;
+  padding: 4px 16px;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+/* The end of a mail or of the settings can be scrolled above the toast. */
+.app .rbody {
+  padding-bottom: calc(var(--rbody-pb) + var(--toast-h, 0px));
+}
+.app.has-toast .scont {
+  padding-bottom: 80px;
+}
 
 /* ---------- settings ---------- */
 .sbody {
@@ -2612,6 +2665,16 @@ kbd {
 }
 .app.has-sbar .toasts {
   bottom: 42px;
+}
+.app.has-sbar .toasts.corner {
+  bottom: 42px;
+}
+/* Above the narrow window's undo strip. */
+.app.has-toast .toasts.above-dock {
+  bottom: 61px;
+}
+.app.has-toast.has-sbar .toasts.above-dock {
+  bottom: 87px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -314,7 +314,7 @@ export const SHORTCUTS: Shortcut[] = [
   {
     id: 'undo',
     group: 'Message list and reading',
-    label: 'Undo last delete, archive or move',
+    label: 'Undo (up to 20 steps)',
     keys: 'Ctrl+Z',
     match: [k('z', { ctrl: true })],
     gmail: { keys: 'Z', match: [k('z')] },

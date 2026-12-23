@@ -10,7 +10,7 @@ import { handleOutboxEvent, useOutbox } from '../store/outbox';
 import { toast, toastError } from '../store/toasts';
 import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
-import { undoWithToken, useUndo } from '../store/undo';
+import { useUndo } from '../store/undo';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
@@ -102,8 +102,7 @@ export function useAppEvents(): void {
         reportFolderConflict(e);
       } else if (e.type === 'ui:undoAvailable') {
         // A message window archived, deleted or moved a message and closed: its Undo lives here now.
-        useUndo.getState().push(e.undoToken, e.count);
-        toast(e.label, { actionLabel: 'Undo', onAction: () => void undoWithToken(e.undoToken), duration: 6000 });
+        useUndo.getState().push({ tokens: [e.undoToken], count: Math.max(1, e.count), kind: e.kind ?? 'move' });
       } else if (e.type === 'ui:openSettings') {
         useUi.getState().openSettings(e.section, null, e.anchor);
       } else if (e.type === 'ui:compose') {
@@ -146,12 +145,8 @@ export function useAppEvents(): void {
       } else if (e.type === 'notify:actionDone') {
         // A button on a notification did its work in the background (DESIGN-SPEC 3.13.3).
         if (e.action === 'archive' || e.action === 'delete') {
-          const token = e.undoToken;
-          if (token) useUndo.getState().push(token, 1);
-          toast(e.action === 'delete' ? 'Moved to Trash' : 'Moved to Archive', {
-            duration: 6000,
-            ...(token ? { actionLabel: 'Undo', onAction: () => void undoWithToken(token) } : {}),
-          });
+          if (e.undoToken) useUndo.getState().push({ tokens: [e.undoToken], count: 1, kind: e.action });
+          else toast(e.action === 'delete' ? 'Moved to Trash' : 'Moved to Archive');
         } else toast('Marked as read');
         scheduleRefresh();
       } else if (e.type === 'engine:restarted') {

@@ -13,6 +13,7 @@ import type {
   AppSettings,
   EmlMessage,
   PrintMessageRes,
+  UndoKind,
 } from '../shared/ipc';
 import type { MainChannel } from '../shared/channels';
 import { AppException, toAppError } from '../shared/errors';
@@ -64,7 +65,7 @@ export interface HandlerDeps {
    * Shows the Undo toast in the main window (event `ui:undoAvailable`). Returns false when there is
    * no main window the user can see.
    */
-  showUndoInMain: (e: { label: string; undoToken: string; count: number }) => boolean;
+  showUndoInMain: (e: { label: string; undoToken: string; count: number; kind?: UndoKind }) => boolean;
   /** Brings the main window to the front and shows Settings on this page. */
   openSettingsInMain: (section: 'mail', anchor?: 'quick-replies') => boolean;
   /** Shows the sample notification (Settings > Notifications > "Show a test notification"). */
@@ -261,7 +262,7 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
         r,
       ),
     'ui.showUndo': (r) => ({
-      delivered: d.showUndoInMain({ label: r.label, undoToken: r.undoToken, count: r.count ?? 0 }),
+      delivered: d.showUndoInMain({ label: r.label, undoToken: r.undoToken, count: r.count ?? 0, ...(r.kind ? { kind: r.kind } : {}) }),
     }),
     'ui.openSettings': (r) => ({ delivered: d.openSettingsInMain(r.section, r.anchor) }),
     'compose.pickFiles': async () => {

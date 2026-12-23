@@ -56,7 +56,7 @@ export async function setPinned(ids: MessageId[], pinned: boolean): Promise<void
       toast(`You can pin up to ${res.limit ?? MAX_PINS_PER_FOLDER} messages in a folder. Unpin one first.`);
       return;
     }
-    if (res.undoToken) useUndo.getState().push(res.undoToken, res.changed.length);
+    if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: res.changed.length, kind: 'other' });
     announce(pinned ? 'Pinned' : 'Unpinned');
     void useList.getState().refresh();
   } catch (e) {
@@ -87,7 +87,7 @@ export async function setMuted(ids: MessageId[], muted: boolean): Promise<void> 
   const next = muted ? nextToSelect(ids) : null;
   try {
     const res = await call('mute.set', req);
-    if (res.undoToken) useUndo.getState().push(res.undoToken, Math.max(1, res.changed.length));
+    if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: Math.max(1, res.changed.length), kind: 'other' });
     const token = res.undoToken;
     if (muted) {
       if (res.archivedCount > 0) {
@@ -99,12 +99,12 @@ export async function setMuted(ids: MessageId[], muted: boolean): Promise<void> 
       }
       toast('Conversation muted. New replies go straight to Archive.', {
         duration: 6000,
-        ...(token ? { actionLabel: 'Undo', onAction: () => void undoWithToken(token) } : {}),
+        ...(token ? { actionLabel: 'Undo', undoToken: token, onAction: () => void undoWithToken(token) } : {}),
       });
     } else {
       toast('Conversation unmuted. New messages will arrive in your Inbox.', {
         duration: 6000,
-        ...(token ? { actionLabel: 'Undo', onAction: () => void undoWithToken(token) } : {}),
+        ...(token ? { actionLabel: 'Undo', undoToken: token, onAction: () => void undoWithToken(token) } : {}),
       });
     }
     void useList.getState().refresh();
@@ -144,11 +144,11 @@ export async function snoozeMessages(ids: MessageId[], until: number, keepRows =
       return false;
     }
     const token = res.undoToken;
-    if (token) useUndo.getState().push(token, res.snoozed.length);
+    if (token) useUndo.getState().push({ tokens: [token], count: res.snoozed.length, kind: 'other' });
     useUi.setState((s) => ({ snoozeCount: s.snoozeCount + 1 }));
     toast(`Snoozed until ${snoozeUntilText(until)}`, {
       duration: 6000,
-      ...(token ? { actionLabel: 'Undo', onAction: () => void undoWithToken(token) } : {}),
+      ...(token ? { actionLabel: 'Undo', undoToken: token, onAction: () => void undoWithToken(token) } : {}),
     });
     return true;
   } catch {
@@ -164,10 +164,10 @@ export async function unsnoozeMessages(ids: MessageId[]): Promise<void> {
   try {
     const res = await call('snooze.clear', { messageIds: ids });
     const token = res.undoToken;
-    if (token) useUndo.getState().push(token, res.cleared.length);
+    if (token) useUndo.getState().push({ tokens: [token], count: res.cleared.length, kind: 'other' });
     toast(res.cleared.length === 1 ? 'Back in your Inbox.' : `${res.cleared.length} messages are back in your Inbox.`, {
       duration: 6000,
-      ...(token ? { actionLabel: 'Undo', onAction: () => void undoWithToken(token) } : {}),
+      ...(token ? { actionLabel: 'Undo', undoToken: token, onAction: () => void undoWithToken(token) } : {}),
     });
     void useList.getState().refresh();
   } catch (e) {

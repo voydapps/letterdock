@@ -562,7 +562,11 @@ export interface ApplyActionRes {
   permanent?: boolean;
 }
 /** How long an undo token stays valid in the engine. */
-export const UNDO_WINDOW_MS = 60_000;
+export const UNDO_WINDOW_MS = 10 * 60_000;
+/** The engine keeps this many undo records; older ones are dropped. */
+export const UNDO_MAX_STEPS = 100;
+/** What an undo step did, for the words of the undo toast. */
+export type UndoKind = 'delete' | 'archive' | 'spam' | 'move';
 export interface UndoReq {
   undoToken: string;
 }
@@ -1072,6 +1076,8 @@ export interface ShowUndoReq {
   undoToken: string;
   /** How many messages the token covers. */
   count?: number;
+  /** What the action did (words of the undo toast). */
+  kind?: UndoKind;
 }
 export interface ShowUndoRes {
   /**
@@ -1535,7 +1541,7 @@ export type AppEvent =
    * Sent to the MAIN window only, after `ui.showUndo` from a message window: show the normal Undo
    * toast (`label`, Undo button calls `messages.undo({ undoToken })`).
    */
-  | { type: 'ui:undoAvailable'; label: string; undoToken: string; count: number }
+  | { type: 'ui:undoAvailable'; label: string; undoToken: string; count: number; kind?: UndoKind }
   | { type: 'ui:compose'; mailto: string }
   /**
    * Sent to the MAIN window: show a toast for a file opened from outside the app (Open with,

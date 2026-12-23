@@ -227,7 +227,7 @@ export function useGlobalShortcuts(): void {
         case 'selectAll':
           return run(() => list.selectAll());
         case 'undo':
-          return run(undoLast);
+          return run(() => void undoLast());
         // Gmail style: j and k move through the list, x checks the row, n and p move between the cards of a conversation.
         case 'listNext':
         case 'listPrev':

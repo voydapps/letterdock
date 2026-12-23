@@ -118,6 +118,8 @@ async function setup(rows: ConversationRow[]) {
   const list = (await import('../../src/renderer/src/store/list'));
   const toasts = (await import('../../src/renderer/src/store/toasts')).useToasts;
   const actions = await import('../../src/renderer/src/lib/actions');
+  const undo = await import('../../src/renderer/src/store/undo');
+  const undoToast = () => undo.summarize(undo.useUndo.getState().steps, undo.useUndo.getState().shown);
   app.setState({ folders: [{ id: 1, accountId: 'a1', path: 'INBOX', name: 'INBOX', role: 'inbox', delimiter: '/', unreadCount: 0, totalCount: 0, selectable: true } as Folder], accounts: [] });
   list.useList.setState({
     grouped: true,
@@ -125,7 +127,7 @@ async function setup(rows: ConversationRow[]) {
     items: rows.map((r) => list.conversationItem(r, 1)),
     selectedIds: [rows[0]!.latest.id],
   });
-  return { list: list.useList, toasts, actions };
+  return { list: list.useList, toasts, actions, undoToast };
 }
 
 describe('actions on conversation rows (3.10.3)', () => {
@@ -134,7 +136,7 @@ describe('actions on conversation rows (3.10.3)', () => {
   });
   it('archive calls conversations.act once with the thread and says how many messages', async () => {
     invoke = async () => ({ succeeded: [1, 2, 3, 4], failed: [], undoToken: 'tokC', threadCount: 1, messageCount: 4 });
-    const { list, toasts, actions } = await setup([row({ threadId: 't1', latestId: 10, count: 4 }), row({ threadId: 't2', latestId: 20, count: 1 })]);
+    const { list, actions, undoToast } = await setup([row({ threadId: 't1', latestId: 10, count: 4 }), row({ threadId: 't2', latestId: 20, count: 1 })]);
     const done = actions.applyToMessages([10], { type: 'archive' });
     // The row leaves the list at once and the next row is selected.
     expect(list.getState().items.map((m) => m.id)).toEqual([20]);
@@ -144,21 +146,20 @@ describe('actions on conversation rows (3.10.3)', () => {
     expect(act).toHaveLength(1);
     expect(act[0]!.req).toMatchObject({ threadIds: ['t1'], scope: { kind: 'folder', folderId: 1 }, action: { type: 'archive' } });
     expect(calls.some((c) => c.channel === 'messages.apply')).toBe(false);
-    const t = toasts.getState().items.at(-1)!;
-    expect(t.message).toBe('Conversation archived (4 messages)');
-    expect(t.actionLabel).toBe('Undo');
+    // The undo toast counts messages, not conversations.
+    expect(undoToast()).toMatchObject({ title: '4 messages archived', action: 'Undo' });
   });
-  it('several conversations: one call, one toast with both counts', async () => {
+  it('several conversations: one call, the toast counts their messages', async () => {
     invoke = async () => ({ succeeded: [1, 2, 3, 4, 5, 6, 7], failed: [], undoToken: 'tokD', threadCount: 2, messageCount: 7 });
-    const { toasts, actions } = await setup([row({ threadId: 't1', latestId: 10, count: 4 }), row({ threadId: 't2', latestId: 20, count: 3 })]);
+    const { actions, undoToast } = await setup([row({ threadId: 't1', latestId: 10, count: 4 }), row({ threadId: 't2', latestId: 20, count: 3 })]);
     await actions.applyToMessages([10, 20], { type: 'move', destFolderId: 1 });
-    expect(toasts.getState().items.at(-1)!.message).toContain('Moved 2 conversations (7 messages)');
+    expect(undoToast()).toMatchObject({ title: '7 messages moved', action: 'Undo' });
   });
   it('a conversation with one message uses the normal wording', async () => {
     invoke = async () => ({ succeeded: [20], failed: [], undoToken: 'tokE', threadCount: 1, messageCount: 1 });
-    const { toasts, actions } = await setup([row({ threadId: 't2', latestId: 20, count: 1 })]);
+    const { actions, undoToast } = await setup([row({ threadId: 't2', latestId: 20, count: 1 })]);
     await actions.applyToMessages([20], { type: 'archive' });
-    expect(toasts.getState().items.at(-1)!.message).toBe('1 message archived');
+    expect(undoToast()).toMatchObject({ title: '1 message archived' });
   });
   it('marking read updates the row at once and puts it back when the engine says no', async () => {
     invoke = async () => {

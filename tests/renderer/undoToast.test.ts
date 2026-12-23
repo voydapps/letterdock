@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+// The one growing Undo toast and the steps behind Ctrl+Z (DESIGN-SPEC 0.8 C5).
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const calls: string[] = [];
+let answer: (token: string) => Promise<unknown>;
+let root: Root | null = null;
+
+async function setup(mode: 'wide' | 'narrow' = 'wide') {
+  vi.resetModules();
+  calls.length = 0;
+  // Token "t5-3" restores 3 messages (ids do not matter).
+  answer = async (token) => ({
+    restored: Array.from({ length: Number(token.split('-')[1] ?? 1) }, (_, i) => i),
+  });
+  (window as unknown as { api: unknown }).api = {
+    invoke: async (c: string, r: { undoToken?: string }) => {
+      if (c === 'messages.undo') {
+        calls.push(r.undoToken!);
+        return answer(r.undoToken!);
+      }
+      return { items: [], nextCursor: null, canLoadOlderFromServer: false, total: 0 };
+    },
+    on: () => () => undefined,
+  };
+  const undo = await import('../../src/renderer/src/store/undo');
+  const toasts = (await import('../../src/renderer/src/store/toasts')).useToasts;
+  const ui = (await import('../../src/renderer/src/store/ui')).useUi;
+  const view = await import('../../src/renderer/src/features/shell/UndoToast');
+  ui.setState({ mode });
+  const host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      createElement('div', null, createElement(view.ToastStack), createElement(view.UndoDock)),
+    ),
+  );
+  const push = (token: string, kind: 'delete' | 'archive' | 'spam' | 'move' | 'other' = 'delete') =>
+    act(async () =>
+      undo.useUndo
+        .getState()
+        .push({ tokens: [token], count: Number(token.split('-')[1] ?? 1), kind }),
+    );
+  const text = () => document.querySelector('.toast.undo .tx')?.firstChild?.textContent ?? null;
+  const detail = () => document.querySelector('.toast.undo .tx small')?.textContent ?? null;
+  const button = () => document.querySelector<HTMLButtonElement>('.toast.undo .link');
+  const announced = () => document.querySelector('[data-testid=undo-announce]')!.textContent;
+  const click = (el: Element) =>
+    act(async () => void el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  const tick = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  return { undo, toasts, push, text, detail, button, announced, click, tick };
+}
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  document.body.innerHTML = '';
+  vi.useRealTimers();
+});
+
+describe('one growing toast', () => {
+  it('20 single deletes give one toast; Undo all restores 20, newest first', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    expect(t.text()).toBe('1 message deleted');
+    expect(t.button()!.textContent).toBe('Undo');
+    for (let i = 2; i <= 20; i++) await t.push(`t${i}-1`);
+    expect(document.querySelectorAll('.toast')).toHaveLength(1);
+    expect(t.text()).toBe('20 messages deleted');
+    expect(t.button()!.textContent).toBe('Undo all');
+    expect(t.button()!.getAttribute('aria-label')).toBe('Undo all, 20 messages');
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(calls).toHaveLength(20);
+    expect(calls[0]).toBe('t20-1');
+    expect(calls.at(-1)).toBe('a-1');
+    expect(t.text()).toBe('20 messages restored.');
+    await t.tick(10_000);
+    expect(t.text()).toBeNull();
+  });
+
+  it('mixed kinds say "moved" with a detail line; pin and snooze stay out of it', async () => {
+    const t = await setup();
+    await t.push('a-20');
+    await t.push('b-3', 'archive');
+    await t.push('c-1', 'other');
+    expect(t.text()).toBe('23 messages moved');
+    expect(t.detail()).toBe('20 deleted, 3 archived');
+  });
+
+  it('reads the new total once, after 1 s of quiet', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    await t.tick(600);
+    await t.push('b-1');
+    await t.tick(600);
+    expect(t.announced()).toBe('');
+    await t.tick(500);
+    expect(t.announced()).toBe('2 messages deleted');
+  });
+
+  it('stays 10 s after the last action, pauses on hover, and x hides without undoing', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    await t.tick(9_000);
+    await t.push('b-1');
+    await t.tick(9_000);
+    expect(t.text()).toBe('2 messages deleted');
+    const box = document.querySelector('.toast.undo')!;
+    await act(async () => void box.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+    await t.tick(60_000);
+    expect(t.text()).toBe('2 messages deleted');
+    await t.click(document.querySelector('.toast.undo [aria-label="Close"]')!);
+    expect(t.text()).toBeNull();
+    expect(calls).toHaveLength(0);
+    // Ctrl+Z still works after the toast is gone.
+    await act(async () => void t.undo.undoLast());
+    await t.tick(0);
+    expect(calls).toEqual(['b-1']);
+  });
+
+  it('says how many could not be restored and keeps that line', async () => {
+    const t = await setup();
+    await t.push('a-21');
+    await t.push('b-2');
+    answer = async (token) => {
+      if (token === 'b-2') throw { code: 'NOT_FOUND', message: 'gone' };
+      return { restored: Array.from({ length: 21 }, (_, i) => i) };
+    };
+    await t.click(t.button()!);
+    await t.tick(60_000);
+    expect(t.text()).toBe('21 restored. 2 could not be restored.');
+  });
+});
+
+describe('Ctrl+Z', () => {
+  it('takes back one step at a time and counts the toast down', async () => {
+    const t = await setup();
+    await t.push('a-17');
+    await t.push('b-3');
+    await act(async () => void t.undo.undoLast());
+    await t.tick(1100);
+    expect(calls).toEqual(['b-3']);
+    expect(t.text()).toBe('17 messages deleted');
+    expect(t.announced()).toBe('3 messages restored. 17 still deleted.');
+    await act(async () => void t.undo.undoLast());
+    await t.tick(0);
+    expect(calls).toEqual(['b-3', 'a-17']);
+    expect(t.text()).toBe('17 messages restored.');
+    await act(async () => void t.undo.undoLast());
+    expect(t.toasts.getState().items.at(-1)!.message).toBe('Nothing to undo.');
+  });
+
+  it('goes back 20 steps and no further, and forgets steps after 10 minutes', async () => {
+    const t = await setup();
+    for (let i = 1; i <= 25; i++) await t.push(`t${i}-1`);
+    for (let i = 0; i < 22; i++) await act(async () => void t.undo.undoLast());
+    await t.tick(0);
+    expect(calls).toHaveLength(20);
+    expect(calls.at(-1)).toBe('t6-1');
+    await t.push('new-1');
+    await t.tick(10 * 60_000 + 1);
+    calls.length = 0;
+    await act(async () => void t.undo.undoLast());
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe('narrow window', () => {
+  it('the toast is a strip in the flow, not in the floating stack', async () => {
+    const t = await setup('narrow');
+    await t.push('a-1');
+    expect(document.querySelector('.undo-dock .toast.undo')).not.toBeNull();
+    expect(document.querySelector('.toasts .toast.undo')).toBeNull();
+  });
+});

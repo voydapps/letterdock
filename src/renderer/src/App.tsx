@@ -13,7 +13,8 @@ import { RunRuleHost } from './features/rules/RunRuleDialog';
 import { LightHosts } from './features/light/LightHosts';
 import { EmlDropOverlay } from './features/shell/EmlDropOverlay';
 import { useGlobalShortcuts } from './features/shell/useGlobalShortcuts';
-import { Banner, Button, MenuHost, ToastHost } from './components/ui';
+import { Banner, Button, MenuHost } from './components/ui';
+import { ToastStack, UndoDock, useUndoToastOpen } from './features/shell/UndoToast';
 import { ContactPopoverHost } from './components/ContactPopover';
 import { useApp } from './store/app';
 import { useUi } from './store/ui';
@@ -33,6 +34,7 @@ export function App() {
   const page = useUi((s) => s.page);
   const addAccount = useUi((s) => s.addAccount);
   const statusBar = useStatusBarVisible();
+  const toastOn = useUndoToastOpen();
 
   // Keep the page title useful for screen readers.
   useEffect(() => {
@@ -67,10 +69,11 @@ export function App() {
   else body = <MailPanes />;
 
   return (
-    <div className={`app ${statusBar ? 'has-sbar' : ''}`}>
+    <div className={`app ${statusBar ? 'has-sbar' : ''} ${toastOn ? 'has-toast' : ''}`}>
       <TitleBar />
       <UpdateBanner />
       {body}
+      <UndoDock />
       {statusBar ? <StatusBar /> : null}
       {addAccount ? <AddAccountDialog request={addAccount} /> : null}
       <FolderDialogHost />
@@ -83,7 +86,7 @@ export function App() {
       <LightHosts />
       <MenuHost />
       <ContactPopoverHost />
-      <ToastHost />
+      <ToastStack />
       <EmlDropOverlay />
     </div>
   );

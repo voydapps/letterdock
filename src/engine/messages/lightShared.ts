@@ -2,7 +2,7 @@
 // and an undo store for snooze / pin / mute (their tokens work with `messages.undo`).
 import { randomUUID } from 'node:crypto';
 import type { LightTargets, ListScope, MessageId, UndoRes } from '../../shared/ipc';
-import { UNDO_WINDOW_MS } from '../../shared/ipc';
+import { UNDO_MAX_STEPS, UNDO_WINDOW_MS } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { excludedFromUnified } from '../db/repos/accountRepo';
@@ -23,6 +23,10 @@ export class LightUndo {
     for (const [k, v] of this.store) if (t - v.createdAt > UNDO_KEEP_MS) this.store.delete(k);
     const token = `light:${randomUUID()}`;
     this.store.set(token, { createdAt: t, run });
+    for (const k of this.store.keys()) {
+      if (this.store.size <= UNDO_MAX_STEPS) break;
+      this.store.delete(k);
+    }
     return token;
   }
 

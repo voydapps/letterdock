@@ -64,10 +64,11 @@ describe('applyToMessages', () => {
     expect(list.getState().items.map((m) => m.id)).toEqual([1, 3]);
     expect(list.getState().selectedIds).toEqual([3]);
     await done;
-    expect(undo.getState().token).toBe('tok1');
-    const t = toasts.getState().items.at(-1)!;
-    expect(t.message).toContain('1 message deleted');
-    expect(t.actionLabel).toBe('Undo');
+    expect(undo.getState().steps.map((x) => x.tokens)).toEqual([['tok1']]);
+    // One growing undo toast, not a plain one.
+    expect(toasts.getState().items).toHaveLength(0);
+    const { summarize } = await import('../../src/renderer/src/store/undo');
+    expect(summarize(undo.getState().steps, undo.getState().shown)).toMatchObject({ title: '1 message deleted', action: 'Undo' });
   });
 
   it('says "for good" when the message was already in Trash (no undo token)', async () => {
@@ -136,7 +137,7 @@ describe('Shift+Delete (permanent delete)', () => {
     await actions.applyToMessages([2], { type: 'deletePermanent' }, { confirm: true });
     expect(calls[0]!.req).toEqual({ messageIds: [2], action: { type: 'deletePermanent' }, confirm: true });
     expect(list.getState().items.map((m) => m.id)).toEqual([1, 3]);
-    expect(undo.getState().token).toBeNull();
+    expect(undo.getState().steps).toEqual([]);
     const t = toasts.getState().items.at(-1)!;
     expect(t.message).toBe('1 message deleted permanently');
     expect(t.actionLabel).toBeUndefined();

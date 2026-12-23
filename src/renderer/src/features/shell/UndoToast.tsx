@@ -1,0 +1,142 @@
+// The one growing Undo toast (DESIGN-SPEC 0.8 C5): bottom right over the reading area, or a strip
+// above the status bar in a narrow window.
+import { useEffect, useRef, useState } from 'react';
+import { IconButton, ToastHost } from '../../components/ui';
+import { useUi } from '../../store/ui';
+import { countMessages, registerUndoHost, summarize, undoShown, useUndo } from '../../store/undo';
+
+/** How long the toast stays after the last action. */
+export const UNDO_TOAST_MS = 10_000;
+/** The new total is read once, after this much quiet. */
+const ANNOUNCE_AFTER_MS = 1000;
+
+/** True while the toast has something to show. */
+export function useUndoToastOpen(): boolean {
+  return useUndo((s) => s.shown.length > 0 || s.result !== null);
+}
+
+export function UndoToast() {
+  const steps = useUndo((s) => s.steps);
+  const shown = useUndo((s) => s.shown);
+  const result = useUndo((s) => s.result);
+  const stamp = useUndo((s) => s.stamp);
+  const hide = useUndo((s) => s.hide);
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const open = shown.length > 0 || result !== null;
+  const paused = hover || focus;
+  const stays = !!result?.partial;
+
+  useEffect(() => {
+    if (!open || paused || stays) return;
+    const h = setTimeout(hide, UNDO_TOAST_MS);
+    return () => clearTimeout(h);
+  }, [open, paused, stays, stamp, hide]);
+
+  if (!open) return null;
+  const sum = result ? null : summarize(steps, shown);
+  if (!result && !sum) return null;
+  return (
+    <div
+      className="toast info undo"
+      role="group"
+      aria-label="Undo"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocus(true)}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setFocus(false);
+      }}
+    >
+      <span className="tx">
+        {result ? result.text : sum!.title}
+        {sum?.detail ? <small>{sum.detail}</small> : null}
+      </span>
+      {sum ? (
+        <button
+          type="button"
+          className="link"
+          aria-label={`${sum.action}, ${countMessages(sum.count)}`}
+          onClick={() => {
+            // The toast (and the button that had focus) goes away: forget the pause.
+            setHover(false);
+            setFocus(false);
+            void undoShown();
+          }}
+        >
+          {sum.action}
+        </button>
+      ) : null}
+      <IconButton
+        icon="x"
+        label="Close"
+        size="xs"
+        onClick={() => {
+          setHover(false);
+          setFocus(false);
+          hide();
+        }}
+      />
+    </div>
+  );
+}
+
+/** The screen reader line: one new total after 1 s of quiet, not one per delete. */
+function UndoAnnouncer() {
+  const announce = useUndo((s) => s.announce);
+  const [said, setSaid] = useState('');
+  useEffect(() => {
+    const h = setTimeout(() => setSaid(announce), announce ? ANNOUNCE_AFTER_MS : 0);
+    return () => clearTimeout(h);
+  }, [announce]);
+  return (
+    <div className="sr-only" role="status" data-testid="undo-announce">
+      {said}
+    </div>
+  );
+}
+
+/** The main window's toasts. Wide and medium: the undo toast sits at the bottom of the stack. */
+export function ToastStack() {
+  const narrow = useUi((s) => s.mode === 'narrow');
+  const ref = useRef<HTMLDivElement>(null);
+  const open = useUndoToastOpen();
+
+  useEffect(() => registerUndoHost(), []);
+
+  // The reading pane gets room below the mail while the stack covers its corner.
+  useEffect(() => {
+    const el = ref.current;
+    const root = document.documentElement;
+    if (!el || narrow || !open || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() =>
+      root.style.setProperty('--toast-h', el.offsetHeight ? `${el.offsetHeight + 8}px` : '0px'),
+    );
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      root.style.removeProperty('--toast-h');
+    };
+  }, [narrow, open]);
+
+  return (
+    <>
+      <ToastHost corner aboveDock={narrow && open} ref={ref}>
+        {narrow ? null : <UndoToast />}
+      </ToastHost>
+      <UndoAnnouncer />
+    </>
+  );
+}
+
+/** Narrow window: the strip between the content and the status bar. */
+export function UndoDock() {
+  const narrow = useUi((s) => s.mode === 'narrow');
+  const open = useUndoToastOpen();
+  if (!narrow || !open) return null;
+  return (
+    <div className="undo-dock">
+      <UndoToast />
+    </div>
+  );
+}

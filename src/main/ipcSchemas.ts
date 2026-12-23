@@ -304,6 +304,7 @@ export const schemas: Schemas = {
     label: str(300).min(1),
     undoToken: str(200).min(1),
     count: z.number().int().min(0).max(100000).optional(),
+    kind: z.enum(['delete', 'archive', 'spam', 'move']).optional(),
   }),
   'attachments.open': z.object({ attachmentId: id }),
   'attachments.saveAs': z.object({ attachmentId: id }),

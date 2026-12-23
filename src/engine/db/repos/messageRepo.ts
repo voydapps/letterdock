@@ -574,8 +574,12 @@ export class MessageRepo {
       .all(folderId, limit) as { id: number; uid: number }[];
   }
 
-  /** Forget the rows of `snippetsToReadAgain` that are gone, or have their body by now. */
+  /**
+   * Forget the rows of `snippetsToReadAgain` that are gone, or have their body by now. For the backfill, not for
+   * the start of the app: it looks into the message table (when there are such rows at all).
+   */
   tidySnippetsToReadAgain(): void {
+    if (this.db.prepare(`SELECT 1 FROM kv WHERE k >= '${AGAIN}:' AND k < '${AGAIN};' LIMIT 1`).get() === undefined) return;
     this.db
       .prepare(
         `DELETE FROM kv WHERE k >= '${AGAIN}:' AND k < '${AGAIN};' AND NOT EXISTS

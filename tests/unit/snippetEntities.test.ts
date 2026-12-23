@@ -158,10 +158,22 @@ describe('repair of stored previews with codes', () => {
     db.prepare('DELETE FROM message WHERE id = ?').run(added[0]);
     ctx.messages.saveBody(added[1]!, { rawZ: null, text: REAL, html: null, snippet: REAL, attachments: [], ftsBodyText: '' }, 1);
     expect(ctx.messages.snippetsToReadAgain(1, 10).map((r) => r.id)).toEqual([added[2]]);
-    await run(ctx); // the next start
+    await run(ctx); // the next start leaves them alone: it must not look into the message table
+    expect(notes()).toBe(3);
+    ctx.messages.tidySnippetsToReadAgain(); // the backfill does it
     expect(notes()).toBe(1);
     ctx.messages.markSnippetChecked([added[2]!]);
     expect(notes()).toBe(0);
+    // Without notes (most people, always): one look into the index of kv, and nothing else.
+    const prepared: string[] = [];
+    const real = db.prepare.bind(db);
+    db.prepare = ((sql: string) => (prepared.push(sql), real(sql))) as typeof db.prepare;
+    ctx.messages.tidySnippetsToReadAgain();
+    db.prepare = real;
+    expect(prepared).toHaveLength(1);
+    expect(prepared[0]).not.toMatch(/message/i);
+    const plan = db.prepare(`EXPLAIN QUERY PLAN ${prepared[0]!}`).all() as { detail: string }[];
+    expect(plan.map((p) => p.detail).join()).toMatch(/SEARCH kv USING (COVERING )?INDEX/);
     db.close();
   });
 

@@ -97,6 +97,18 @@ describe('engine start', () => {
     expect(prepared.some((s) => /FROM\s+contact\b/i.test(s))).toBe(true);
   });
 
+  it('an unfinished repair of the previews waits until the first list had its turn', async () => {
+    const dir = tempDir();
+    const db = openDatabase(join(dir, 'mail.db')); // no markers: the repair has not run yet
+    const e = boot(dir, db);
+    const looked = vi.spyOn(e.ctx.messages, 'codedSnippetRows');
+    e.start();
+    await new Promise((r) => setTimeout(r, 300));
+    expect(looked).not.toHaveBeenCalled();
+    await e.shutdown(); // and does not wait for it
+    expect(looked).not.toHaveBeenCalled();
+  });
+
   it('writes the start phases to the debug log', () => {
     const dir = tempDir();
     const calls: unknown[][] = [];

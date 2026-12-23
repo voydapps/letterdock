@@ -94,8 +94,7 @@ export class CleanupLog {
        VALUES (?,?,?,?,?,?,?,?,?)`,
     );
     for (const m of moved) {
-      const from = m.restoreFolderId ?? m.srcFolderId;
-      const folder = this.ctx.folders.row(from);
+      const folder = this.ctx.folders.row(m.srcFolderId);
       const row = this.ctx.messages.row(m.id)!;
       ins.run(logId, m.accountId, m.key!, m.messageIdHeader, m.dateMs ?? row.date_ms, m.id, folder?.id ?? null, folder?.path ?? '', row.subject.slice(0, 200));
     }
@@ -131,6 +130,21 @@ export class CleanupLog {
     }
     if (res.length > 0) this.changed();
     return res;
+  }
+
+  /** Undo queued the way back, but the server did not do it: in Trash again, or gone from there. */
+  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void {
+    const mark = this.ctx.db.prepare(
+      'UPDATE cleanup_item SET state = ? WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND log_id = ? AND state = 1 LIMIT 1)',
+    );
+    const count = this.ctx.db.prepare('UPDATE cleanup_log SET restored = restored - 1, gone = gone + ? WHERE id = ?');
+    let n = 0;
+    for (const e of entries) {
+      if (mark.run(e.gone ? 2 : 0, e.key, e.logId).changes === 0) continue;
+      count.run(e.gone ? 1 : 0, e.logId);
+      n++;
+    }
+    if (n > 0) this.changed();
   }
 
   prune(): void {
@@ -238,7 +252,6 @@ export class CleanupLog {
           accountId: i.account_id,
           srcFolderId: target.id,
           destFolderId: trash.id,
-          origUid: 0,
           messageIdHeader: i.message_id,
           key: i.key,
           dateMs: i.date_ms,
@@ -251,7 +264,7 @@ export class CleanupLog {
       const r = await this.actions.moveBack(left, (back) => {
         for (const e of back) mark.run(1, itemOf.get(e));
         count.run(back.length, 0, id);
-      });
+      }, id);
       // A message that is not found only counts as gone when the server could be asked for it.
       const gone = [...r.elsewhere, ...r.lost.filter((e) => !e.unsure)];
       if (gone.length > 0) {

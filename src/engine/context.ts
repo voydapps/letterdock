@@ -170,13 +170,15 @@ export interface PendingOpsApi {
   folderGen?(accountId: string): number;
   /** The folder is created or renamed here but not on the server yet: do not sync it. */
   isFolderPending?(accountId: string, folderId: number): boolean;
-  /** The move of this message that waits or runs, if any. */
+  /** While moves of this message wait: where the server has it (`uid` null or `sure` false: look for it). */
   findMove?(
     accountId: string,
     msgId: number,
-  ):
-    | { srcFolderId: number; origUid: number; srcUv: number | null; mid: string | null; inFlight: boolean }
-    | undefined;
+  ): { path: string | null; uid: number | null; uv: number | null; sure: boolean; destPath: string | null; inFlight: boolean } | undefined;
+  /** Messages on their way into this folder: they have no number there yet. */
+  movingInto?(accountId: string, folderId: number): Set<number>;
+  /** These folders are gone from the server; their rows are about to be removed. */
+  foldersGone?(accountId: string, folders: FolderRow[]): void;
 }
 
 /** Drafts as the sync and action code sees them (implemented by ComposeService). */

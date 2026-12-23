@@ -1404,6 +1404,9 @@ export class AccountSession {
     }));
     const deduped = dedupeRoles(listedFromServer);
     const listed = this.ctx.pendingOps?.projectFolders?.(this.account.id, deduped) ?? deduped;
+    const have = new Set(listed.map((l) => l.path));
+    const gone = this.ctx.folders.rowsForAccount(this.account.id).filter((r) => !have.has(r.path));
+    if (gone.length > 0) this.ctx.pendingOps?.foldersGone?.(this.account.id, gone);
     const changed = this.ctx.folders.syncListed(this.account.id, listed);
     if (changed) {
       this.ctx.hub.emit({ type: 'folders:changed', accountId: this.account.id });

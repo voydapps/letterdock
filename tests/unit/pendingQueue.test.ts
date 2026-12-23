@@ -77,7 +77,7 @@ describe('PendingQueue', () => {
       ['move', 6],
       ['delete', 7],
     ]);
-    expect(again.findMove('acc-1', 6)?.p.srcUv).toBe(77);
+    expect(again.lastMove('acc-1', 6)?.p.srcUv).toBe(77);
   });
 
   it('a delete drops waiting flag changes of the same message', () => {

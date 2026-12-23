@@ -19,6 +19,7 @@ import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { chunk, toSequenceSet } from '../imap/syncDiff';
 import {
   shouldKeep,
   type FolderCreateOp,
@@ -34,12 +35,10 @@ export type FolderOutcome = 'done' | 'stalled';
 /** What FolderOps needs from the action service. */
 export interface FolderOpsHost {
   withRetry<T>(fn: () => Promise<T>): Promise<T>;
-  /** Put messages back whose move into this folder waits (the folder is going away). */
-  cancelMovesInto(accountId: string, folderId: FolderId): void;
+  /** The folder is going away: put mail back that is on its way into it, and let moves out of it remember the path. */
+  leaveFolder(folder: FolderRow): void;
   /** `requireOk` of the action service: a `false` answer from imapflow becomes an error. */
   requireOk(c: unknown, result: unknown, what: string): void;
-  /** Mark waiting moves out of this folder with the server path (the row is about to be removed). */
-  stampMovesFrom(accountId: string, folderId: FolderId, serverPath: string): void;
   kick(accountId: string): void;
 }
 
@@ -51,6 +50,9 @@ const parentPath = (path: string, delimiter: string | null): string | null => {
   const i = path.lastIndexOf(delimiter);
   return i > 0 ? path.slice(0, i) : null;
 };
+
+/** Why a folder was not deleted on the server although the user asked for it. */
+const NOT_EMPTY = { code: 'SERVER_REJECTED' as const, details: 'folder not empty' };
 
 const NS_KEY = (accountId: string) => `nsprefix:${accountId}`;
 
@@ -240,10 +242,8 @@ export class FolderOps {
       this.changed(accountId);
       return;
     }
-    this.host.cancelMovesInto(accountId, row.id);
-    const serverPath = this.queue.serverPath(accountId, row.path, row.delimiter);
-    this.host.stampMovesFrom(accountId, row.id, serverPath);
-    this.ctx.db.transaction(() => {
+    this.host.leaveFolder(row);
+    this.queue.atomic(() => {
       const last = this.queue.lastFolderOp(accountId);
       let path = row.path;
       if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id) {
@@ -254,9 +254,13 @@ export class FolderOps {
       for (const o of this.queue.folderOps(accountId)) {
         if (o.kind === 'folderEmpty' && !o.inFlight && o.p.folderId === row.id) this.queue.remove(o);
       }
-      this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter });
+      const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
+      const seen = uv === null || next === null
+        ? null
+        : { uv, next, known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid) };
+      this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter, seen });
       this.removeLocal(row);
-    })();
+    });
     this.changed(accountId);
     this.host.kick(accountId);
   }
@@ -264,7 +268,7 @@ export class FolderOps {
   /** A folder that only exists here: forget it, its create and the moves into it. */
   private cancelLocalNew(row: FolderRow): void {
     const accountId = row.account_id;
-    this.host.cancelMovesInto(accountId, row.id);
+    this.host.leaveFolder(row);
     const ops = this.queue
       .folderOps(accountId)
       .filter((o) => o.kind !== 'folderDelete' && 'folderId' in o.p && o.p.folderId === row.id);
@@ -287,7 +291,8 @@ export class FolderOps {
     }).total ?? 0;
     this.ctx.db.transaction(() => {
       this.ctx.messages.setFlagColumn(all, 'flag_deleted', true);
-      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all });
+      const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
+      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next });
     })();
     this.ctx.folders.recomputeCounts(row.id);
     this.ctx.hub.changed({ folderIds: [row.id], removed: all });
@@ -386,7 +391,7 @@ export class FolderOps {
     accountId: string,
     op: 'create' | 'rename' | 'delete' | 'empty',
     folderName: string,
-    reason: 'exists' | 'gone' | 'refused',
+    reason: 'exists' | 'gone' | 'refused' | 'notEmpty',
     resolvedName?: string,
   ): void {
     this.ctx.hub.emit({ type: 'folder:conflict', accountId, op, folderName, reason, resolvedName });
@@ -422,7 +427,7 @@ export class FolderOps {
         this.finish(op);
         // The folder is still on the server: the next folder refresh brings it back.
         this.rediscover(accountId);
-        this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), 'refused');
+        this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.code === NOT_EMPTY.code && err.details === NOT_EMPTY.details ? 'notEmpty' : 'refused');
         break;
       case 'folderEmpty': {
         this.errors.set(String(op.p.folderId), err);
@@ -518,7 +523,7 @@ export class FolderOps {
       for (const o of this.queue.folderOps(accountId)) {
         if (!o.inFlight && 'folderId' in o.p && o.p.folderId === row.id) this.queue.remove(o);
       }
-      this.host.cancelMovesInto(accountId, row.id);
+      this.host.leaveFolder(row);
       this.removeLocal(row);
       this.changed(accountId);
       this.notify(accountId, 'rename', leafOf(fromPath, delimiter), 'gone');
@@ -534,12 +539,42 @@ export class FolderOps {
     return 'done';
   }
 
+  /** A mail could not leave this folder: when its delete runs, nothing is deleted. */
+  keepFolder(accountId: string, path: string): void {
+    for (const o of this.queue.folderOps(accountId)) {
+      if (o.kind !== 'folderDelete' || o.inFlight || o.p.keep) continue;
+      const below = o.p.delimiter ? o.p.path + o.p.delimiter : null;
+      if (o.p.path !== path && !(below && path.startsWith(below))) continue;
+      o.p = { ...o.p, keep: true };
+      this.queue.persistPayload(o);
+    }
+  }
+
+  /**
+   * Deleting a folder deletes its mail for good. Right before that the folder is compared with what the user could
+   * know of it: when there is mail that came later, or mail that should have left it, nothing is deleted.
+   */
   private async execDelete(accountId: string, op: FolderDeleteOp): Promise<FolderOutcome> {
+    const { path, seen, keep } = op.p;
+    const no = (text: string) => new AppException(NOT_EMPTY.code, text, { details: NOT_EMPTY.details });
     await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
-        const all = await c.list();
-        if (!all.some((e) => e.path === op.p.path)) return; // already gone
-        await c.mailboxDelete(op.p.path);
+        const at = (await c.list()).find((e) => e.path === path);
+        if (!at) return; // already gone
+        if (keep) throw no('The folder was not deleted, because a message in it could not be moved out.');
+        if (!at.flags.has('\\Noselect') && !at.flags.has('\\NonExistent')) {
+          const mb = await c.mailboxOpen(path, { readOnly: true });
+          let unseen = mb.exists > 0 && (!seen || Number(mb.uidValidity) !== seen.uv);
+          if (!unseen && mb.exists > 0 && seen && mb.uidNext > seen.next) {
+            const later = await c.search({ uid: `${seen.next}:*` }, { uid: true });
+            this.host.requireOk(c, later, 'request');
+            const known = new Set(seen.known);
+            unseen = (later || []).some((u) => u >= seen.next && !known.has(u));
+          }
+          await c.mailboxClose();
+          if (unseen) throw no('The folder was not deleted, because it holds mail that you have not seen here yet.');
+        }
+        await c.mailboxDelete(path);
       }),
     );
     this.finish(op);
@@ -561,10 +596,20 @@ export class FolderOps {
     const path = this.queue.serverPath(accountId, row.path, row.delimiter);
     const exists = await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
-        const all = await c.list();
-        if (!all.some((e) => e.path === path)) return false;
+        if (!(await c.list()).some((e) => e.path === path)) return false;
         const mb = await c.mailboxOpen(path);
-        if (mb.exists > 0) this.host.requireOk(c, await c.messageDelete('1:*'), 'delete');
+        if (mb.exists === 0) return true;
+        // Mail that came into the folder after the user emptied it stays.
+        const mine = this.stillIn(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid);
+        const { uv, next } = op.p;
+        if (uv != null && Number(mb.uidValidity) !== uv) {
+          throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Look at it, then empty it again.');
+        }
+        const all = await c.search({ all: true }, { uid: true });
+        this.host.requireOk(c, all, 'request');
+        const hidden = new Set(mine);
+        const uids = (all || []).filter((u) => next == null || u < next || hidden.has(u));
+        for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),
     );

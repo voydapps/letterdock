@@ -221,6 +221,13 @@ export interface FakeImapServer {
   dropConnections(): void;
   /** Cut the connection when one of these commands arrives (until `allowCommands()`). */
   dropOnCommands(commands: string[]): void;
+  /**
+   * The server does the work of the next `times` uses of these commands, but the connection breaks before
+   * the client gets an answer.
+   */
+  loseAnswers(commands: string[], times?: number): void;
+  /** UID MOVE says OK, but this message of the mailbox stays where it is. */
+  keepOnMove(path: string, uid: number): void;
   /** Make the server answer these commands (e.g. "UID MOVE") with NO until `allowCommands()`. */
   rejectCommands(commands: string[], text?: string): void;
   /**
@@ -435,6 +442,35 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
         if (!originals.has(key)) originals.set(key, server.getCommandHandler(key));
         server.setCommandHandler(key, (conn) => {
           conn.socket?.destroy();
+        });
+      }
+    },
+    keepOnMove(path, uid) {
+      const original = server.getCommandHandler('UID MOVE');
+      originals.set('UID MOVE', original);
+      server.setCommandHandler('UID MOVE', (conn, parsed, data, callback) => {
+        if (!original) return callback();
+        const m = mailbox(path);
+        const kept = m.messages.find((x) => x.uid === uid);
+        if (kept) m.messages.splice(m.messages.indexOf(kept), 1);
+        original(conn, parsed, data, () => {
+          if (kept) m.messages.splice(m.messages.filter((x) => x.uid < uid).length, 0, kept);
+          callback();
+        });
+      });
+    },
+    loseAnswers(commands, times = 1) {
+      let left = times;
+      for (const name of commands) {
+        const key = name.toUpperCase();
+        if (!originals.has(key)) originals.set(key, server.getCommandHandler(key));
+        const original = originals.get(key);
+        server.setCommandHandler(key, (conn, parsed, data, callback) => {
+          if (!original) return callback();
+          if (left <= 0) return original(conn, parsed, data, callback);
+          left--;
+          conn.send = () => undefined;
+          original(conn, parsed, data, () => conn.socket?.destroy());
         });
       }
     },

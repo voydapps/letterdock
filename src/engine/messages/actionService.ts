@@ -6,6 +6,7 @@
 //   - The server refuses the change        : the local change is reverted and `action:failed` raised.
 //   - The message is gone on the server    : the op is dropped and the local row removed.
 //   - The folder was rebuilt (UIDVALIDITY) : the message is found again by Message-ID, or dropped.
+// The life of a move (waiting, running, sent, over) is described at MovePayload in pendingQueue.ts.
 import { randomUUID } from 'node:crypto';
 import type {
   ApplyActionReq,
@@ -29,9 +30,9 @@ import type { MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
 import { rowKey } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
-import { fetchByMessageId } from '../imap/findByMessageId';
-import { clearCommandFailure, takeCommandFailure, type CommandFailure } from '../imap/connectionPool';
-import { isTransientRefusal } from '../imap/errors';
+import { fetchMails, isNeverSynced, uidsAreValid } from '../imap/findByMessageId';
+import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
+import { locate, moveMails, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
 import {
   PendingQueue,
   shouldKeep,
@@ -53,22 +54,19 @@ export const PART = 500;
 /** Lets everything else run between two parts of a big change. */
 export const breathe = () => new Promise<void>((r) => setImmediate(r));
 
+/** A move that can be undone. */
 export interface MoveEntry {
   id: MessageId;
   accountId: string;
-  /** Where the message is on the server (its uid there is `origUid`). */
+  /** Where the user saw the message before: undo puts it back there. */
   srcFolderId: FolderId;
   destFolderId: FolderId;
-  origUid: number;
   messageIdHeader: string | null;
   /** Fingerprint of the message: its row id may belong to another mail later. */
   key?: string;
-  /** Where undo puts it back: the folder the user saw it in before this action. */
-  restoreFolderId?: FolderId;
-  /** The uid to use on the server (differs from `origUid` after a UIDVALIDITY remap). */
-  serverUid?: number;
-  /** Date of the message: finds mail without a Message-ID again. */
+  /** Date and size: with these the mail is found again when its row is gone. */
   dateMs?: number;
+  size?: number | null;
   /** `FolderRepo.generation` of the folder it goes back to: another value later = that folder is gone. */
   restoreGen?: number;
   /** A move ends the pin and the snooze; undo brings them back. */
@@ -76,9 +74,6 @@ export interface MoveEntry {
   snoozedUntil?: number | null;
   /** Undo could not look for it properly (offline, no answer): it may still be there. */
   unsure?: boolean;
-  /** See MovePayload.copies and logId. */
-  copies?: { id: MessageId; key: string }[];
-  logId?: number;
 }
 
 /** Who changed the messages: the user, the app (rules, snooze, clean-up), or an undo. */
@@ -101,6 +96,8 @@ export interface ChangeWatcher {
   read(rows: MessageRow[], one: boolean): void;
   /** The server refused these moves for good; the rows are back where they were. */
   refused(entries: { accountId: string; key: string; logId?: number }[]): void;
+  /** Undo said these were back, but the server did not move them (`gone`: they are not in Trash either). */
+  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void;
   /** An action of the user is complete (it may have been several transactions). */
   userActionDone(): void;
 }
@@ -118,6 +115,8 @@ export interface PartOptions {
   trashOnly?: boolean;
   /** The History entry the moves belong to. */
   logId?: number;
+  /** The History entry that these moves take back. */
+  undoOf?: number;
   /**
    * Inside the transaction. `moved`: new moves. `back`: messages whose waiting move was cancelled, so they
    * are in the wanted folder without a new move.
@@ -130,12 +129,6 @@ export interface PartResult {
   moved: MoveEntry[];
   /** Messages that are gone or that `accept` refused. They are in no other list. */
   skipped: number;
-}
-
-interface MoveGroup {
-  src: FolderRow;
-  dest: FolderRow;
-  entries: MoveEntry[];
 }
 
 interface UndoRecord {
@@ -151,13 +144,20 @@ type Outcome = 'done' | 'stalled';
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
 
-interface Located {
-  /** The folder's UIDVALIDITY changed since the uids were stored. */
-  mismatch: boolean;
-  /** local uid -> uid on the server now (null = the message is not there). */
-  resolved: Map<number, number | null>;
-  /** Moves of a clean-up: local uids that are flagged on the server by now. They stay where they are. */
-  flagged?: Set<number>;
+/** A queued change of a message that is not a move, and where the message is on the server when it is sent. */
+interface Spot<O> {
+  op: O;
+  row: MessageRow;
+  /** The local row of that folder, if the message is shown there. */
+  folder: FolderRow | null;
+  path: string;
+  uid: number | null;
+  uv: number | null;
+}
+
+/** What tells this mail from another one on the server. */
+function mailId(row: MessageRow): MailId {
+  return { accountId: row.account_id, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size };
 }
 
 export class ActionService implements PendingOpsApi {
@@ -188,9 +188,8 @@ export class ActionService implements PendingOpsApi {
     );
     this.folderOps = new FolderOps(ctx, sessions, this.queue, {
       withRetry: (fn) => this.withRetry(fn),
-      cancelMovesInto: (a, f) => this.cancelMovesInto(a, f),
+      leaveFolder: (f) => this.leaveFolder(f),
       requireOk: (c, r, w) => this.requireOk(c as ImapFlow, r, w),
-      stampMovesFrom: (a, f, p) => this.stampMovesFrom(a, f, p),
       kick: (a) => this.kick(a),
     });
     ctx.pendingOps = this;
@@ -228,16 +227,30 @@ export class ActionService implements PendingOpsApi {
 
   findMove(accountId: string, msgId: number) {
     const row = this.ctx.messages.row(msgId);
-    const op = this.queue.findAnyMove(accountId, msgId, row ? { mid: row.message_id, key: rowKey(row) } : undefined);
-    return op
-      ? {
-          srcFolderId: op.p.srcFolderId,
-          origUid: op.p.origUid,
-          srcUv: op.p.srcUv,
-          mid: op.p.mid,
-          inFlight: op.inFlight,
-        }
-      : undefined;
+    const op = this.queue.firstMove(accountId, msgId, row ? { mid: row.message_id, key: rowKey(row) } : undefined);
+    if (!op) return undefined;
+    const pathOf = (stamp: string | undefined, id: FolderId): string | null => {
+      const f = stamp === undefined ? this.ctx.folders.row(id) : null;
+      return stamp ?? (f ? this.serverPath(f) : null);
+    };
+    return {
+      path: pathOf(op.p.srcPath, op.p.srcFolderId),
+      uid: op.p.origUid,
+      uv: op.p.srcUv,
+      sure: !op.p.sent && !op.inFlight,
+      destPath: pathOf(op.p.destPath, op.p.destFolderId),
+      inFlight: op.inFlight,
+    };
+  }
+
+  movingInto(accountId: string, folderId: FolderId): Set<number> {
+    const out = new Set<number>();
+    for (const o of this.queue.forAccount(accountId)) if (o.kind === 'move' && o.p.destFolderId === folderId) out.add(o.p.msgId);
+    return out;
+  }
+
+  foldersGone(accountId: string, folders: FolderRow[]): void {
+    if (this.queue.count(accountId) > 0) for (const f of folders) this.leaveFolder(f);
   }
 
   forgetAccount(accountId: string): void {
@@ -281,7 +294,7 @@ export class ActionService implements PendingOpsApi {
 
   /** Wait for every running server write (used by tests and on shutdown). Queued ops do not count. */
   async drain(): Promise<void> {
-    while (this.background.size > 0) await Promise.allSettled([...this.background]);
+    while (this.background.size + this.reading.size > 0) await Promise.allSettled([...this.background, ...this.reading]);
   }
 
   /** Wait for the batch that is being sent right now (folder changes must not meet a running op). */
@@ -324,16 +337,22 @@ export class ActionService implements PendingOpsApi {
     }
   }
 
-  /** Wait for a send that is running right now and involves these messages. */
-  private async settle(ids: MessageId[]): Promise<void> {
-    const accounts = new Set<string>();
-    for (const id of ids) {
-      const r = this.ctx.messages.row(id);
-      if (r) accounts.add(r.account_id);
+  /**
+   * Wait until nothing about these messages is on its way to the server. The next batch may hold others of them,
+   * so look again until there is none.
+   */
+  private async settle(items: readonly { accountId: string; id: MessageId }[]): Promise<void> {
+    for (;;) {
+      const busy = new Set<string>();
+      for (const i of items) if (!busy.has(i.accountId) && this.queue.hasInFlight(i.accountId, [i.id])) busy.add(i.accountId);
+      if (busy.size === 0) return;
+      for (const a of busy) await (this.batchDone.get(a) ?? Promise.resolve());
     }
-    for (const a of accounts) {
-      if (this.queue.hasInFlight(a, ids)) await (this.batchDone.get(a) ?? Promise.resolve());
-    }
+  }
+
+  private settleIds(ids: readonly MessageId[]): Promise<void> {
+    const rows = ids.map((id) => this.ctx.messages.row(id)).filter((r): r is MessageRow => r !== null);
+    return this.settle(rows.map((r) => ({ accountId: r.account_id, id: r.id })));
   }
 
   // ---------- entry points ----------
@@ -343,7 +362,7 @@ export class ActionService implements PendingOpsApi {
       // Nothing is changed until the user said yes (the UI asks, then calls again with confirm).
       return { succeeded: [], failed: [], requiresConfirm: true, permanent: true };
     }
-    await this.settle(req.messageIds);
+    await this.settleIds(req.messageIds);
     const { res, moved } = await this.applyPart(req.messageIds, req.action, { by: 'user', single: req.messageIds.length === 1 });
     if (moved.length > 0) {
       res.undoToken = this.rememberUndo(moved);
@@ -358,7 +377,7 @@ export class ActionService implements PendingOpsApi {
    * own actions, but no undo token.
    */
   async applyQuiet(ids: MessageId[], action: MessageAction): Promise<ApplyActionRes> {
-    await this.settle(ids);
+    await this.settleIds(ids);
     return (await this.applyPart(ids, action, { by: 'app' })).res;
   }
 
@@ -503,29 +522,100 @@ export class ActionService implements PendingOpsApi {
   }
 
   /**
-   * A move that is still waiting in the queue is undone locally first (the row goes back to where
-   * the server has it), so the new action starts from the real place. That is what merges
-   * "A to B, then B to C" into "A to C" and cancels "A to B, then back to A".
+   * A move that can not be taken back here: the server may have done it, or its folder is not on this PC any more
+   * and waits to be deleted on the server. What the user wants next is another move behind it.
    */
-  private restoreWaitingMove(
-    row: MessageRow,
-    op: MoveOp,
-    touched: Set<FolderId>,
-    removed: MessageId[],
-  ): MessageRow {
-    const orig = this.ctx.folders.row(op.p.srcFolderId);
-    if (!orig) throw new AppException('NOT_FOUND', 'The original folder was not found.');
-    const dup = this.ctx.messages.idAt(orig.id, op.p.origUid);
+  private mustStay(op: MoveOp): boolean {
+    return op.inFlight || op.p.sent !== undefined || op.p.srcPath !== undefined;
+  }
+
+  /** The wish is the place where the server has the mail anyway: forget the move that waits. */
+  private cancelMove(row: MessageRow, op: MoveOp, touched: Set<FolderId>, removed: MessageId[]): void {
+    const src = this.ctx.folders.row(op.p.srcFolderId)!;
+    touched.add(row.folder_id);
+    touched.add(src.id);
+    this.showCopies(op.p.copies, touched);
+    this.queue.remove(op);
+    if (op.p.after !== undefined) this.ctx.messages.relocate(row.id, src.id, -row.id); // the one in front goes on
+    else this.placeAt(row, src, op.p.origUid, op.p.srcUv, removed);
+  }
+
+  /**
+   * Put a row into a folder. The one place that gives a row the number of a mail on the server: `uid` counts only
+   * together with the UIDVALIDITY it was read with (`uv`). When it is not known, or the folder was rebuilt since,
+   * the row takes the place of the same mail if a sync brought it already; else the row goes, and the mail is read
+   * from the server again.
+   */
+  private placeAt(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[]): void {
+    if (uv !== null && isNeverSynced(this.ctx, folder)) uidsAreValid(this.ctx, folder, uv);
+    const known = this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
+    const at = uid !== null && (known === null || known === uv) ? uid : this.sameMailIn(folder.id, row);
+    if (at === null) {
+      this.ctx.messages.deleteById(row.id);
+      removed.push(row.id);
+      this.fetchAgain(folder, row);
+      return;
+    }
+    const dup = this.ctx.messages.idAt(folder.id, at);
     if (dup !== null && dup !== row.id) {
       this.ctx.messages.deleteById(dup);
       removed.push(dup);
     }
-    touched.add(row.folder_id);
-    touched.add(orig.id);
-    this.ctx.messages.relocate(row.id, orig.id, op.p.origUid);
-    this.showCopies(op.p.copies, touched);
-    this.queue.remove(op);
-    return this.ctx.messages.row(row.id)!;
+    this.ctx.messages.relocate(row.id, folder.id, at);
+  }
+
+  /** The number of the same mail in this folder, when another row has it. */
+  private sameMailIn(folderId: FolderId, row: MessageRow): number | null {
+    const key = rowKey(row);
+    const ids = row.message_id
+      ? this.ctx.messages.idsByMessageId(folderId, row.message_id)
+      : this.ctx.messages.idsWithoutMessageId(folderId, row.date_ms);
+    for (const id of ids.reverse()) {
+      const r = id === row.id ? null : this.ctx.messages.row(id);
+      if (r && r.uid > 0 && r.date_ms === row.date_ms && rowKey(r) === key) return r.uid;
+    }
+    return null;
+  }
+
+  /** Mail to read from the server again, by folder. */
+  private toFetch = new Map<FolderId, { accountId: string; mails: MailId[] }>();
+
+  /** `row` null: only a sync of the folder. */
+  private fetchAgain(folder: FolderRow, row: MessageRow | null): void {
+    const mails = row ? [mailId(row)] : [];
+    const cur = this.toFetch.get(folder.id);
+    if (cur) cur.mails.push(...mails);
+    else {
+      this.toFetch.set(folder.id, { accountId: folder.account_id, mails });
+      if (this.toFetch.size === 1) setImmediate(() => this.fetchNow());
+    }
+  }
+
+  /** In the background: a sync waits for the queue, so the code that sends the queue must never wait for it. */
+  private fetchNow(): void {
+    const all = [...this.toFetch];
+    this.toFetch.clear();
+    if (this.stopped) return;
+    for (const [folderId, { accountId, mails }] of all) {
+      if (!this.canRun(accountId)) continue; // the sync after the next connect reads the folder
+      const session = this.sessions.get(accountId);
+      const run = session
+        .syncFolderById(folderId)
+        .then(async () => {
+          const folder = this.ctx.folders.row(folderId);
+          const missing = folder ? mails.filter((m) => !this.hasMail(folder.id, m)) : [];
+          if (folder && missing.length > 0) await session.run('sync', (c) => fetchMails(this.ctx, c, folder, missing));
+        })
+        .catch((e) => this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'reading moved mail again failed'));
+      this.reading.add(run);
+      void run.then(() => this.reading.delete(run));
+    }
+  }
+  private reading = new Set<Promise<unknown>>();
+
+  private hasMail(folderId: FolderId, m: MailId): boolean {
+    const ids = m.mid ? this.ctx.messages.idsByMessageId(folderId, m.mid) : m.date !== undefined ? this.ctx.messages.idsWithoutMessageId(folderId, m.date) : [];
+    return ids.some((id) => rowKey(this.ctx.messages.row(id)!) === m.key);
   }
 
   // ---------- the other copies of a Gmail message ----------
@@ -568,43 +658,61 @@ export class ActionService implements PendingOpsApi {
     for (const f of touched) this.ctx.folders.recomputeCounts(f);
   }
 
-  /** A folder is going away: messages whose move into it waits go back to where they came from. */
-  cancelMovesInto(accountId: string, folderId: FolderId): void {
-    const ops = this.queue
+  /**
+   * This folder is going away (deleted here, or gone from the server). Mail that is on its way into it goes back to
+   * where it was, and a move out of it remembers the path, because the row is about to be removed.
+   */
+  leaveFolder(folder: FolderRow): void {
+    const accountId = folder.account_id;
+    const path = this.serverPath(folder);
+    const moves = this.queue
       .forAccount(accountId)
-      .filter((o): o is MoveOp => o.kind === 'move' && !o.inFlight && o.p.destFolderId === folderId);
-    if (ops.length === 0) return;
+      .filter((o): o is MoveOp => o.kind === 'move' && (o.p.destFolderId === folder.id || o.p.srcFolderId === folder.id));
+    if (moves.length === 0) return;
     const touched = new Set<FolderId>();
-    const restored: MessageId[] = [];
     const removed: MessageId[] = [];
-    for (const op of ops) {
-      const row = this.rowOf(op.p.msgId, op.p.mid, op.p.key);
-      if (!row || row.folder_id !== folderId) {
-        this.queue.remove(op);
-        continue;
+    const updated: MessageId[] = [];
+    this.queue.atomic(() => {
+      for (const op of moves) {
+        if (op.p.destFolderId !== folder.id || op.p.destPath !== undefined || this.queue.behind(op)) continue;
+        const found = this.rowOf(op.p.msgId, op.p.mid, op.p.key);
+        const row = found?.folder_id === folder.id ? found : null;
+        if (!this.mustStay(op)) {
+          if (row) {
+            this.cancelMove(row, op, touched, removed);
+            updated.push(row.id);
+          } else this.queue.remove(op);
+          continue;
+        }
+        // The mail may be in this folder on the server already: it has to come out again before the folder goes.
+        const src = op.p.srcPath === undefined ? this.ctx.folders.row(op.p.srcFolderId) : null;
+        const back = [src, this.ctx.folders.rowByRole(accountId, 'trash'), this.ctx.folders.rowByRole(accountId, 'inbox')].find(
+          (f) => f && f.id !== folder.id,
+        );
+        if (!back) continue;
+        const { msgId, mid, key, date, size } = op.p;
+        this.queue.addMove(accountId, {
+          msgId, mid, key, date, size, srcFolderId: folder.id, destFolderId: back.id, origUid: null, srcUv: null, after: op.id,
+        });
+        if (row) {
+          this.ctx.messages.relocate(row.id, back.id, -row.id);
+          touched.add(folder.id);
+          touched.add(back.id);
+          updated.push(row.id);
+        }
       }
-      try {
-        this.restoreWaitingMove(row, op, touched, removed);
-        restored.push(row.id);
-      } catch {
-        // The original folder is gone too: the message cannot go back.
-        this.queue.remove(op);
-        this.ctx.messages.deleteById(row.id);
-        removed.push(row.id);
+      for (const op of this.queue.forAccount(accountId)) {
+        if (op.kind !== 'move') continue;
+        const from = op.p.srcPath === undefined && op.p.srcFolderId === folder.id;
+        const to = op.p.destPath === undefined && op.p.destFolderId === folder.id;
+        if (!from && !to) continue;
+        op.p = { ...op.p, ...(from ? { srcPath: path } : {}), ...(to ? { destPath: path } : {}) };
+        this.queue.persistPayload(op);
       }
-    }
+    });
     for (const f of touched) this.ctx.folders.recomputeCounts(f);
-    this.ctx.hub.changed({ folderIds: [...touched], updated: restored, removed });
-  }
-
-  /** The source folder of waiting moves is deleted on this PC: remember where it is on the server. */
-  stampMovesFrom(accountId: string, folderId: FolderId, serverPath: string): void {
-    for (const o of this.queue.forAccount(accountId)) {
-      if (o.kind === 'move' && !o.inFlight && o.p.srcFolderId === folderId) {
-        o.p = { ...o.p, srcPath: serverPath };
-        this.queue.persistPayload(o);
-      }
-    }
+    const gone = new Set(removed);
+    this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !gone.has(id)), removed });
   }
 
   /** The archive folder of every account that needs one (it may have to be made). */
@@ -630,14 +738,8 @@ export class ActionService implements PendingOpsApi {
     opts: PartOptions,
   ): Promise<{ moved: MoveEntry[]; skipped: number }> {
     const archives = action.type === 'archive' ? await this.archiveFolders(given) : null;
-    // A change that is on its way to the server right now cannot be merged: wait for it. The next batch may
-    // hold other messages of ours, so look again until none is on its way.
-    for (;;) {
-      const busy = new Set<string>();
-      for (const r of given) if (this.queue.hasInFlight(r.account_id, [r.id])) busy.add(r.account_id);
-      if (busy.size === 0) break;
-      for (const a of busy) await (this.batchDone.get(a) ?? Promise.resolve());
-    }
+    // A change that is on its way to the server right now cannot be merged: wait for it.
+    await this.settle(given.map((r) => ({ accountId: r.account_id, id: r.id })));
     // From here to the end of the transaction nothing else runs. The rows may have changed while we waited.
     const rows: MessageRow[] = [];
     let skipped = 0;
@@ -660,7 +762,7 @@ export class ActionService implements PendingOpsApi {
 
     this.queue.atomic(() => {
       const permanent = new Map<FolderId, { src: FolderRow; rows: MessageRow[] }>();
-      const plan: { entry: MoveEntry; dest: FolderRow }[] = [];
+      const plan: { entry: MoveEntry; dest: FolderRow; from: Pick<MovePayload, 'srcFolderId' | 'origUid' | 'srcUv' | 'after'>; copies?: MovePayload['copies'] }[] = [];
       const moves: LocalMove[] = [];
       const back: MessageId[] = [];
       /** Rows that left with another row of the same Gmail message. */
@@ -676,48 +778,63 @@ export class ActionService implements PendingOpsApi {
           succeeded.push(original.id);
           continue;
         }
-        let row = original;
-        const visible = this.ctx.folders.row(original.folder_id);
+        const row = original;
+        const visible = this.ctx.folders.row(row.folder_id);
         try {
-          const waiting = this.queue.findMove(row.account_id, row.id, { mid: row.message_id, key: rowKey(row) });
-          if (waiting) {
-            row = this.restoreWaitingMove(row, waiting, touched, removed);
-            updated.push(row.id);
-          }
-          const src = this.ctx.folders.row(row.folder_id);
-          if (!src || !visible) throw new AppException('NOT_FOUND', 'Folder not found.');
-          const dest = this.destinationOf(row, src, action, archives, opts);
+          if (!visible) throw new AppException('NOT_FOUND', 'Folder not found.');
+          const last = this.queue.lastMove(row.account_id, row.id, { mid: row.message_id, key: rowKey(row) });
+          const dest = this.destinationOf(row, visible, last !== undefined, action, archives, opts);
           if (dest === 'forGood') {
-            const g = permanent.get(src.id) ?? { src, rows: [] };
+            // (A move that still waits goes first; the delete follows the mail.)
+            const g = permanent.get(visible.id) ?? { src: visible, rows: [] };
             g.rows.push(row);
-            permanent.set(src.id, g);
+            permanent.set(visible.id, g);
             continue;
           }
-          if (dest && dest.id !== visible.id) moves.push({ row: original, from: visible, to: dest });
-          if (!dest || dest.id === src.id) {
-            succeeded.push(row.id); // nothing to do (or back where the server has it)
-            if (waiting) back.push(row.id);
+          if (!dest || dest.id === visible.id) {
+            succeeded.push(row.id); // nothing to do
             continue;
+          }
+          moves.push({ row: original, from: visible, to: dest });
+          // Merge with a move that waits: "A to B, then B to C" is "A to C", and "back to A" is nothing at all.
+          const waiting = last && !this.mustStay(last) ? last : undefined;
+          if (waiting && dest.id === waiting.p.srcFolderId) {
+            this.cancelMove(row, waiting, touched, removed);
+            updated.push(row.id);
+            succeeded.push(row.id);
+            back.push(row.id);
+            continue;
+          }
+          let from: (typeof plan)[number]['from'];
+          if (waiting) {
+            const { srcFolderId, origUid, srcUv, after } = waiting.p;
+            from = { srcFolderId, origUid, srcUv, ...(after !== undefined ? { after } : {}) };
+            this.showCopies(waiting.p.copies, touched);
+            this.queue.remove(waiting);
+          } else if (last) {
+            from = { srcFolderId: visible.id, origUid: null, srcUv: null, after: last.id };
+          } else {
+            const srcUv = this.ctx.folders.syncState(visible.id)?.uidvalidity ?? null;
+            from = { srcFolderId: visible.id, origUid: row.uid > 0 ? row.uid : null, srcUv };
           }
           const entry: MoveEntry = {
             id: row.id,
             accountId: row.account_id,
-            srcFolderId: src.id,
+            srcFolderId: visible.id,
             destFolderId: dest.id,
-            origUid: row.uid,
             messageIdHeader: row.message_id,
             key: rowKey(row),
             dateMs: row.date_ms,
-            restoreFolderId: visible.id !== src.id ? visible.id : undefined,
+            size: row.size,
             restoreGen: this.ctx.folders.generation(visible.id),
             pinnedAt: original.pinned_at,
             snoozedUntil: original.snoozed_until,
-            ...(opts.logId !== undefined ? { logId: opts.logId } : {}),
           };
+          let hidden: MovePayload['copies'];
           if (dest.role === 'trash' && isGmail(row.account_id)) {
             const copies = this.copiesOf(row);
             if (copies.length > 0) {
-              entry.copies = copies.map((c) => ({ id: c.id, key: rowKey(c) }));
+              hidden = copies.map((c) => ({ id: c.id, key: rowKey(c) }));
               const ids = copies.map((c) => c.id);
               this.ctx.messages.setFlagColumn(ids, 'flag_deleted', true);
               for (const c of copies) {
@@ -727,7 +844,7 @@ export class ActionService implements PendingOpsApi {
               removed.push(...ids);
             }
           }
-          plan.push({ entry, dest });
+          plan.push({ entry, dest, from, ...(hidden ? { copies: hidden } : {}) });
         } catch (e) {
           // A refusal is about this message. Anything else (the database) undoes the whole part.
           if (!(e instanceof AppException)) throw e;
@@ -735,19 +852,20 @@ export class ActionService implements PendingOpsApi {
         }
       }
 
-      for (const { entry: e, dest } of plan) {
+      for (const { entry: e, dest, from, copies } of plan) {
         this.ctx.messages.relocate(e.id, dest.id, -e.id); // placeholder uid until the server answers
         if (e.messageIdHeader) this.ctx.recentMoves.set(`${e.accountId}|${e.messageIdHeader}`, this.ctx.now());
         this.queue.addMove(e.accountId, {
           msgId: e.id,
           mid: e.messageIdHeader,
           key: e.key,
-          srcFolderId: e.srcFolderId,
+          date: e.dateMs,
+          size: e.size,
+          ...from,
           destFolderId: e.destFolderId,
-          origUid: e.origUid,
-          srcUv: this.ctx.folders.syncState(e.srcFolderId)?.uidvalidity ?? null,
-          ...(e.copies ? { copies: e.copies } : {}),
-          ...(e.logId !== undefined ? { logId: e.logId } : {}),
+          ...(copies ? { copies } : {}),
+          ...(opts.logId !== undefined ? { logId: opts.logId } : {}),
+          ...(opts.undoOf !== undefined ? { undoOf: opts.undoOf } : {}),
         });
         accounts.add(e.accountId);
         touched.add(e.srcFolderId);
@@ -791,10 +909,14 @@ export class ActionService implements PendingOpsApi {
     return { moved: entries, skipped };
   }
 
-  /** Where the action takes this message. Null: it stays. 'forGood': it is deleted permanently. */
+  /**
+   * Where the action takes a message that is shown in `src`. Null: it stays. 'forGood': it is deleted permanently.
+   * `moving`: its move into `src` still waits.
+   */
   private destinationOf(
     row: MessageRow,
     src: FolderRow,
+    moving: boolean,
     action: MessageAction,
     archives: Map<string, FolderRow | AppError> | null,
     opts: PartOptions,
@@ -823,6 +945,7 @@ export class ActionService implements PendingOpsApi {
       case 'delete': {
         const trash = this.ctx.folders.rowByRole(row.account_id, 'trash');
         if (trash && src.role !== 'trash') return trash;
+        if (trash && moving) return null; // "Delete" pressed twice: it is on its way to Trash, that is enough
         if (opts.trashOnly) {
           throw new AppException(
             'UNSUPPORTED',
@@ -946,119 +1069,73 @@ export class ActionService implements PendingOpsApi {
    */
   private requireOk(c: ImapFlow, result: unknown, what: string): void {
     if (result !== false) return;
-    this.refuse(c, what, takeCommandFailure(c));
-  }
-
-  /** Throw the right error for a refused command, and log what the server said. */
-  private refuse(c: ImapFlow, what: string, f: CommandFailure | undefined): never {
-    if (!c.usable) {
-      throw new AppException('HOST_UNREACHABLE', 'The connection to the server was lost.');
-    }
-    const reason = [f?.code ? `[${f.code}]` : '', f?.text ?? ''].filter(Boolean).join(' ');
-    const transient = isTransientRefusal(f);
-    this.ctx.log.warn(
-      { what, status: f?.status, code: f?.code, text: f?.text, command: f?.command, transient },
-      'server refused a command',
-    );
-    throw new AppException(
-      'SERVER_REJECTED',
-      `The server did not accept the ${what}.${reason ? ` It said: ${reason}` : ''}`,
-      { retryable: transient, ...(reason ? { details: reason } : {}) },
-    );
+    throw refusal(c, what, takeCommandFailure(c), this.ctx.log);
   }
 
   /**
-   * Send one command for a set of UIDs. When the server refuses it, find out why before giving up:
-   * - some of the messages are gone from the folder (moved or deleted by another client, or by an
-   *   earlier change): leave them out, remember them in `vanished`, and send the command again;
-   * - the target folder is missing ([TRYCREATE]): create it once and send again;
-   * - anything else is a real refusal.
-   * Returns the answer of the command, or undefined when every message turned out to be gone.
+   * Send one flag or delete command for these uids of the open folder. When the server refuses it because some of
+   * the messages are gone (another client), they are left out and the command is sent again. Returns the uids that
+   * are gone; any other refusal is an error.
    */
-  private async sendToUids<R>(
-    c: ImapFlow,
-    uids: number[],
-    what: string,
-    vanished: Set<number>,
-    send: (set: string) => Promise<R | false>,
-    createPath?: string,
-  ): Promise<R | undefined> {
-    let remaining = [...uids];
-    let created = false;
-    for (;;) {
-      if (remaining.length === 0) return undefined;
-      clearCommandFailure(c);
-      const res = await send(toSequenceSet(remaining));
-      if (res !== false) return res;
-      const f = takeCommandFailure(c);
-      if (!c.usable) this.refuse(c, what, f);
-      const found = await c.search({ uid: toSequenceSet(remaining) }, { uid: true });
-      if (found === false) this.refuse(c, what, takeCommandFailure(c) ?? f);
-      const present = new Set(found);
-      const still = remaining.filter((u) => present.has(u));
-      if (still.length < remaining.length) {
+  private async sendToUids(c: ImapFlow, uids: number[], what: string, send: (set: string) => Promise<unknown>): Promise<Set<number>> {
+    const vanished = new Set<number>();
+    for (const part of chunk(uids, SERVER_BATCH)) {
+      for (let remaining = part; remaining.length > 0; ) {
+        clearCommandFailure(c);
+        if ((await send(toSequenceSet(remaining))) !== false) break;
+        const f = takeCommandFailure(c);
+        if (!c.usable) throw refusal(c, what, f, this.ctx.log);
+        const found = await c.search({ uid: toSequenceSet(remaining) }, { uid: true });
+        if (found === false) throw refusal(c, what, takeCommandFailure(c) ?? f, this.ctx.log);
+        const present = new Set(found);
+        const still = remaining.filter((u) => present.has(u));
+        if (still.length === remaining.length) throw refusal(c, what, f, this.ctx.log);
         for (const u of remaining) if (!present.has(u)) vanished.add(u);
         this.ctx.log.info(
           { what, gone: remaining.length - still.length, left: still.length, code: f?.code, text: f?.text },
           'messages are gone from the server folder; skipped',
         );
         remaining = still;
-        continue;
       }
-      if (createPath && !created && /TRYCREATE|NONEXISTENT/i.test(f?.code ?? '')) {
-        created = true;
-        try {
-          await c.mailboxCreate(createPath);
-        } catch {
-          /* already there, or not allowed: the next try tells */
-        }
-        continue;
-      }
-      this.refuse(c, what, f);
     }
-  }
-
-  /** Mark the messages the server no longer has as "not there". */
-  private markVanished(l: Located, vanished: Set<number>): void {
-    if (vanished.size === 0) return;
-    for (const [k, v] of l.resolved) if (v !== null && vanished.has(v)) l.resolved.set(k, null);
+    return vanished;
   }
 
   /**
-   * Check, in the folder on the server, where each message is now:
-   * - same UIDVALIDITY: the uid itself (or null when the message is gone from the server);
-   * - changed UIDVALIDITY: looked up by Message-ID (null when not found).
+   * Where the message of a queued change is on the server when that change runs. A move that was queued later has not
+   * run yet, so the mail is still where that move starts, whatever folder shows it here.
    */
-  private async locate(
-    c: ImapFlow,
-    folder: FolderRow,
-    items: { uid: number; mid: string | null }[],
-    expectedUv: number | null,
-  ): Promise<Located> {
-    const mb = await c.mailboxOpen(this.queue.serverPath(folder.account_id, folder.path, folder.delimiter)); // read-write
-    const mismatch = expectedUv !== null && Number(mb.uidValidity) !== expectedUv;
-    const resolved = new Map<number, number | null>();
-    if (!mismatch) {
-      const existing = new Set<number>();
-      for (const part of chunk(items.map((i) => i.uid), SERVER_BATCH)) {
-        const found = await c.search({ uid: toSequenceSet(part) }, { uid: true });
-        this.requireOk(c, found, 'request');
-        for (const u of found || []) existing.add(u);
-      }
-      for (const it of items) resolved.set(it.uid, existing.has(it.uid) ? it.uid : null);
-    } else {
-      for (const it of items) {
-        let uid: number | null = null;
-        if (it.mid) {
-          const found = await c.search({ header: { 'message-id': it.mid } }, { uid: true });
-          this.requireOk(c, found, 'request');
-          const list = found || [];
-          uid = list.length > 0 ? list[list.length - 1]! : null;
-        }
-        resolved.set(it.uid, uid);
-      }
+  private spotOf<O extends FlagOp | DeleteOp | RepliedOp>(op: O): Spot<O> | null {
+    const row = this.resolveRow(op.p);
+    if (!row) return null;
+    const mv = this.queue.firstMove(op.accountId, row.id, { mid: row.message_id, key: rowKey(row) });
+    if (mv) {
+      const folder = mv.p.srcPath === undefined ? this.ctx.folders.row(mv.p.srcFolderId) : null;
+      const path = mv.p.srcPath ?? (folder ? this.serverPath(folder) : null);
+      return path === null ? null : { op, row, folder: null, path, uid: mv.p.origUid, uv: mv.p.srcUv };
     }
-    return { mismatch, resolved };
+    const folder = this.ctx.folders.row(row.folder_id);
+    if (!folder || row.uid <= 0) return null;
+    return { op, row, folder, path: this.serverPath(folder), uid: row.uid, uv: this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null };
+  }
+
+  /** The changes of a batch by server folder. Those whose message is not here any more are forgotten. */
+  private byFolder<O extends FlagOp | DeleteOp | RepliedOp>(accountId: string, ops: readonly O[]): Spot<O>[][] {
+    const groups = new Map<string, Spot<O>[]>();
+    const lost: O[] = [];
+    for (const op of ops) {
+      const s = this.spotOf(op);
+      if (!s) {
+        lost.push(op);
+        continue;
+      }
+      const key = `${s.uv}\n${s.path}`;
+      const g = groups.get(key);
+      if (g) g.push(s);
+      else groups.set(key, [s]);
+    }
+    this.dropOps(accountId, lost, [], null);
+    return [...groups.values()];
   }
 
   /** Remove ops (and optionally their local rows) for messages that are gone or cannot be found. */
@@ -1152,7 +1229,7 @@ export class ActionService implements PendingOpsApi {
   private opUids(ops: readonly PendingOp[]): number[] {
     const out: number[] = [];
     for (const o of ops) {
-      if (o.kind === 'move') out.push(o.p.origUid);
+      if (o.kind === 'move') out.push(o.p.origUid ?? 0);
       else if (o.kind === 'flag' || o.kind === 'delete') {
         const r = this.ctx.messages.row(o.p.msgId);
         if (r) out.push(r.uid);
@@ -1166,49 +1243,18 @@ export class ActionService implements PendingOpsApi {
   private async execFlags(accountId: string, ops: FlagOp[]): Promise<Outcome> {
     const { col, value } = ops[0]!.p;
     const imapFlag = col === 'flag_seen' ? '\\Seen' : '\\Flagged';
-    interface Item {
-      op: FlagOp;
-      row: MessageRow;
-    }
-    const byFolder = new Map<FolderId, Item[]>();
-    const lost: FlagOp[] = [];
-    for (const op of ops) {
-      const row = this.resolveRow(op.p);
-      if (!row || row.uid <= 0) lost.push(op);
-      else byFolder.set(row.folder_id, [...(byFolder.get(row.folder_id) ?? []), { op, row }]);
-    }
-    this.dropOps(accountId, lost, [], null);
-
-    for (const [folderId, items] of byFolder) {
-      const folder = this.ctx.folders.row(folderId);
-      if (!folder) {
-        this.dropOps(accountId, items.map((i) => i.op), [], null);
-        continue;
-      }
-      const expectedUv = this.ctx.folders.syncState(folderId)?.uidvalidity ?? null;
-      let loc: Located;
+    for (const items of this.byFolder(accountId, ops)) {
+      const { path, uv, folder } = items[0]!;
+      let loc: { rebuilt: boolean; gone: typeof items };
       try {
         loc = await this.withRetry(() =>
           this.sessions.get(accountId).run('user', async (c) => {
-            const l = await this.locate(
-              c,
-              folder,
-              items.map((i) => ({ uid: i.row.uid, mid: i.row.message_id })),
-              expectedUv,
+            const { at, rebuilt } = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid, item: i })));
+            const uidOf = new Map([...at].map(([k, uid]) => [k.item, uid]));
+            const vanished = await this.sendToUids(c, [...uidOf.values()], 'change', (set) =>
+              value ? c.messageFlagsAdd(set, [imapFlag], { uid: true }) : c.messageFlagsRemove(set, [imapFlag], { uid: true }),
             );
-            const uids = items
-              .map((i) => l.resolved.get(i.row.uid))
-              .filter((u): u is number => typeof u === 'number');
-            const vanished = new Set<number>();
-            for (const part of chunk(uids, SERVER_BATCH)) {
-              await this.sendToUids(c, part, 'change', vanished, (set) =>
-                value
-                  ? c.messageFlagsAdd(set, [imapFlag], { uid: true })
-                  : c.messageFlagsRemove(set, [imapFlag], { uid: true }),
-              );
-            }
-            this.markVanished(l, vanished);
-            return l;
+            return { rebuilt, gone: items.filter((i) => !uidOf.has(i) || vanished.has(uidOf.get(i)!)) };
           }),
         );
       } catch (e) {
@@ -1219,21 +1265,19 @@ export class ActionService implements PendingOpsApi {
           () => {
             const ids = this.stillThere(items);
             this.ctx.messages.setFlagColumn(ids, col, !value);
-            this.ctx.folders.recomputeCounts(folderId);
-            this.ctx.hub.changed({ folderIds: [folderId], updated: ids });
+            const folderIds = [...new Set(items.map((i) => i.row.folder_id))];
+            for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
+            this.ctx.hub.changed({ folderIds, updated: ids });
           },
         );
         if (outcome === 'stalled') return 'stalled';
         continue;
       }
-      const gone = items.filter((i) => loc.resolved.get(i.row.uid) == null);
-      this.queue.removeMany(items.filter((i) => !gone.includes(i)).map((i) => i.op));
-      this.dropOps(
-        accountId,
-        gone.map((i) => i.op),
-        gone.map((i) => i.row.id),
-        gone.length > 0 ? (loc.mismatch ? 'uidvalidity' : 'gone') : null,
-      );
+      const gone = new Set(loc.gone);
+      this.queue.removeMany(items.filter((i) => !gone.has(i)).map((i) => i.op));
+      // While a move waits, that move finds out what became of the mail.
+      const drop = folder ? loc.gone : [];
+      this.dropOps(accountId, loc.gone.map((i) => i.op), drop.map((i) => i.row.id), drop.length > 0 ? (loc.rebuilt ? 'uidvalidity' : 'gone') : null);
     }
     return 'done';
   }
@@ -1241,261 +1285,254 @@ export class ActionService implements PendingOpsApi {
   // ----- moves -----
 
   private async execMoves(accountId: string, ops: MoveOp[]): Promise<Outcome> {
-    const first = ops[0]!.p;
-    const dest = this.ctx.folders.row(first.destFolderId);
-    let src = this.ctx.folders.row(first.srcFolderId);
-    if (!src && dest && first.srcPath) {
-      // The source folder was deleted on this PC after the move was queued: the server still has it.
-      src = { ...dest, id: first.srcFolderId, path: first.srcPath };
-    }
-    if (!src || !dest) {
-      this.dropOps(accountId, ops, [], null);
+    const p = ops[0]!.p;
+    // A path that was written down wins: the folder is not on this PC any more, and its id may be another folder's.
+    const src = p.srcPath === undefined ? this.ctx.folders.row(p.srcFolderId) : null;
+    const dest = p.destPath === undefined ? this.ctx.folders.row(p.destFolderId) : null;
+    const from = p.srcPath ?? (src ? this.serverPath(src) : null);
+    const to = p.destPath ?? (dest ? this.serverPath(dest) : null);
+    if (from === null || to === null) {
+      this.ctx.log.warn({ ops: ops.length }, 'a waiting move has no folder any more; dropped');
+      this.settleMoves(accountId, { src, dest }, ops.map((op) => ({ op, out: { is: 'gone' } })), null, null);
       return 'done';
     }
-    const entries: MoveEntry[] = [];
-    const stale: MoveOp[] = [];
-    const opOf = new Map<MoveEntry, MoveOp>();
-    for (const op of ops) {
-      const row = this.rowOf(op.p.msgId, op.p.mid, op.p.key);
-      if (!row || row.folder_id !== dest.id) {
-        stale.push(op); // the row changed in the meantime: nothing sensible to send
-        continue;
-      }
-      const e: MoveEntry = {
-        id: row.id,
-        accountId,
-        srcFolderId: src.id,
-        destFolderId: dest.id,
-        origUid: op.p.origUid,
-        messageIdHeader: op.p.mid,
-        key: op.p.key,
-        ...(op.p.copies ? { copies: op.p.copies } : {}),
-        ...(op.p.logId !== undefined ? { logId: op.p.logId } : {}),
-      };
-      entries.push(e);
-      opOf.set(e, op);
-    }
-    this.dropOps(accountId, stale, [], null);
-    this.showCopiesOf(stale);
-    if (entries.length === 0) return 'done';
     // The moved message will show up in the destination: it is not "new mail" (the optimistic
     // entry may be old when the move waited a long time in the queue).
-    for (const e of entries) {
-      if (e.messageIdHeader) this.ctx.recentMoves.set(`${accountId}|${e.messageIdHeader}`, this.ctx.now());
-    }
+    for (const o of ops) if (o.p.mid) this.ctx.recentMoves.set(`${accountId}|${o.p.mid}`, this.ctx.now());
 
-    const g: MoveGroup = { src, dest, entries };
-    const uidMap = new Map<number, number>();
-    let loc: Located;
+    type Item = MoveItem & { op: MoveOp };
+    let res: MoveResult<Item>;
     try {
-      loc = await this.withRetry(() =>
-        this.sessions.get(accountId).run('user', async (c) => {
-          const l = await this.locate(
-            c,
-            src,
-            entries.map((e) => ({ uid: e.origUid, mid: e.messageIdHeader })),
-            first.srcUv,
-          );
-          l.flagged = await this.flaggedSince(c, entries, l);
-          const live = entries
-            .filter((e) => !l.flagged!.has(e.origUid))
-            .map((e) => l.resolved.get(e.origUid))
-            .filter((u): u is number => typeof u === 'number');
-          const destPath = this.queue.serverPath(accountId, dest.path, dest.delimiter);
-          const vanished = new Set<number>();
-          for (const part of chunk(live, SERVER_BATCH)) {
-            const res = await this.sendToUids(
-              c,
-              part,
-              'move',
-              vanished,
-              (set) =>
-                c.messageMove(set, destPath, { uid: true }) as Promise<
-                  { uidMap?: Map<number, number> } | false
-                >,
-              destPath,
-            );
-            if (res && res.uidMap) for (const [from, to] of res.uidMap) uidMap.set(from, to);
-          }
-          this.markVanished(l, vanished);
-          return l;
-        }),
+      res = await this.withRetry(() =>
+        this.sessions.get(accountId).run('user', (c) =>
+          moveMails<Item>(c, {
+            from,
+            fromUv: p.srcUv,
+            to,
+            what: 'move',
+            log: this.ctx.log,
+            items: ops.map((op) => ({
+              op,
+              accountId,
+              mid: op.p.mid,
+              key: op.p.key,
+              date: op.p.date,
+              size: op.p.size,
+              uid: op.p.origUid,
+              sent: op.p.sent,
+              // A clean-up never moves flagged mail, and the flag may have been set on another device since. But
+              // when its folder is about to be deleted, Trash is the safe place.
+              holdFlagged: op.p.logId !== undefined && op.p.srcPath === undefined,
+              // The user wants it somewhere else by now: only find out what became of the first try.
+              onlyLook: op.p.srcPath === undefined && this.queue.behind(op) !== undefined,
+            })),
+            beforeSend: (mark, items) =>
+              this.queue.atomic(() => {
+                for (const { op } of items) {
+                  op.p = { ...op.p, sent: mark };
+                  this.queue.persistPayload(op);
+                }
+              }),
+          }),
+        ),
       );
     } catch (e) {
-      return this.batchError(
-        entries.map((x) => opOf.get(x)!),
-        toAppError(e),
-        entries.map((x) => x.id),
-        () => this.revertMove(g),
-        dest.role === 'trash' ? 'delete' : undefined,
+      const err = toAppError(e);
+      if (shouldKeep(err, ops)) {
+        this.ctx.log.info({ code: err.code, ops: ops.length }, 'change kept for later');
+        this.queue.noteFailure(ops, err.message, err.code);
+        return 'stalled';
+      }
+      this.ctx.log.warn({ code: err.code, ops: ops.length, reason: err.details ?? err.message }, 'a move failed for good');
+      this.settleMoves(
+        accountId,
+        { src, dest },
+        ops.map((op) => ({
+          op,
+          // Not known what became of a move that was sent: read both folders again.
+          out: op.p.sent ? { is: 'moved', uid: null, was: null } : { is: 'home', uid: op.p.origUid ?? 0, why: 'refused', error: err },
+        })),
+        p.srcUv,
+        null,
       );
+      if (src) this.fetchAgain(src, null);
+      return 'done';
     }
-    const flagged = entries.filter((e) => loc.flagged?.has(e.origUid));
-    if (flagged.length > 0) {
-      this.queue.removeMany(flagged.map((e) => opOf.get(e)!));
-      this.revertMove({ src, dest, entries: flagged });
-      this.ctx.messages.setFlagColumn(flagged.filter((e) => this.rowOf(e.id, e.messageIdHeader, e.key)).map((e) => e.id), 'flag_flagged', true);
+    const over: { op: MoveOp; out: MoveOutcome }[] = [];
+    const later: { op: MoveOp; error: AppError }[] = [];
+    for (const [{ op }, out] of res.of) {
+      if (out.is === 'later') later.push({ op, error: out.error });
+      else over.push({ op, out });
     }
-    const gone = entries.filter((e) => loc.resolved.get(e.origUid) == null);
-    const live = entries.filter((e) => !gone.includes(e) && !flagged.includes(e));
-    for (const e of live) e.serverUid = loc.resolved.get(e.origUid) ?? e.origUid;
-    this.queue.removeMany(live.map((e) => opOf.get(e)!));
-    this.dropOps(
-      accountId,
-      gone.map((e) => opOf.get(e)!),
-      gone.map((e) => e.id),
-      gone.length > 0 ? (loc.mismatch ? 'uidvalidity' : 'gone') : null,
-    );
-    this.showCopiesOf(gone.map((e) => opOf.get(e)!));
-    if (live.length > 0) this.finalizeMove({ src, dest, entries: live }, uidMap, accountId);
-    return 'done';
-  }
-
-  /**
-   * A clean-up never moves flagged mail. The flag may have been set on another device after we looked (the move
-   * waited offline, or the row is of a folder that is not synced), so the server is asked right before the move.
-   */
-  private async flaggedSince(c: ImapFlow, entries: MoveEntry[], l: Located): Promise<Set<number>> {
-    const out = new Set<number>();
-    const local = new Map<number, number>();
-    for (const e of entries) {
-      const uid = l.resolved.get(e.origUid);
-      if (e.logId !== undefined && typeof uid === 'number') local.set(uid, e.origUid);
-    }
-    for (const part of chunk([...local.keys()], SERVER_BATCH)) {
-      const found = await c.search({ uid: toSequenceSet(part), flagged: true }, { uid: true });
-      this.requireOk(c, found, 'request');
-      for (const u of found || []) if (local.has(u)) out.add(local.get(u)!);
-    }
-    return out;
-  }
-
-  /** The server did the move: swap the placeholder uid for the real one. */
-  private finalizeMove(g: MoveGroup, uidMap: Map<number, number>, accountId: string): void {
-    const { src, dest, entries } = g;
-    const removed: MessageId[] = [];
-    const unmapped: MoveEntry[] = [];
-    for (const e of entries) {
-      // Gmail took the message out of its other folders too.
-      const copies = this.hiddenCopies(e.copies).map((r) => r.id);
-      this.ctx.messages.deleteMany(copies);
-      removed.push(...copies);
-      const row = this.rowOf(e.id, e.messageIdHeader, e.key);
-      if (!row || row.folder_id !== dest.id) continue; // changed again meanwhile
-      // A sync may have noticed the message in both places before we finished: drop the extras.
-      for (const stale of this.ctx.messages.deleteByUids(src.id, [e.origUid])) removed.push(stale);
-      const newUid = uidMap.get(e.serverUid ?? e.origUid);
-      if (newUid === undefined) {
-        unmapped.push(e);
-        continue;
+    this.settleMoves(accountId, { src, dest }, over, res.srcUv, res.destUv, res.rebuilt);
+    if (later.length === 0) return 'done';
+    // The server said no, for now: nothing was moved, so these are waiting moves again.
+    this.queue.atomic(() => {
+      for (const { op } of later) {
+        const { sent: _, ...rest } = op.p;
+        op.p = rest;
+        this.queue.persistPayload(op);
       }
-      const dup = this.ctx.messages.idAt(dest.id, newUid);
-      if (dup !== null && dup !== e.id) {
-        this.ctx.messages.deleteById(dup);
-        removed.push(dup);
-      }
-      this.ctx.messages.relocate(e.id, dest.id, newUid);
-    }
-    if (unmapped.length > 0) {
-      // No UIDPLUS: we cannot know the new UID. Let the next sync of the destination find it.
-      const gone = unmapped.map((e) => e.id);
-      for (const id of gone) this.ctx.messages.deleteById(id);
-      removed.push(...gone);
-      void this.sessions
-        .get(accountId)
-        .syncFolderById(dest.id)
-        .catch(() => undefined);
-    }
-    this.ctx.folders.recomputeCounts(src.id);
-    this.ctx.folders.recomputeCounts(dest.id);
-    this.ctx.hub.changed({
-      folderIds: [src.id, dest.id],
-      updated: entries.filter((e) => !removed.includes(e.id)).map((e) => e.id),
-      removed,
     });
+    this.ctx.log.info({ code: later[0]!.error.code, ops: later.length }, 'change kept for later');
+    this.queue.noteFailure(later.map((l) => l.op), later[0]!.error.message, later[0]!.error.code);
+    return 'stalled';
   }
 
-  /** The server refused the move for good: put the rows back where they were. */
-  private revertMove(g: MoveGroup): void {
-    const { src, dest, entries } = g;
+  /** The result of these moves is known: the rows, the moves behind them and the History follow it. */
+  private settleMoves(
+    accountId: string,
+    at: { src: FolderRow | null; dest: FolderRow | null },
+    list: readonly { op: MoveOp; out: MoveOutcome }[],
+    srcUv: number | null,
+    destUv: number | null,
+    rebuilt = false,
+  ): void {
+    if (list.length === 0) return;
+    const { src, dest } = at;
+    const touched = new Set<FolderId>();
+    if (src) touched.add(src.id);
+    if (dest) touched.add(dest.id);
     const removed: MessageId[] = [];
-    const touched = new Set<FolderId>([src.id, dest.id]);
-    for (const e of entries) {
-      this.showCopies(e.copies, touched);
-      const row = this.rowOf(e.id, e.messageIdHeader, e.key);
-      if (!row || row.folder_id !== dest.id) continue;
-      const dup = this.ctx.messages.idAt(src.id, e.origUid);
-      if (dup !== null && dup !== e.id) {
-        this.ctx.messages.deleteById(dup);
-        removed.push(dup);
+    const updated: MessageId[] = [];
+    const refused: MessageId[] = [];
+    let error: AppError | undefined;
+    let gone = 0;
+    this.queue.atomic(() => {
+      const undone: { accountId: string; key: string; logId?: number }[] = [];
+      const notBack: { key: string; logId: number; gone: boolean }[] = [];
+      /** The mail did not get to where this move takes it. */
+      const didNotHappen = (op: MoveOp, isGone: boolean) => {
+        if (op.p.logId !== undefined) undone.push({ accountId, key: op.p.key ?? '', logId: op.p.logId });
+        if (op.p.undoOf !== undefined) notBack.push({ key: op.p.key ?? '', logId: op.p.undoOf, gone: isGone });
+      };
+      for (const { op, out } of list) {
+        const next = this.queue.behind(op);
+        const found = this.rowOf(op.p.msgId, op.p.mid, op.p.key);
+        // (With a move behind it, the row is in the folder that one goes to.)
+        const row = !next && found && (!dest || found.folder_id === dest.id) ? found : null;
+        this.queue.remove(op);
+
+        if (out.is === 'moved') {
+          const copies = this.hiddenCopies(op.p.copies).map((r) => r.id); // Gmail took it out of these too
+          this.ctx.messages.deleteMany(copies);
+          removed.push(...copies);
+          if (src) this.forgetAt(src, out.was, srcUv, op.p, removed);
+          if (next) this.tell(next, { srcFolderId: op.p.destFolderId, srcPath: op.p.destPath, origUid: out.uid, srcUv: destUv });
+          else if (row && dest) {
+            this.placeAt(row, dest, out.uid, destUv, removed);
+            updated.push(row.id);
+          }
+          continue;
+        }
+
+        this.showCopies(op.p.copies, touched);
+        if (out.is === 'gone') {
+          gone++;
+          didNotHappen(op, true);
+          for (let o = next; o; ) {
+            const behind = this.queue.behind(o);
+            didNotHappen(o, true);
+            this.showCopies(o.p.copies, touched);
+            this.queue.remove(o);
+            o = behind;
+          }
+          if (found && (next || row)) {
+            touched.add(found.folder_id);
+            this.ctx.messages.deleteById(found.id);
+            removed.push(found.id);
+          }
+          continue;
+        }
+
+        // Still where it was.
+        if (out.is !== 'home') continue;
+        if (op.p.srcPath !== undefined) this.folderOps.keepFolder(accountId, op.p.srcPath);
+        const here = { srcFolderId: op.p.srcFolderId, srcPath: op.p.srcPath, origUid: out.uid, srcUv };
+        if (next && src && next.p.destPath === undefined && next.p.destFolderId === src.id) {
+          // That is what the user wants: nothing to send.
+          const behind = this.queue.behind(next);
+          this.showCopies(next.p.copies, touched);
+          this.queue.remove(next);
+          if (behind) this.tell(behind, here);
+          else if (found?.folder_id === src.id) {
+            this.placeAt(found, src, out.uid, srcUv, removed);
+            updated.push(found.id);
+          }
+          continue;
+        }
+        didNotHappen(op, false);
+        if (next) {
+          this.tell(next, here);
+          continue;
+        }
+        if (out.why === 'refused') {
+          refused.push(op.p.msgId);
+          error ??= out.error;
+        }
+        if (!row) continue;
+        // It was to be deleted for good after the move: that does not happen either.
+        const deletes = this.queue.waiting(accountId, row.id, 'delete');
+        if (deletes.length > 0) {
+          this.queue.removeMany(deletes);
+          this.ctx.messages.setFlagColumn([row.id], 'flag_deleted', false);
+        }
+        if (!src) {
+          // Its folder is not here now: it comes back with the folder.
+          this.ctx.messages.deleteById(row.id);
+          removed.push(row.id);
+          continue;
+        }
+        if (out.why === 'flagged') this.ctx.messages.setFlagColumn([row.id], 'flag_flagged', true);
+        this.placeAt(row, src, out.uid, srcUv, removed);
+        updated.push(row.id);
       }
-      this.ctx.messages.relocate(e.id, src.id, e.origUid);
-    }
+      if (undone.length > 0) this.watcher?.refused(undone);
+      if (notBack.length > 0) this.watcher?.notRestored(notBack);
+    });
     for (const f of touched) this.ctx.folders.recomputeCounts(f);
-    this.watcher?.refused(entries.map((e) => ({ accountId: e.accountId, key: e.key ?? '', ...(e.logId !== undefined ? { logId: e.logId } : {}) })));
-    this.ctx.hub.changed({
-      folderIds: [src.id, dest.id],
-      updated: entries.map((e) => e.id),
-      removed,
-    });
+    const away = new Set(removed);
+    this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !away.has(id)), removed });
+    if (gone > 0) this.ctx.hub.emit({ type: 'pending:dropped', accountId, count: gone, reason: rebuilt ? 'uidvalidity' : 'gone' });
+    if (error) {
+      this.ctx.hub.emit({ type: 'action:failed', messageIds: refused, error, accountId, kind: dest?.role === 'trash' ? 'delete' : 'move' });
+    }
+  }
+
+  /** The move in front is over: this one starts where the mail is now. */
+  private tell(op: MoveOp, at: Pick<MovePayload, 'srcFolderId' | 'srcPath' | 'origUid' | 'srcUv'>): void {
+    const { after: _a, srcPath: _p, ...rest } = op.p;
+    const { srcPath, ...place } = at;
+    op.p = { ...rest, ...place, ...(srcPath !== undefined ? { srcPath } : {}) };
+    this.queue.persistPayload(op);
+  }
+
+  /** A sync may have stored the mail in the folder it just left: remove that row, and only that mail. */
+  private forgetAt(folder: FolderRow, uid: number | null, uv: number | null, mail: MovePayload, removed: MessageId[]): void {
+    if (uid === null || this.ctx.folders.syncState(folder.id)?.uidvalidity !== uv) return;
+    const id = this.ctx.messages.idAt(folder.id, uid);
+    if (id === null || id === mail.msgId || !this.rowOf(id, mail.mid, mail.key)) return;
+    this.ctx.messages.deleteById(id);
+    removed.push(id);
   }
 
   // ----- permanent delete -----
 
   private async execDeletes(accountId: string, ops: DeleteOp[]): Promise<Outcome> {
-    interface Item {
-      op: DeleteOp;
-      row: MessageRow;
-    }
-    const byFolder = new Map<FolderId, Item[]>();
-    const lost: DeleteOp[] = [];
-    for (const op of ops) {
-      const row = this.resolveRow(op.p);
-      if (!row || row.uid <= 0) lost.push(op);
-      else byFolder.set(row.folder_id, [...(byFolder.get(row.folder_id) ?? []), { op, row }]);
-    }
-    // Already gone locally: nothing left to delete.
-    this.dropOps(accountId, lost, [], null);
-
     // Gmail: deleting a message from a label folder only removes that label, the message stays in
     // All Mail. To really delete it, it goes to Trash first and is deleted there.
-    const trash = this.ctx.folders.rowByRole(accountId, 'trash');
-    if (trash && this.isGmail(accountId)) {
-      for (const [folderId, items] of [...byFolder]) {
-        const from = this.ctx.folders.row(folderId);
-        if (!from || from.role === 'trash' || from.role === 'junk') continue;
-        byFolder.delete(folderId);
-        const moved = await this.gmailToTrash(accountId, from, trash, items);
-        if (moved === 'stalled') return 'stalled';
-        if (moved.length > 0) byFolder.set(trash.id, [...(byFolder.get(trash.id) ?? []), ...moved]);
-      }
-    }
-
-    for (const [folderId, items] of byFolder) {
-      const folder = this.ctx.folders.row(folderId);
-      if (!folder) {
-        this.dropOps(accountId, items.map((i) => i.op), items.map((i) => i.row.id), null);
+    const trash = this.isGmail(accountId) ? this.ctx.folders.rowByRole(accountId, 'trash') : null;
+    for (const items of this.byFolder(accountId, ops)) {
+      const { path, uv, folder } = items[0]!;
+      if (trash && folder && folder.role !== 'trash' && folder.role !== 'junk') {
+        this.toTrashFirst(accountId, trash, items);
         continue;
       }
-      const uv = items[0]!.op.p.uv;
       try {
         await this.withRetry(() =>
           this.sessions.get(accountId).run('user', async (c) => {
-            const l = await this.locate(
-              c,
-              folder,
-              items.map((i) => ({ uid: i.row.uid, mid: i.row.message_id })),
-              uv,
-            );
-            const uids = items
-              .map((i) => l.resolved.get(i.row.uid))
-              .filter((u): u is number => typeof u === 'number');
-            const vanished = new Set<number>();
-            for (const part of chunk(uids, SERVER_BATCH)) {
-              await this.sendToUids(c, part, 'delete', vanished, (set) =>
-                c.messageDelete(set, { uid: true }),
-              );
-            }
+            const { at } = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid })));
+            await this.sendToUids(c, [...at.values()], 'delete', (set) => c.messageDelete(set, { uid: true }));
           }),
         );
       } catch (e) {
@@ -1503,119 +1540,40 @@ export class ActionService implements PendingOpsApi {
           items.map((i) => i.op),
           toAppError(e),
           items.map((i) => i.row.id),
-          () => {
-            const ids = this.stillThere(items);
-            this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
-            this.ctx.folders.recomputeCounts(folderId);
-            this.ctx.hub.changed({ folderIds: [folderId], added: ids });
-          },
+          () => this.unhide(this.stillThere(items)),
         );
         if (outcome === 'stalled') return 'stalled';
         continue;
       }
       // Deleted (or it was gone already): either way the message is finished.
       this.dropOps(accountId, items.map((i) => i.op), items.map((i) => i.row.id), null);
-      this.ctx.folders.recomputeCounts(folderId);
       this.ctx.hub.touchCounts();
     }
     return 'done';
   }
 
+  /** The delete of these did not happen: show them again. */
+  private unhide(ids: MessageId[]): void {
+    if (ids.length === 0) return;
+    this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
+    const folderIds = [...new Set(ids.map((id) => this.ctx.messages.row(id)!.folder_id))];
+    for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
+    this.ctx.hub.changed({ folderIds, added: ids });
+  }
 
-  /**
-   * First half of a permanent delete on Gmail: move the messages to Trash on the server. The local
-   * rows (hidden) and the waiting delete ops follow them, so a failure in the second half (the delete
-   * in Trash) is retried from there and never starts over in the old folder.
-   * Returns the messages now in Trash, or 'stalled' when the connection is down (try again later).
-   */
-  private async gmailToTrash(
-    accountId: string,
-    from: FolderRow,
-    trash: FolderRow,
-    items: { op: DeleteOp; row: MessageRow }[],
-  ): Promise<{ op: DeleteOp; row: MessageRow }[] | 'stalled'> {
-    const uv = items[0]!.op.p.uv;
-    const uidMap = new Map<number, number>();
-    let loc: Located;
-    try {
-      loc = await this.withRetry(() =>
-        this.sessions.get(accountId).run('user', async (c) => {
-          const l = await this.locate(
-            c,
-            from,
-            items.map((i) => ({ uid: i.row.uid, mid: i.row.message_id })),
-            uv,
-          );
-          const live = items
-            .map((i) => l.resolved.get(i.row.uid))
-            .filter((u): u is number => typeof u === 'number');
-          const destPath = this.queue.serverPath(accountId, trash.path, trash.delimiter);
-          const vanished = new Set<number>();
-          for (const part of chunk(live, SERVER_BATCH)) {
-            const res = await this.sendToUids(
-              c,
-              part,
-              'delete',
-              vanished,
-              (set) =>
-                c.messageMove(set, destPath, { uid: true }) as Promise<
-                  { uidMap?: Map<number, number> } | false
-                >,
-              destPath,
-            );
-            if (res && res.uidMap) for (const [a, b] of res.uidMap) uidMap.set(a, b);
-          }
-          this.markVanished(l, vanished);
-          return l;
-        }),
-      );
-    } catch (e) {
-      const ids = items.map((i) => i.row.id);
-      const outcome = this.batchError(
-        items.map((i) => i.op),
-        toAppError(e),
-        ids,
-        () => {
-          const back = this.stillThere(items);
-          this.ctx.messages.setFlagColumn(back, 'flag_deleted', false);
-          this.ctx.folders.recomputeCounts(from.id);
-          this.ctx.hub.changed({ folderIds: [from.id], added: back });
-        },
-        'delete',
-      );
-      return outcome === 'stalled' ? 'stalled' : [];
-    }
-    const gone = items.filter((i) => loc.resolved.get(i.row.uid) == null);
-    this.dropOps(
-      accountId,
-      gone.map((i) => i.op),
-      gone.map((i) => i.row.id),
-      null,
-    );
-    const trashUv = this.ctx.folders.syncState(trash.id)?.uidvalidity ?? null;
-    const next: { op: DeleteOp; row: MessageRow }[] = [];
-    const lostTrack: typeof items = [];
-    for (const it of items) {
-      if (gone.includes(it)) continue;
-      const serverUid = loc.resolved.get(it.row.uid)!;
-      const newUid = uidMap.get(serverUid);
-      if (newUid === undefined) {
-        lostTrack.push(it); // the server did not say where it went: it sits in Trash
-        continue;
+  /** Turn "delete for good" into a move to Trash and a delete behind it. The rows stay hidden. */
+  private toTrashFirst(accountId: string, trash: FolderRow, items: Spot<DeleteOp>[]): void {
+    this.queue.atomic(() => {
+      for (const { op, row, uid, uv } of items) {
+        const id = { msgId: row.id, mid: row.message_id, key: rowKey(row) };
+        this.queue.remove(op);
+        this.ctx.messages.relocate(row.id, trash.id, -row.id);
+        this.queue.addMove(accountId, { ...id, date: row.date_ms, size: row.size, srcFolderId: row.folder_id, destFolderId: trash.id, origUid: uid, srcUv: uv });
       }
-      this.ctx.messages.relocate(it.row.id, trash.id, newUid);
-      it.op.p = { ...it.op.p, folderId: trash.id, uv: trashUv };
-      this.queue.persistPayload(it.op);
-      next.push({ op: it.op, row: this.ctx.messages.row(it.row.id)! });
-    }
-    if (lostTrack.length > 0) {
-      this.ctx.log.warn({ count: lostTrack.length }, 'moved to Trash, but the new uid is unknown; left in Trash');
-      this.dropOps(accountId, lostTrack.map((i) => i.op), lostTrack.map((i) => i.row.id), null);
-    }
-    this.ctx.folders.recomputeCounts(from.id);
-    this.ctx.folders.recomputeCounts(trash.id);
-    this.ctx.hub.touchCounts();
-    return next;
+      for (const { row } of items) {
+        this.queue.addDelete(accountId, { msgId: row.id, mid: row.message_id, key: rowKey(row), folderId: trash.id, uv: null });
+      }
+    });
   }
 
   // ---------- undo ----------
@@ -1631,18 +1589,26 @@ export class ActionService implements PendingOpsApi {
     this.purgeUndo();
     const rec = this.undoStore.get(token);
     if (!rec) throw new AppException('NOT_FOUND', 'This can no longer be undone.');
+    // Not twice at the same time. What could not be brought back now can be tried again.
     this.undoStore.delete(token);
-    let restored: MessageId[];
+    const left = [...rec.entries];
+    const keep = (entries: MoveEntry[]) => {
+      if (entries.length > 0) this.undoStore.set(token, { ...rec, entries });
+    };
+    let r: Awaited<ReturnType<ActionService['moveBack']>>;
     try {
-      restored = (await this.moveBack(rec.entries)).restored;
+      r = await this.moveBack(left);
     } catch (e) {
-      if (rec.entries.length > 0) this.undoStore.set(token, rec); // the rest can be tried again
+      keep(left);
       throw e;
     }
-    if (restored.length === 0) {
-      throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
+    const later = r.lost.filter((e) => e.unsure);
+    keep(later);
+    if (r.restored.length > 0) return { restored: r.restored };
+    if (later.length > 0) {
+      throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
     }
-    return { restored };
+    throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
   }
 
   /**
@@ -1650,13 +1616,15 @@ export class ActionService implements PendingOpsApi {
    * is cancelled from its end while the server works on its beginning. `left` is used up on the way, so after
    * an error it holds what is still to do.
    *   - A message that is somewhere else by now was moved again: it stays there (`elsewhere`).
-   *   - A row that is gone (the server gave no new uid, the folder was rebuilt) is found by Message-ID.
+   *   - A row that is gone (the folder was rebuilt, an old mail) is looked for, on the server too.
    *   - `lost`: not in the folder it was moved to any more (or `unsure`: could not be looked for).
+   * Every message ends in exactly one of these lists or in `restored`.
    * `inTx` runs in the transaction of every part with the entries that are back.
    */
   async moveBack(
     left: MoveEntry[],
     inTx?: (back: MoveEntry[]) => void,
+    undoOf?: number,
   ): Promise<{ restored: MessageId[]; elsewhere: MoveEntry[]; lost: MoveEntry[] }> {
     const restored: MessageId[] = [];
     const elsewhere: MoveEntry[] = [];
@@ -1665,54 +1633,71 @@ export class ActionService implements PendingOpsApi {
     const taken = new Set<MessageId>();
     let snoozed = false;
     while (left.length > 0) {
-      if (this.stopped) throw new AppException('CANCELLED', 'Letterdock is closing.');
       const part = left.slice(-PART);
-      const found = new Map<MessageId, MoveEntry>();
-      const missing: MoveEntry[] = [];
-      for (const e of part) {
-        const row = this.rowOf(e.id, e.messageIdHeader, e.key);
-        if (!row) missing.push(e);
-        else if (row.folder_id === e.destFolderId && row.flag_deleted === 0) found.set(row.id, e);
-        else elsewhere.push(e);
-      }
-      for (const id of found.keys()) taken.add(id);
-      for (const [id, e] of await this.findMoved(missing, keyOf, taken)) found.set(id, e);
-      const have = new Set(found.values());
-      lost.push(...missing.filter((e) => !have.has(e)));
-
-      const byTarget = new Map<FolderId, MessageId[]>();
-      for (const [id, e] of found) {
-        const target = this.targetOf(e);
-        if (!target) {
-          lost.push(e);
-          continue;
+      for (const e of part) e.unsure = false;
+      let open = part;
+      for (let round = 0; open.length > 0; round++) {
+        if (this.stopped) throw new AppException('CANCELLED', 'Letterdock is closing.');
+        // What the server is doing right now is not known: wait, then look.
+        await this.settle(open);
+        const found = new Map<MessageId, MoveEntry>();
+        const missing: MoveEntry[] = [];
+        for (const e of open) {
+          const row = this.rowOf(e.id, e.messageIdHeader, e.key);
+          if (!row) missing.push(e);
+          else if (row.folder_id === e.destFolderId && row.flag_deleted === 0) found.set(row.id, e);
+          else elsewhere.push(e);
         }
-        const list = byTarget.get(target.id);
-        if (list) list.push(id);
-        else byTarget.set(target.id, [id]);
-      }
-      for (const [destFolderId, ids] of byTarget) {
-        const done = new Set<MessageId>();
-        const { res } = await this.applyPart(ids, { type: 'move', destFolderId }, {
-          by: 'undo',
-          accept: (row) => row.folder_id === found.get(row.id)!.destFolderId,
-          inTx: (moved, back) => {
-            for (const id of [...moved.map((m) => m.id), ...back]) done.add(id);
-            for (const id of done) {
-              const e = found.get(id)!;
-              if (destFolderId !== (e.restoreFolderId ?? e.srcFolderId)) continue;
-              const until = e.snoozedUntil && e.snoozedUntil > this.ctx.now() ? e.snoozedUntil : null;
-              if (until) snoozed = true;
-              if (until || e.pinnedAt) this.ctx.messages.setMarks(id, e.pinnedAt ?? null, until);
+        for (const id of found.keys()) taken.add(id);
+        for (const [id, e] of await this.findMoved(missing, keyOf, taken)) found.set(id, e);
+        const have = new Set(found.values());
+        lost.push(...missing.filter((e) => !have.has(e)));
+
+        const byTarget = new Map<FolderId, MessageId[]>();
+        for (const [id, e] of found) {
+          const target = this.targetOf(e);
+          if (!target) {
+            e.unsure = true; // there is no folder to put it now
+            lost.push(e);
+            continue;
+          }
+          const list = byTarget.get(target.id);
+          if (list) list.push(id);
+          else byTarget.set(target.id, [id]);
+        }
+        open = [];
+        for (const [destFolderId, ids] of byTarget) {
+          const done = new Set<MessageId>();
+          const { res } = await this.applyPart(ids, { type: 'move', destFolderId }, {
+            by: 'undo',
+            ...(undoOf !== undefined ? { undoOf } : {}),
+            accept: (row) => row.folder_id === found.get(row.id)!.destFolderId,
+            inTx: (moved, back) => {
+              for (const id of [...moved.map((m) => m.id), ...back]) done.add(id);
+              for (const id of done) {
+                const e = found.get(id)!;
+                if (destFolderId !== e.srcFolderId) continue;
+                const until = e.snoozedUntil && e.snoozedUntil > this.ctx.now() ? e.snoozedUntil : null;
+                if (until) snoozed = true;
+                if (until || e.pinnedAt) this.ctx.messages.setMarks(id, e.pinnedAt ?? null, until);
+              }
+              inTx?.([...done].map((id) => found.get(id)!));
+            },
+          });
+          restored.push(...done);
+          const failed = new Set(res.failed.map((f) => f.id));
+          for (const id of ids) {
+            if (done.has(id)) continue;
+            const e = found.get(id)!;
+            // Something happened to it between the look and the change: look again.
+            if (!failed.has(id) && round < 3) {
+              taken.delete(id);
+              open.push(e);
+            } else {
+              e.unsure = true;
+              lost.push(e);
             }
-            inTx?.([...done].map((id) => found.get(id)!));
-          },
-        });
-        restored.push(...done);
-        for (const f of res.failed) {
-          const e = found.get(f.id)!;
-          e.unsure = true;
-          lost.push(e);
+          }
         }
       }
       left.length -= part.length;
@@ -1724,15 +1709,15 @@ export class ActionService implements PendingOpsApi {
 
   /** The folder a message goes back to: where it was, or the Inbox when that folder is gone. */
   private targetOf(e: MoveEntry): FolderRow | null {
-    const id = e.restoreFolderId ?? e.srcFolderId;
+    const id = e.srcFolderId;
     const f = e.restoreGen === undefined || this.ctx.folders.generation(id) === e.restoreGen ? this.ctx.folders.row(id) : null;
     if (f && f.account_id === e.accountId && f.selectable === 1) return f;
     return this.ctx.folders.rowByRole(e.accountId, 'inbox');
   }
 
   /**
-   * Moved messages whose row is gone: look in the folder they were moved to, then sync that folder, then ask
-   * the server for the Message-ID. Two entries never get the same row, and a row that is remembered by
+   * Moved messages whose row is gone: look in the folder they were moved to, then sync that folder, then look
+   * for them in all of it on the server. Two entries never get the same row, and a row that is remembered by
    * another entry with the same Message-ID (`keyOf`) is left to that one.
    */
   private async findMoved(
@@ -1778,16 +1763,24 @@ export class ActionService implements PendingOpsApi {
       );
       look();
       if (!synced) unsure();
-      const mids = open.filter((e) => e.destFolderId === folderId && e.messageIdHeader).map((e) => e.messageIdHeader!);
       const folder = this.ctx.folders.row(folderId);
-      if (mids.length === 0 || !folder) continue;
+      const wanted = open.filter((e) => e.destFolderId === folderId);
+      if (wanted.length === 0 || !folder) continue;
+      if (this.isFolderPending(accountId, folderId)) {
+        unsure();
+        continue;
+      }
+      // Without a Message-ID and a date there is nothing to look for.
+      for (const e of wanted) if (!e.messageIdHeader && e.dateMs === undefined) e.unsure = true;
+      const mails = wanted.map((e): MailId => ({ accountId, mid: e.messageIdHeader, key: e.key, date: e.dateMs, size: e.size }));
       await session
-        .run('user', (c) => fetchByMessageId(this.ctx, c, folder, mids))
+        .run('user', (c) => fetchMails(this.ctx, c, folder, mails))
         .catch((e) => {
           unsure();
           this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'undo: looking on the server failed');
         });
       look();
+      for (const e of out.values()) e.unsure = false;
     }
     return out;
   }
@@ -1847,21 +1840,16 @@ export class ActionService implements PendingOpsApi {
   /** Set the Answered / Forwarded flag. Best effort: a final refusal just drops the mark. */
   private async execReplied(accountId: string, ops: RepliedOp[]): Promise<Outcome> {
     const op = ops[0]!;
-    const row = this.resolveRow(op.p);
-    const folder = row ? this.ctx.folders.row(row.folder_id) : null;
-    if (!row || row.uid <= 0 || !folder) {
+    const s = this.spotOf(op);
+    if (!s) {
       this.dropOps(accountId, ops, [], null);
       return 'done';
     }
-    const expectedUv = this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
     try {
       await this.withRetry(() =>
         this.sessions.get(accountId).run('user', async (c) => {
-          const l = await this.locate(c, folder, [{ uid: row.uid, mid: row.message_id }], expectedUv);
-          const uid = l.resolved.get(row.uid);
-          if (typeof uid === 'number') {
-            this.requireOk(c, await c.messageFlagsAdd(String(uid), [op.p.flag], { uid: true }), 'change');
-          }
+          const { at } = await locate(c, s.path, s.uv, [{ ...mailId(s.row), uid: s.uid }]);
+          for (const uid of at.values()) this.requireOk(c, await c.messageFlagsAdd(String(uid), [op.p.flag], { uid: true }), 'change');
         }),
       );
     } catch (e) {

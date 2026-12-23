@@ -625,16 +625,16 @@ export class MessageRepo {
     })();
   }
 
-  /** Delete every message of a folder (UIDVALIDITY reset). Returns removed ids. */
-  purgeFolder(folderId: FolderId): MessageId[] {
-    const ids = (
-      this.db.prepare('SELECT id FROM message WHERE folder_id = ?').all(folderId) as {
-        id: number;
-      }[]
-    ).map((r) => r.id);
+  /**
+   * Delete every message of a folder (UIDVALIDITY reset), except `keep`: mail that is on its way into it and has
+   * no number there yet. Returns removed ids.
+   */
+  purgeFolder(folderId: FolderId, keep: ReadonlySet<MessageId> = new Set()): MessageId[] {
+    const ids = this.idsForFolder(folderId).filter((id) => !keep.has(id));
     longTask('empty folder', this.db.transaction(() => {
       this.captureThreads(ids);
-      this.db.prepare('DELETE FROM message WHERE folder_id = ?').run(folderId);
+      const del = this.db.prepare('DELETE FROM message WHERE id = ?');
+      for (const id of ids) del.run(id);
       this.ftsDelete(ids);
     }));
     return ids;

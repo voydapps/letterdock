@@ -144,7 +144,7 @@ export async function syncFolder(
   let result: SyncResult;
   if (decision === 'reset') {
     ctx.log.warn({ folderId: folder.id }, 'UIDVALIDITY changed; purging folder');
-    const removed = ctx.messages.purgeFolder(folder.id);
+    const removed = ctx.messages.purgeFolder(folder.id, ctx.pendingOps?.movingInto?.(folder.account_id, folder.id));
     ctx.folders.resetSyncState(folder.id);
     ctx.hub.changed({ folderIds: [folder.id], removed });
     result = await initialSync(ctx, client, folder, mb, syncDays);

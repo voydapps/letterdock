@@ -168,6 +168,10 @@ export class SendersService implements SendersApi, ChangeWatcher {
     this.tell();
   }
 
+  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void {
+    this.log.notRestored(entries);
+  }
+
   userActionDone(): void {
     this.offers.actionDone();
   }

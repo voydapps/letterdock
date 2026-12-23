@@ -1,4 +1,4 @@
-import { ImapFlow } from 'imapflow';
+import { ImapFlow, type SearchObject } from 'imapflow';
 import type { Account } from '../../shared/ipc';
 import type { Credential } from '../../shared/internal';
 import type { Logger } from '../logger';
@@ -66,6 +66,26 @@ function allowUploads(client: ImapFlow, silenceMs: number): void {
   };
 }
 
+/**
+ * Deleting on a server without UIDPLUS ends with a plain EXPUNGE, and that removes every mail of the folder that is
+ * marked as deleted, also those that another program marked and the user may still want. When there are such mails,
+ * ours are only marked: they are hidden here and in other programs, and nothing else is lost. (imapflow uses the
+ * same call for a move on servers without MOVE.)
+ */
+function deleteOnlyWhatWasAsked(client: ImapFlow): void {
+  const remove = client.messageDelete.bind(client);
+  client.messageDelete = async (range, options) => {
+    if (client.capabilities.has('UIDPLUS')) return remove(range, options);
+    const byUid = { uid: options?.uid === true };
+    const mine = await client.search(typeof range === 'string' ? (byUid.uid ? { uid: range } : { seq: range }) : (range as SearchObject), { uid: true });
+    const marked = await client.search({ deleted: true }, { uid: true });
+    if (!mine || !marked) return false;
+    const asked = new Set(mine);
+    if (marked.every((u) => asked.has(u))) return remove(range, options);
+    return client.messageFlagsAdd(range, ['\\Deleted'], { ...options, silent: true });
+  };
+}
+
 export function createImapClient(
   account: Pick<Account, 'imap' | 'username'>,
   cred: Credential,
@@ -109,6 +129,7 @@ export function createImapClient(
     tls: trustedCa ? { rejectUnauthorized: true, ca: trustedCa } : { rejectUnauthorized: true },
   });
   allowUploads(client, silenceMs);
+  deleteOnlyWhatWasAsked(client);
   // imapflow emits 'error' on socket problems; an unhandled one would crash the process.
   client.on('error', (err: Error & { code?: string }) => {
     if (err.code === 'ETIMEOUT') silent.add(client);

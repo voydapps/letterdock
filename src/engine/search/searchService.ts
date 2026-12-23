@@ -16,7 +16,7 @@ import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
 import { fetchedToHeader } from '../imap/parse';
-import { isNeverSynced, uidsAreValid } from '../imap/findByMessageId';
+import { uidsAreValid } from '../imap/findByMessageId';
 import { fetchHeaders, learnContacts } from '../imap/syncFolder';
 import { chunk } from '../imap/syncDiff';
 import { buildMatch, parseQuery, type ParsedQuery } from './queryParser';
@@ -350,7 +350,10 @@ export class SearchService {
     const mb = await c.mailboxOpen(folder.path, { readOnly: true });
     // Rows of a folder that is never synced (Gmail's All Mail) need its UIDVALIDITY, or a later move could not
     // notice that the folder was rebuilt.
-    if (isNeverSynced(this.ctx, folder)) uidsAreValid(this.ctx, folder, Number(mb.uidValidity));
+    const valid = uidsAreValid(this.ctx, folder, Number(mb.uidValidity));
+    // A folder that was rebuilt on the server: its numbers belong to other mail until the next sync. (Before its
+    // first sync there is nothing here that could be mixed up.)
+    if (!valid && this.ctx.folders.syncState(folder.id)?.uidvalidity != null) return { ids: [], added: [] };
     const hits = ((await c.search(criteria as never, { uid: true })) || [])
       .slice()
       .sort((x, y) => y - x)

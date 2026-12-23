@@ -118,4 +118,21 @@ describe('connection problems', () => {
     expect(isTransientRefusal({ text: 'Permission denied' })).toBe(false);
     expect(isTransientRefusal(undefined)).toBe(false);
   });
+
+  it.each([
+    'User is authenticated but not connected.', 'Mailbox is locked by another session', 'Unable to lock the mailbox', 'I/O error', 'Input/output error',
+    'Temporary problem', 'Please try again later', 'Server busy', 'Internal error occurred', 'Internal server error', 'Operation timed out', 'Backend timeout', 'Request time-out',
+  ])('"%s" passes', (text) => {
+    expect(isTransientRefusal({ text })).toBe(true);
+  });
+
+  it.each(['Account is locked', 'NO FETCH failed', 'Mailbox does not exist', 'Quota exceeded', 'Message blocked by policy', 'You are not connected to this shared folder'])('"%s" does not say so', (text) => {
+    expect(isTransientRefusal({ text })).toBe(false);
+  });
+
+  it('the code counts more than the text', () => {
+    for (const code of ['UNAVAILABLE', 'INUSE', 'SERVERBUG', 'LIMIT', 'THROTTLED', 'inuse']) expect(isTransientRefusal({ code, text: 'Permission denied' })).toBe(true);
+    for (const code of ['NOPERM', 'NONEXISTENT', 'TRYCREATE', 'CANNOT', 'ALREADYEXISTS']) expect(isTransientRefusal({ code, text: 'Not now, try again' })).toBe(false);
+    expect(isTransientRefusal({ code: 'X-OTHER', text: 'try again' })).toBe(true);
+  });
 });

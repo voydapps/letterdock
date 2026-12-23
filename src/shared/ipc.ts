@@ -605,7 +605,7 @@ export interface SelectionSnapshot {
   conversations: number;
   /** Accounts with at least one message, with their message counts. */
   perAccount: { accountId: AccountId; messages: number; flaggedPinned: number }[];
-  /** Messages that are flagged or pinned. */
+  /** Messages that are flagged, pinned or snoozed (on Gmail: in any folder that shows them). */
   flaggedPinned: number;
   /** The highest message row id on this PC at that moment. Rows above it arrived later and are not part of it. */
   maxId: MessageId;
@@ -671,7 +671,10 @@ export interface SenderRow {
   /** Mail received in the period, also what is in Trash by now. One mail that Gmail shows in several folders counts once. */
   mail: number;
   neverOpened: number;
-  /** What "Clean up" would move now (any date). */
+  /**
+   * What "Clean up" would move now with the same `period`: the `count` of `cleanup.preview` for this sender,
+   * and what `cleanup.run` moves.
+   */
   toClean: number;
   /** Date of the newest mail in the period; 0 for a sender that is listed only because it has a choice. */
   lastMs: EpochMs;
@@ -806,6 +809,11 @@ export interface CleanupLogEntry {
   /** Of `count`: put back, and no longer in Trash. */
   restored: number;
   gone: number;
+  /**
+   * Of `count`: an undo was asked for, but it is not sure yet where they are (offline, or the server did not put
+   * them back). They can be undone again. Of `count`, everything else is still in Trash.
+   */
+  later: number;
   /** Nothing is left to put back. */
   undone: boolean;
 }
@@ -815,7 +823,10 @@ export interface CleanupLogRes {
   /** Messages cleaned today that were not put back ("12 cleaned today"). */
   today: number;
 }
+/** `asked` = `restored` + `gone` + `later`. */
 export interface CleanupUndoRes {
+  /** Messages this undo had to put back (not those that an earlier undo of the same entry put back). */
+  asked: number;
   restored: number;
   /** Not in Trash any more. */
   gone: number;
@@ -843,6 +854,17 @@ export interface UndoReq {
 export interface UndoRes {
   /** Messages moved back (ids are the same as before the action). */
   restored: MessageId[];
+  /**
+   * For moved mail always there, and `asked` = `restored.length` + `gone` + `later`. Missing after an undo of
+   * pin, snooze or mute.
+   *   asked : messages this undo had to put back.
+   *   gone  : not found where the action put them (moved on or deleted since).
+   *   later : not sure yet (offline, no answer from the server). The same token works again for these.
+   * When not one message came back the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
+   */
+  asked?: number;
+  gone?: number;
+  later?: number;
 }
 /** Mark everything in a scope as read. `account` = every folder of one account. */
 export type MarkAllReadScope = ListScope | { kind: 'account'; accountId: AccountId };

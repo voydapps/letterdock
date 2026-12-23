@@ -309,7 +309,7 @@ describe('Gmail shows one message in several folders', () => {
   it('a move to Trash hides the other copies at once; undo shows them again', async () => {
     box = offlineMailbox();
     box.addAccount('g', { gmail: true });
-    const one = { messageId: '<one@x>', flags: { seen: false, flagged: true, answered: false, draft: false, deleted: false, keywords: [] } };
+    const one = { messageId: '<one@x>', dateMs: 5_000_000, flags: { seen: false, flagged: true, answered: false, draft: false, deleted: false, keywords: [] } };
     const inAll = box.add('g', 'All Mail', one);
     const label = box.add('g', 'Projects', one);
     const inbox = box.add('g', 'INBOX', one);

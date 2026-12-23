@@ -182,7 +182,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const lightUndo = new LightUndo(() => ctx.now());
   const snooze = new SnoozeService(ctx, actions, lightUndo);
   const pinMute = new PinMuteService(ctx, actions, lightUndo);
-  const unsubscribe = new UnsubscribeService(ctx, messages, compose, actions);
+  const unsubscribe = new UnsubscribeService(ctx, messages, compose);
   ctx.light = {
     async onNewMail(folder, res) {
       if (res.kind === 'initial') pinMute.markAgain(res.added);
@@ -262,8 +262,8 @@ export function createEngine(opts: EngineOptions): Engine {
         : senders.hasToken(r.undoToken)
           ? senders.undoToken(r.undoToken)
           : actions.undo(r.undoToken),
-    'messages.countFromSender': (r) => unsubscribe.countFromSender(senders.idsFromSender(r.accountId, r.address)),
-    'messages.trashFromSender': (r) => unsubscribe.trashFromSender(r.accountId, senders.idsFromSender(r.accountId, r.address)),
+    'messages.countFromSender': (r) => senders.countFromSender(r.accountId, r.address),
+    'messages.trashFromSender': (r) => senders.trashFromSender(r.accountId, r.address),
     'senders.list': (r) => senders.list(r),
     'senders.unsubscribeInfo': (r) => senders.unsubscribeInfo(r.addresses, r.accountIds),
     'cleanup.preview': (r) => senders.preview(r),
@@ -276,8 +276,8 @@ export function createEngine(opts: EngineOptions): Engine {
     'cleanupLog.list': (r) => senders.log.list(r),
     'cleanupLog.items': (r) => senders.log.items(r.id),
     'cleanupLog.undo': async (r) => {
-      const { restored, gone, later } = await senders.log.undo(r.id);
-      return { restored, gone, later };
+      const { asked, restored, gone, later } = await senders.log.undo(r.id);
+      return { asked, restored, gone, later };
     },
     'unsubscribe.info': (r) => unsubscribe.info(r.messageId),
     'unsubscribe.forgetHistory': () => unsubscribe.forgetHistory(),

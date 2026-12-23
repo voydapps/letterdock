@@ -225,11 +225,15 @@ export const MAX_BODY_TRIES = 2;
 /** Gmail accounts, as SQL on the alias `a` (the same test as ActionService.isGmail). */
 export const GMAIL_SQL = "(a.provider = 'gmail' OR LOWER(a.imap_host) = 'imap.gmail.com')";
 
+/** SQL on a message row: the user put a mark on it. */
+export const MARKED_SQL = '(flag_flagged = 1 OR pinned_at IS NOT NULL OR snoozed_until IS NOT NULL)';
+
 /** Gmail shows one message in several folders: only the row in the best one (Inbox, own folder, All Mail). */
 const ONE_GMAIL_COPY = `(m.message_id IS NULL OR NOT EXISTS (SELECT 1 FROM account a WHERE a.id = m.account_id AND ${GMAIL_SQL})
   OR NOT EXISTS (
     SELECT 1 FROM message d JOIN folder df ON df.id = d.folder_id
      WHERE d.message_id = m.message_id AND d.account_id = m.account_id AND d.folder_id <> m.folder_id
+       AND d.date_ms = m.date_ms AND d.size IS m.size
        AND d.flag_deleted = 0 AND d.snoozed_until IS NULL AND (df.role IS NULL OR df.role IN ('inbox','archive','all'))
        AND (CASE WHEN df.role = 'inbox' THEN 0 WHEN df.role IS NULL THEN 1 ELSE 2 END) * 1000000000 + df.id
          < (CASE WHEN f.role = 'inbox' THEN 0 WHEN f.role IS NULL THEN 1 ELSE 2 END) * 1000000000 + f.id))`;
@@ -616,6 +620,20 @@ export class MessageRepo {
     })();
     return ids;
   }
+
+  /** Gmail: has this message a mark (flag, pin, snooze) in any folder that shows it? */
+  copyMarked(r: MessageRow): boolean {
+    if (r.flag_flagged === 1 || r.pinned_at !== null || r.snoozed_until !== null) return true;
+    if (r.message_id === null) return false;
+    this.markedStmt ??= this.db
+      .prepare(
+        `SELECT 1 FROM message WHERE message_id = ? AND account_id = ? AND date_ms = ? AND size IS ? AND flag_deleted = 0
+            AND ${MARKED_SQL} LIMIT 1`,
+      )
+      .pluck();
+    return this.markedStmt.get(r.message_id, r.account_id, r.date_ms, r.size) !== undefined;
+  }
+  private markedStmt?: Statement;
 
   deleteById(id: MessageId): void {
     this.db.transaction(() => {

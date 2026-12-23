@@ -54,6 +54,17 @@ export const PART = 500;
 /** Lets everything else run between two parts of a big change. */
 export const breathe = () => new Promise<void>((r) => setImmediate(r));
 
+/** For a loop of many small steps: call it after each one, and nothing else waits for more than about 20 ms. */
+export function pacer(): () => Promise<void> | void {
+  let t = performance.now();
+  return () => {
+    if (performance.now() - t < 20) return;
+    return breathe().then(() => {
+      t = performance.now();
+    });
+  };
+}
+
 /** A move that can be undone. */
 export interface MoveEntry {
   id: MessageId;
@@ -487,7 +498,7 @@ export class ActionService implements PendingOpsApi {
 
   // ---------- planning moves ----------
 
-  private isGmail(accountId: string): boolean {
+  isGmail(accountId: string): boolean {
     const a = this.ctx.accounts.get(accountId);
     return !!a && (a.provider === 'gmail' || findProviderByHost(a.imap.host)?.id === 'gmail');
   }
@@ -627,10 +638,11 @@ export class ActionService implements PendingOpsApi {
     if (!row.message_id) return [];
     this.copiesStmt ??= this.ctx.db.prepare(
       `SELECT m.* FROM message m JOIN folder f ON f.id = m.folder_id
-        WHERE m.message_id = ? AND m.account_id = ? AND m.folder_id <> ? AND m.flag_deleted = 0 AND m.flag_draft = 0
+        WHERE m.message_id = ? AND m.account_id = ? AND m.folder_id <> ? AND m.date_ms = ? AND m.size IS ?
+          AND m.flag_deleted = 0 AND m.flag_draft = 0
           AND m.uid > 0 AND (f.role IS NULL OR f.role IN ('inbox','archive','all','flagged'))`,
     );
-    return this.copiesStmt.all(row.message_id, row.account_id, row.folder_id) as MessageRow[];
+    return this.copiesStmt.all(row.message_id, row.account_id, row.folder_id, row.date_ms, row.size) as MessageRow[];
   }
   private copiesStmt?: Statement;
 
@@ -1604,7 +1616,10 @@ export class ActionService implements PendingOpsApi {
     }
     const later = r.lost.filter((e) => e.unsure);
     keep(later);
-    if (r.restored.length > 0) return { restored: r.restored };
+    if (r.restored.length > 0) {
+      const gone = r.elsewhere.length + r.lost.length - later.length;
+      return { restored: r.restored, asked: r.restored.length + gone + later.length, gone, later: later.length };
+    }
     if (later.length > 0) {
       throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
     }

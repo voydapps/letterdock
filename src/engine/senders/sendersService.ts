@@ -1,13 +1,14 @@
 // The senders part of the engine (DESIGN-SPEC 0.8 "Fast clean-up"): who sends mail, cleaning up a sender, choices
 // for the next mail, the History, and the quiet offer. This file wires the parts together and is the one that the
 // sync (`afterSync`) and the action code (`ChangeWatcher`) talk to.
+import type { Statement } from 'better-sqlite3';
 import type {
+  ApplyActionRes,
   CleanupPreview,
   CleanupRunReq,
   CleanupServerReq,
   CleanupServerRes,
   CleanupTargets,
-  MessageId,
   SenderRow,
   SendersListReq,
   SendersListRes,
@@ -18,21 +19,23 @@ import { AppException, toAppError } from '../../shared/errors';
 import { fold } from '../contacts/text';
 import type { EngineContext, SendersApi } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import type { MessageRow } from '../db/repos/messageRepo';
+import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { chunk } from '../imap/syncDiff';
 import type { SessionManager } from '../imap/sessionManager';
-import { breathe, PART, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove } from '../messages/actionService';
+import { breathe, pacer, PART, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove } from '../messages/actionService';
 import type { JobControl, JobEnd, Jobs } from '../messages/jobs';
 import type { UnsubscribeService } from '../messages/unsubscribeService';
 import { SenderChoices } from './choices';
 import { CleanupLog, logIdOf, logToken } from './cleanupLog';
-import { arrivedBefore, CleanupMail, periodStart, type CleanFilter, type CleanItem } from './cleanupMail';
+import { arrivedBefore, CleanupMail, cleanSince, NewestStays, periodStart, type CleanFilter, type CleanItem } from './cleanupMail';
 import { SenderOffers } from './offers';
 import { DAY_MS, RECEIVED, senderAddress, SenderMail, type SenderTotals } from './senderMail';
 import { ServerSearch } from './serverSearch';
 
 const HOUR_MS = 3_600_000;
 const PAGE = 200;
+/** Mail that was here this long before it turned up in the Inbox did not just arrive. */
+const HAND_MOVE_MS = 10 * 60_000;
 /** One `senders:changed` per this time at most. */
 const TELL_MS = 1000;
 /** Wait after the start before older mail is counted. */
@@ -62,14 +65,15 @@ export class SendersService implements SendersApi, ChangeWatcher {
     private readonly jobs: Jobs,
   ) {
     this.mail = new SenderMail(ctx);
-    this.clean = new CleanupMail(ctx, this.mail);
-    this.log = new CleanupLog(ctx, actions);
+    this.clean = new CleanupMail(ctx);
+    this.log = new CleanupLog(ctx, actions, this.mail);
     this.choices = new SenderChoices(ctx, actions, this.mail, this.clean, this.log, () => this.tell());
     this.offers = new SenderOffers(ctx, this.mail, this.choices);
     this.server = new ServerSearch(ctx, sessions, () => this.clean.gmailAccounts());
     ctx.senders = this;
     actions.watcher = this;
     ctx.messages.onStored = (rows) => {
+      this.movedInElsewhere(rows);
       this.mail.stored(rows);
       this.tell();
     };
@@ -135,7 +139,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
   // ---------- told by the sync and the action code ----------
 
   async afterSync(folder: FolderRow, res: { added: number[] }): Promise<void> {
-    await this.choices.afterInboxSync(folder, res.added);
+    await this.choices.afterSync(folder, res.added);
   }
 
   opened(row: MessageRow): void {
@@ -145,17 +149,53 @@ export class SendersService implements SendersApi, ChangeWatcher {
 
   moved(moves: LocalMove[], by: ChangeBy): void {
     const outOfTrash = moves.filter((m) => m.from.role === 'trash' && m.to.role !== 'trash').map((m) => m.row);
-    if (outOfTrash.length > 0) {
-      this.choices.exempt(outOfTrash);
-      this.offers.restored(outOfTrash);
-    }
+    if (outOfTrash.length > 0) this.offers.restored(outOfTrash);
+    // What the user puts into the Inbox, from any folder, stays there; the same for what comes out of Trash.
+    const kept = moves.filter((m) => (m.from.role === 'trash' && m.to.role !== 'trash') || (m.to.role === 'inbox' && by !== 'app'));
+    if (kept.length > 0) this.choices.exempt(kept.map((m) => m.row), true);
     // "Not spam": now it counts as received.
-    for (const m of moves) if (!RECEIVED.has(m.from.role) && RECEIVED.has(m.to.role) && m.row.flag_draft === 0) this.mail.ensure(m.row, this.ctx.now());
+    for (const m of moves) if (!RECEIVED.has(m.from.role) && RECEIVED.has(m.to.role) && m.row.flag_draft === 0) this.mail.ensure(m.row, this.mail.nextStamp());
     if (by === 'user') {
       this.offers.deleted(moves.filter((m) => m.to.role === 'trash' && m.from.role !== 'trash' && RECEIVED.has(m.from.role)).map((m) => m.row));
     }
     this.tell();
   }
+
+  /**
+   * Mail that is new in the Inbox but was known here before came from another folder: the user moved it on another
+   * device. Seen by its number (after everything the last sync saw) and because it was stored here a while ago, or
+   * still is in Trash or Spam. (Mail that a server filter copies into two folders arrives in both at about the
+   * same time.)
+   */
+  private movedInElsewhere(rows: { id: number; h: HeaderInput }[]): void {
+    const inbox = new Map<number, number | null>();
+    const hits: MessageRow[] = [];
+    for (const { id, h } of rows) {
+      if (!inbox.has(h.folderId)) {
+        const isInbox = this.ctx.folders.row(h.folderId)?.role === 'inbox';
+        inbox.set(h.folderId, isInbox ? (this.ctx.folders.syncState(h.folderId)?.uidnext ?? null) : null);
+      }
+      const next = inbox.get(h.folderId)!;
+      if (next === null || h.uid < next || h.flags.draft) continue;
+      const row = this.ctx.messages.row(id);
+      if (!row) continue;
+      const known = this.mail.knownSince(row);
+      if ((known !== null && known < this.ctx.now() - HAND_MOVE_MS) || this.inTrashOrSpam(row)) hits.push(row);
+    }
+    if (hits.length > 0) this.choices.exempt(hits, true);
+  }
+
+  private inTrashOrSpam(r: MessageRow): boolean {
+    if (!r.message_id) return false;
+    this.binStmt ??= this.ctx.db
+      .prepare(
+        `SELECT 1 FROM message m JOIN folder f ON f.id = m.folder_id
+          WHERE m.message_id = ? AND m.account_id = ? AND m.date_ms = ? AND f.role IN ('trash','junk') LIMIT 1`,
+      )
+      .pluck();
+    return this.binStmt.get(r.message_id, r.account_id, r.date_ms) !== undefined;
+  }
+  private binStmt?: Statement;
 
   read(rows: MessageRow[], one: boolean): void {
     if (one) this.mail.opened(rows[0]!);
@@ -222,7 +262,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
     }
     const limit = Math.min(req.limit ?? PAGE, PAGE);
     const page = items.slice(from, from + limit);
-    const toClean = this.clean.counts(page.map((p) => p.address));
+    const toClean = this.clean.counts(page.map((p) => p.address), cleanSince(this.ctx.now(), req.period));
     const end = page[page.length - 1];
     return {
       items: page.map(
@@ -268,14 +308,19 @@ export class SendersService implements SendersApi, ChangeWatcher {
 
   // ---------- clean up ----------
 
-  private filterOf(t: CleanupTargets, asOf?: number): CleanFilter {
-    const now = this.ctx.now();
+  /** The time on the clock when a preview was made, by its `asOf` (which can be ahead of a clock that was set back). */
+  private previewedAt = new Map<number, number>();
+
+  /** Everything is counted from the moment of the preview, so the job moves what the preview showed. */
+  private filterOf(t: CleanupTargets, asOf: number): CleanFilter {
+    const now = this.previewedAt.get(asOf) ?? Math.min(asOf, this.ctx.now());
+    const sinceMs = cleanSince(now, t.period);
     return {
+      asOf,
       ...(t.accountIds ? { accountIds: t.accountIds } : {}),
-      ...(t.period && t.period !== 'all' ? { sinceMs: periodStart(now, t.period) } : {}),
-      ...(t.olderThanDays ? { arrivedUntilMs: arrivedBefore(asOf ?? now, t.olderThanDays) } : {}),
+      ...(sinceMs !== undefined ? { sinceMs } : {}),
+      ...(t.olderThanDays ? { arrivedUntilMs: arrivedBefore(now, t.olderThanDays) } : {}),
       ...(t.keepNewest ? { keepNewest: true } : {}),
-      ...(asOf !== undefined ? { asOf } : {}),
     };
   }
 
@@ -284,8 +329,12 @@ export class SendersService implements SendersApi, ChangeWatcher {
     return [...new Set(t.addresses.map(senderAddress))].filter((a) => a !== '' && !own.has(a));
   }
 
-  preview(req: CleanupTargets): CleanupPreview {
-    const asOf = this.ctx.now();
+  async preview(req: CleanupTargets): Promise<CleanupPreview> {
+    const asOf = this.mail.stampNow();
+    this.previewedAt.delete(asOf);
+    this.previewedAt.set(asOf, this.ctx.now());
+    for (const k of this.previewedAt.keys()) if (this.previewedAt.size > 50) this.previewedAt.delete(k);
+    const pause = pacer();
     const filter = this.filterOf(req, asOf);
     const gmail = this.clean.gmailAccounts();
     const accounts = this.ctx.accounts.list().filter((a) => !req.accountIds || req.accountIds.includes(a.id));
@@ -302,6 +351,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
         },
       ]),
     );
+    const received = new Set<string>();
     const out: CleanupPreview = { asOf, total: 0, perAccount: [], perSender: [], kept: { flaggedPinned: 0, snoozed: 0 }, oldestMs: null };
     for (const address of this.addressesOf(req)) {
       const { movable, kept } = this.clean.of(address, filter, gmail);
@@ -320,9 +370,10 @@ export class SendersService implements SendersApi, ChangeWatcher {
       }
       out.total += movable.length;
       out.perSender.push({ address, name: this.mail.nameOf(address), count: movable.length, protected: this.mail.isPerson(address) });
+      for (const a of this.mail.accountsOf(address, 0)) received.add(a);
+      await pause();
     }
     // An account without a Trash folder is only worth a word when it has mail of these senders.
-    const received = new Set(out.perSender.flatMap((s) => this.mail.accountsOf(s.address, 0)));
     out.perAccount = [...per.values()]
       .filter((a) => a.total > 0 || (a.noTrash && received.has(a.accountId)))
       .map(({ folders, noTrash, ...a }) => ({
@@ -338,19 +389,25 @@ export class SendersService implements SendersApi, ChangeWatcher {
     return { started: true };
   }
 
-  private async runJob(req: CleanupRunReq, ctl: JobControl): Promise<JobEnd> {
+  /** `out` gets the ids of the messages that moved and of those that could not. */
+  private async runJob(req: Omit<CleanupRunReq, 'jobId'>, ctl: JobControl, out?: Pick<ApplyActionRes, 'succeeded' | 'failed'>): Promise<JobEnd> {
     const all = this.addressesOf(req);
     const addresses = req.includeProtected ? all : all.filter((a) => !this.mail.isPerson(a));
-    const filter = this.filterOf(req, req.asOf);
+    const filter = this.filterOf(req, req.asOf ?? this.mail.stampNow());
     const gmail = this.clean.gmailAccounts();
     const items: CleanItem[] = [];
     let top = { address: addresses[0] ?? '', n: -1 };
     let senders = 0;
+    const newest = new NewestStays((i) => this.clean.isThere(i));
+    const pause = pacer();
     for (const address of addresses) {
-      const { movable } = this.clean.of(address, filter, gmail);
-      items.push(...movable);
+      const { movable, all: every } = this.clean.of(address, filter, gmail);
+      for (const m of movable) items.push(m);
+      if (req.keepNewest) newest.add(every);
       if (movable.length > 0) senders++;
       if (movable.length > top.n) top = { address, n: movable.length };
+      await pause();
+      if (ctl.cancelled) break;
     }
     let total = items.length;
     let done = 0;
@@ -362,59 +419,70 @@ export class SendersService implements SendersApi, ChangeWatcher {
       logId = this.log.open({ kind: 'clean', address: top.address, name: this.mail.nameOf(top.address), senders: Math.max(1, senders) });
     }
     const entry = logId;
-    const byAccount = new Map<string, CleanItem[]>();
-    for (const i of items) {
-      const l = byAccount.get(i.accountId);
-      if (l) l.push(i);
-      else byAccount.set(i.accountId, [i]);
-    }
-    accounts: for (const [accountId, list] of byAccount) {
-      const trash = this.ctx.folders.rowByRole(accountId, 'trash');
-      if (!trash) {
-        total -= list.length;
-        continue;
-      }
-      for (const part of chunk(list, PART)) {
-        if (ctl.cancelled) break accounts;
-        const byId = new Map(part.map((i) => [i.id, i]));
-        try {
-          // Always a move to the Trash folder, never "delete": that could be for good.
-          const r = await this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
-            by: 'app',
-            logId: entry!,
-            accept: (row) => {
-              const i = byId.get(row.id)!;
-              return this.clean.stillMovable(row, i, gmail) && (req.includeProtected || !this.mail.isPerson(i.address));
-            },
-            inTx: (moved) => this.log.add(entry!, moved),
-          });
-          done += r.moved.length;
-          failed += r.res.failed.length;
-          total -= r.skipped;
-          error ??= r.res.failed[0]?.error;
-        } catch (e) {
-          error = toAppError(e);
-          this.ctx.log.warn({ err: error.details ?? error.message }, 'a part of a clean-up failed');
-          failed = total - done;
-          break accounts;
-        }
-        ctl.progress({ done, total, failed });
-        await breathe();
-      }
-    }
-    const stopped = ctl.cancelled && !error;
+    const endOfLog = entry !== null ? this.log.keep(entry) : null;
     let choicesSaved: number | undefined;
-    if (req.choice) {
-      choicesSaved = 0;
-      if (!stopped && !error && entry !== null) {
-        this.ctx.db.transaction(() => {
-          const before = this.choices.snapshot(addresses);
-          choicesSaved = this.choices.set(addresses, req.choice!, req.includeProtected).set.length;
-          this.log.setChoices(entry, this.choices.completeSnapshot(before));
-        })();
+    let stopped: boolean;
+    try {
+      const byAccount = new Map<string, CleanItem[]>();
+      for (const i of items) {
+        const l = byAccount.get(i.accountId);
+        if (l) l.push(i);
+        else byAccount.set(i.accountId, [i]);
       }
+      accounts: for (const [accountId, list] of byAccount) {
+        const trash = this.ctx.folders.rowByRole(accountId, 'trash');
+        if (!trash) {
+          total -= list.length;
+          continue;
+        }
+        for (const part of chunk(list, PART)) {
+          if (ctl.cancelled) break accounts;
+          const byId = new Map(part.map((i) => [i.id, i]));
+          try {
+            // Always a move to the Trash folder, never "delete": that could be for good.
+            const r = await this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
+              by: 'app',
+              logId: entry!,
+              accept: (row) => {
+                const i = byId.get(row.id)!;
+                return (
+                  this.clean.stillMovable(row, i, gmail) &&
+                  (req.includeProtected || !this.mail.isPerson(i.address)) &&
+                  (!req.keepNewest || newest.mayGo(i))
+                );
+              },
+              inTx: (moved) => this.log.add(entry!, moved),
+            });
+            done += r.moved.length;
+            failed += r.res.failed.length;
+            total -= r.skipped;
+            out?.succeeded.push(...r.res.succeeded);
+            out?.failed.push(...r.res.failed);
+            error ??= r.res.failed[0]?.error;
+          } catch (e) {
+            error = toAppError(e);
+            this.ctx.log.warn({ err: error.details ?? error.message }, 'a part of a clean-up failed');
+            failed = total - done;
+            break accounts;
+          }
+          ctl.progress({ done, total, failed });
+          await breathe();
+        }
+      }
+      stopped = ctl.cancelled && !error;
+      if (req.choice) {
+        choicesSaved = 0;
+        if (!stopped && !error && entry !== null) {
+          this.ctx.db.transaction(() => {
+            const before = this.choices.snapshot(addresses);
+            choicesSaved = this.choices.set(addresses, req.choice!, req.includeProtected).set.length;
+            this.log.setChoices(entry, this.choices.completeSnapshot(before));
+          })();
+        }
+      }
+    } finally {
+      endOfLog?.();
     }
-    if (entry !== null) this.log.dropIfEmpty(entry);
     if (done > 0) this.log.changed();
     this.tell();
     return {
@@ -441,8 +509,13 @@ export class SendersService implements SendersApi, ChangeWatcher {
     const choices = this.log.takeChoices(id);
     if (choices) this.choices.takeBack(choices);
     this.log.dropIfEmpty(id);
-    if (res.restored === 0 && !choices) throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
-    return { restored: res.ids };
+    if (res.restored === 0 && !choices) {
+      if (res.later > 0) {
+        throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
+      }
+      throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
+    }
+    return { restored: res.ids, asked: res.asked, gone: res.gone, later: res.later };
   }
 
   async searchServer(req: CleanupServerReq): Promise<CleanupServerRes> {
@@ -466,8 +539,26 @@ export class SendersService implements SendersApi, ChangeWatcher {
 
   // ---------- older calls ("Move all from this sender to Trash", one account) ----------
 
-  idsFromSender(accountId: string, address: string): MessageId[] {
-    return this.clean.of(senderAddress(address), { accountIds: [accountId] }).movable.map((i) => i.id);
+  countFromSender(accountId: string, address: string): { count: number } {
+    const n = this.addressesOf({ addresses: [address] }).map((a) => this.clean.of(a, { accountIds: [accountId] }).movable.length);
+    return { count: n[0] ?? 0 };
+  }
+
+  /** The same way as every clean-up: the same checks, one entry in the History. The user named this sender. */
+  async trashFromSender(accountId: string, address: string): Promise<ApplyActionRes> {
+    const out: ApplyActionRes = { succeeded: [], failed: [] };
+    const stopped = () => this.stopped;
+    const ctl: JobControl = {
+      get cancelled() {
+        return stopped();
+      },
+      progress: () => undefined,
+    };
+    const end = await this.runJob({ addresses: [address], accountIds: [accountId], includeProtected: true }, ctl, out);
+    if (end.error && out.succeeded.length + out.failed.length === 0) {
+      throw new AppException(end.error.code, end.error.message, end.error);
+    }
+    return { ...out, ...(end.undoToken ? { undoToken: end.undoToken, undoCount: end.undoCount } : {}) };
   }
 }
 

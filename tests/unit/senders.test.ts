@@ -298,7 +298,7 @@ describe('the History', () => {
     const [x, y] = [1, 2].map((i) => box.add('a', 'INBOX', news({ messageId: `<${i}@x>` })));
     const end = await run();
     await box.call('messages.apply', { messageIds: [x], action: { type: 'move', destFolderId: box.folder('a', 'Projects') } });
-    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 1, gone: 1, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 1, gone: 1, later: 0 });
     expect(rows().find((r) => r.id === x)!.folder_id).toBe(box.folder('a', 'Projects'));
     expect(roleOf(y!)).toBe('inbox');
   });
@@ -320,9 +320,10 @@ describe('the History', () => {
 
     // Another engine on the same database.
     const again = offlineMailbox({ now: () => t, db: box.db });
-    expect(await again.call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 60, gone: 0, later: 0 });
+    expect(await again.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 60, restored: 60, gone: 0, later: 0 });
     expect(rows().filter((r) => r.role === 'inbox')).toHaveLength(60);
     t += 31 * DAY;
+    again.add('a', 'INBOX', { uid: 99_999, dateMs: t, internalMs: t }); // the server confirms the date
     again.engine.senders.log.prune();
     again.engine.ctx.hub.close();
     expect((await again.call<CleanupLogRes>('cleanupLog.list', {})).items).toEqual([]);
@@ -457,9 +458,9 @@ describe('senders.list', () => {
     fresh().addAccount('g', { gmail: true });
     box.addAccount('a');
     const inbox = box.add('g', 'INBOX', news({ messageId: '<1@x>', dateMs: t - 1 }));
-    box.add('g', 'All Mail', news({ messageId: '<1@x>' }));
+    box.add('g', 'All Mail', news({ messageId: '<1@x>', dateMs: t - 1 }));
     const label = box.add('g', 'Projects', news({ messageId: '<2@x>', dateMs: t - 2 }));
-    box.add('g', 'All Mail', news({ messageId: '<2@x>' }));
+    box.add('g', 'All Mail', news({ messageId: '<2@x>', dateMs: t - 2 }));
     const archive = box.add('a', 'Archive', news({ messageId: '<3@x>', dateMs: t - 3 }));
     const trash = box.add('a', 'Trash', news({ messageId: '<4@x>', dateMs: t - 4 }));
     box.add('a', 'Junk', news({ messageId: '<5@x>' }));
@@ -561,6 +562,7 @@ describe('choices for the next mail', () => {
     await box.engine.senders.tick();
     expect([wrongDate, old].map(roleOf)).toEqual(['inbox', 'trash']);
     t += 7 * DAY;
+    box.add('a', 'INBOX', { dateMs: t, internalMs: t }); // the server confirms the date (see "a clock that is wrong")
     await box.engine.senders.tick(true);
     expect(roleOf(wrongDate)).toBe('trash');
   });
@@ -590,7 +592,7 @@ describe('choices for the next mail', () => {
     await setChoice({ mode: 'trash' });
     const id = await arrive('a');
     const entry = (await history()).items[0]!;
-    expect(await box.call('cleanupLog.undo', { id: entry.id })).toEqual({ restored: 1, gone: 0, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: entry.id })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0 });
     await pass();
     expect(roleOf(id)).toBe('inbox');
     // The next one starts a new entry: the undone one is closed.

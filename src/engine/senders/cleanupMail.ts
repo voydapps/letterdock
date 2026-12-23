@@ -3,14 +3,16 @@
 //   - From this exact address, in the Inbox, Archive / All Mail or a folder of your own. Never Sent, Drafts, Spam,
 //     Trash.
 //   - Never flagged, pinned or snoozed.
-//   - Gmail shows one message in several folders: that is one message. It moves from the best place (Inbox, own
-//     folder, All Mail), and a mark on any of its rows keeps it. In other accounts every row is its own message.
+//   - Gmail shows one message in several folders: that is one message (same Message-ID, date and size). It moves from
+//     the best place (Inbox, own folder, All Mail), and a mark on any of its rows keeps it. In other accounts every
+//     row is its own message.
 //   - Only in accounts that have a Trash folder: nothing here deletes for good.
 import type { Statement } from 'better-sqlite3';
 import type { AccountId, EpochMs, FolderId, FolderRole, MessageId, SenderChoiceDays, SenderPeriod } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import { GMAIL_SQL, type MessageRow } from '../db/repos/messageRepo';
-import { DAY_MS, KEEP_DAYS, mailKey, senderAddress, type SenderMail } from './senderMail';
+import { copyKey } from '../messages/identity';
+import { DAY_MS, KEEP_DAYS, oneMail, senderAddress } from './senderMail';
 
 export interface CleanItem {
   id: MessageId;
@@ -20,6 +22,7 @@ export interface CleanItem {
   role: FolderRole | null;
   address: string;
   mid: string | null;
+  size: number | null;
   dateMs: EpochMs;
   internalMs: EpochMs;
   kept: 'flaggedPinned' | 'snoozed' | null;
@@ -42,6 +45,7 @@ interface Raw {
   folderName: string;
   role: FolderRole | null;
   mid: string | null;
+  size: number | null;
   flagged: number;
   pinned: number | null;
   snoozed: number | null;
@@ -54,31 +58,75 @@ const RANK = "CASE WHEN f.role = 'inbox' THEN 0 WHEN f.role IS NULL THEN 1 WHEN 
 const HAS_TRASH = "EXISTS (SELECT 1 FROM folder t WHERE t.account_id = m.account_id AND t.role = 'trash')";
 const rank = (r: FolderRole | null): number => (r === 'inbox' ? 0 : r === null ? 1 : r === 'flagged' ? 3 : 2);
 
+const HOUR_MS = 3_600_000;
+
+/** From a full hour on, so the Senders page, the dialog and the job agree although some time passes between them. */
 export function periodStart(now: EpochMs, period: SenderPeriod | undefined): EpochMs {
-  return now - (period === '30' ? 30 : period === '90' ? 90 : KEEP_DAYS) * DAY_MS;
+  return Math.floor(now / HOUR_MS) * HOUR_MS - (period === '30' ? 30 : period === '90' ? 90 : KEEP_DAYS) * DAY_MS;
+}
+
+/** The first moment a clean-up of this period takes; undefined: mail of any date. */
+export function cleanSince(now: EpochMs, period: SenderPeriod | undefined): EpochMs | undefined {
+  return period && period !== 'all' ? periodStart(now, period) : undefined;
 }
 
 export function arrivedBefore(now: EpochMs, days: SenderChoiceDays): EpochMs {
   return now - days * DAY_MS;
 }
 
+const newestFirst = (a: CleanItem, b: CleanItem): number => b.internalMs - a.internalMs || b.id - a.id;
+const senderOf = (i: Pick<CleanItem, 'accountId' | 'address'>): string => `${i.accountId}\n${i.address}`;
+
+/**
+ * "Keep only the newest", checked again for every mail at the moment it moves. When the mail that was to stay is gone
+ * by then (deleted on a phone, moved), the newest one that is still there stays instead: one always stays.
+ */
+export class NewestStays {
+  private stays = new Map<string, { item: CleanItem; all: CleanItem[] }>();
+
+  /** `isThere`: is this mail still where it counts? */
+  constructor(private readonly isThere: (i: CleanItem) => boolean) {}
+
+  /** All mail of one sender, also what has a mark. */
+  add(items: readonly CleanItem[]): void {
+    const by = new Map<string, CleanItem[]>();
+    for (const i of items) {
+      const l = by.get(senderOf(i));
+      if (l) l.push(i);
+      else by.set(senderOf(i), [i]);
+    }
+    for (const [k, l] of by) this.stays.set(k, { item: l.sort(newestFirst)[0]!, all: l });
+  }
+
+  mayGo(i: Pick<CleanItem, 'id' | 'accountId' | 'address'>): boolean {
+    const s = this.stays.get(senderOf(i));
+    if (!s) return false;
+    if (!this.isThere(s.item)) {
+      const next = s.all.find((x) => this.isThere(x));
+      if (!next) return false;
+      s.item = next;
+    }
+    return s.item.id !== i.id;
+  }
+}
+
 export class CleanupMail {
-  constructor(
-    private readonly ctx: EngineContext,
-    private readonly mail: SenderMail,
-  ) {}
+  constructor(private readonly ctx: EngineContext) {}
 
   private rowsStmt?: Statement;
-  private keptStmt?: Statement;
 
   gmailAccounts(): Set<AccountId> {
     return new Set(this.ctx.db.prepare(`SELECT a.id FROM account a WHERE ${GMAIL_SQL}`).pluck().all() as string[]);
   }
 
-  /** The mail of one sender: `movable`, and `kept` because of a mark. */
-  of(address: string, f: CleanFilter = {}, gmail: ReadonlySet<AccountId> = this.gmailAccounts()): { movable: CleanItem[]; kept: CleanItem[] } {
+  /** The mail of one sender: `movable`, and `kept` because of a mark. `all`: before the limits of the filter. */
+  of(
+    address: string,
+    f: CleanFilter = {},
+    gmail: ReadonlySet<AccountId> = this.gmailAccounts(),
+  ): { movable: CleanItem[]; kept: CleanItem[]; all: CleanItem[] } {
     this.rowsStmt ??= this.ctx.db.prepare(
-      `SELECT m.id, m.account_id AS accountId, m.folder_id AS folderId, f.name AS folderName, f.role, m.message_id AS mid,
+      `SELECT m.id, m.account_id AS accountId, m.folder_id AS folderId, f.name AS folderName, f.role, m.message_id AS mid, m.size,
               m.flag_flagged AS flagged, m.pinned_at AS pinned, m.snoozed_until AS snoozed, m.date_ms AS dateMs, m.internal_ms AS internalMs
          FROM message m INDEXED BY idx_msg_from JOIN folder f ON f.id = m.folder_id
         WHERE m.from_addr = ? COLLATE NOCASE AND m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}`,
@@ -96,6 +144,7 @@ export class CleanupMail {
         role: r.role,
         address,
         mid: r.mid,
+        size: r.size,
         dateMs: r.dateMs,
         internalMs: r.internalMs,
         kept: r.flagged === 1 || r.pinned !== null ? 'flaggedPinned' : r.snoozed !== null ? 'snoozed' : null,
@@ -104,7 +153,7 @@ export class CleanupMail {
         single.push(item);
         continue;
       }
-      const key = `${r.accountId}\n${r.mid}`;
+      const key = copyKey({ account_id: r.accountId, message_id: r.mid, date_ms: r.dateMs, size: r.size });
       const cur = shared.get(key);
       if (!cur) {
         shared.set(key, item);
@@ -119,24 +168,17 @@ export class CleanupMail {
     // First, so that the newest mail is the one the user was shown, not one that came in since.
     if (f.asOf !== undefined) {
       const late = this.addedAfter(address, f.asOf);
-      if (late.size > 0) items = items.filter((i) => !late.has(`${i.accountId}\n${this.keyOf(i)}`));
+      if (late.size > 0) items = items.filter((i) => !late.has(`${i.accountId}\n${oneMail(this.ctx.messages.row(i.id)!)}`));
     }
+    const all = items;
     if (f.keepNewest) {
-      const newest = new Map<AccountId, CleanItem>();
-      for (const i of items) {
-        const n = newest.get(i.accountId);
-        if (!n || i.internalMs > n.internalMs || (i.internalMs === n.internalMs && i.id > n.id)) newest.set(i.accountId, i);
-      }
-      const stay = new Set(newest.values());
-      items = items.filter((i) => !stay.has(i));
+      const stays = new NewestStays(() => true);
+      stays.add(all);
+      items = items.filter((i) => stays.mayGo(i));
     }
     if (f.sinceMs !== undefined) items = items.filter((i) => i.dateMs >= f.sinceMs!);
     if (f.arrivedUntilMs !== undefined) items = items.filter((i) => i.internalMs <= f.arrivedUntilMs!);
-    return { movable: items.filter((i) => i.kept === null), kept: items.filter((i) => i.kept !== null) };
-  }
-
-  private keyOf(i: CleanItem): string {
-    return i.mid ? i.mid : mailKey(this.ctx.messages.row(i.id)!);
+    return { movable: items.filter((i) => i.kept === null), kept: items.filter((i) => i.kept !== null), all };
   }
 
   private addedAfter(address: string, ms: EpochMs): Set<string> {
@@ -147,24 +189,24 @@ export class CleanupMail {
   }
 
   /**
-   * How many messages `of(address).movable` has, for many senders at once and without reading the mail table
-   * (everything is in idx_msg_from).
+   * How many messages `of(address, { sinceMs }).movable` has, for many senders at once and without reading the mail
+   * table (everything is in idx_msg_from).
    */
-  counts(addresses: readonly string[]): Map<string, number> {
+  counts(addresses: readonly string[], sinceMs?: EpochMs): Map<string, number> {
     const rows = this.ctx.db
       .prepare(
         `WITH hit AS (
            SELECT s.value AS address, m.account_id AS acc, ${RANK} AS place,
                   CASE WHEN m.message_id IS NOT NULL AND m.account_id IN (SELECT a.id FROM account a WHERE ${GMAIL_SQL})
-                       THEN m.message_id ELSE m.id END AS one,
+                       THEN m.message_id ELSE m.id END AS one, m.date_ms AS at, m.size AS size,
                   (m.flag_flagged = 1 OR m.pinned_at IS NOT NULL OR m.snoozed_until IS NOT NULL) AS marked
              FROM json_each(?) s CROSS JOIN message m INDEXED BY idx_msg_from ON m.from_addr = s.value COLLATE NOCASE
              JOIN folder f ON f.id = m.folder_id
-            WHERE m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}),
-         mails AS (SELECT address FROM hit GROUP BY address, acc, one HAVING MAX(marked) = 0 AND MIN(place) < 3)
+            WHERE m.date_ms >= ? AND m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}),
+         mails AS (SELECT address FROM hit GROUP BY address, acc, one, at, size HAVING MAX(marked) = 0 AND MIN(place) < 3)
          SELECT address, COUNT(*) AS n FROM mails GROUP BY address`,
       )
-      .all(JSON.stringify(addresses)) as { address: string; n: number }[];
+      .all(JSON.stringify(addresses), sinceMs ?? Number.MIN_SAFE_INTEGER) as { address: string; n: number }[];
     return new Map(rows.map((r) => [r.address, r.n]));
   }
 
@@ -174,14 +216,17 @@ export class CleanupMail {
    */
   stillMovable(row: MessageRow, item: Pick<CleanItem, 'folderId' | 'mid' | 'address'>, gmail: ReadonlySet<AccountId>): boolean {
     if (row.folder_id !== item.folderId || row.message_id !== item.mid || senderAddress(row.from_addr) !== item.address) return false;
-    if (row.flag_draft === 1 || row.flag_flagged === 1 || row.pinned_at !== null || row.snoozed_until !== null) return false;
-    if (row.message_id === null || !gmail.has(row.account_id)) return true;
-    this.keptStmt ??= this.ctx.db
-      .prepare(
-        `SELECT 1 FROM message WHERE message_id = ? AND account_id = ? AND flag_deleted = 0
-            AND (flag_flagged = 1 OR pinned_at IS NOT NULL OR snoozed_until IS NOT NULL) LIMIT 1`,
-      )
-      .pluck();
-    return this.keptStmt.get(row.message_id, row.account_id) === undefined;
+    if (row.flag_draft === 1) return false;
+    if (gmail.has(row.account_id)) return !this.ctx.messages.copyMarked(row);
+    return row.flag_flagged === 0 && row.pinned_at === null && row.snoozed_until === null;
+  }
+
+  /** Is this mail still in a folder that a clean-up looks at (or in this one)? */
+  isThere(i: CleanItem, folderId?: FolderId): boolean {
+    const r = this.ctx.messages.row(i.id);
+    if (!r || r.flag_deleted === 1 || r.message_id !== i.mid || r.date_ms !== i.dateMs || senderAddress(r.from_addr) !== i.address) return false;
+    if (folderId !== undefined) return r.folder_id === folderId;
+    const f = this.ctx.folders.row(r.folder_id);
+    return f !== null && (f.role === null || f.role === 'inbox' || f.role === 'archive' || f.role === 'all');
   }
 }

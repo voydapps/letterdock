@@ -1,5 +1,5 @@
 // Work that takes a while (a whole folder moved, a clean-up, a search on the servers): one job after the
-// other, with progress events and a Stop. Whatever happens in a job, its last event says `finished`.
+// other, with progress events and a Stop. Jobs that mostly wait for a server run next to them. Whatever happens in a job, its last event says `finished`.
 import type { JobProgress } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
@@ -15,6 +15,7 @@ export interface JobControl {
 export class Jobs {
   private active = new Map<string, { cancelled: boolean }>();
   private lane: Promise<unknown> = Promise.resolve();
+  private apart = new Set<Promise<unknown>>();
   private stopped = false;
 
   constructor(private readonly ctx: EngineContext) {}
@@ -50,8 +51,14 @@ export class Jobs {
       this.ctx.hub.emit({ type: 'job:progress', jobId, ...end, finished: true });
       return end;
     };
-    const mine = opts.apart ? run() : this.lane.then(run);
-    this.lane = Promise.all([this.lane, mine]);
+    if (opts.apart) {
+      const mine = run();
+      this.apart.add(mine);
+      void mine.finally(() => this.apart.delete(mine));
+      return mine;
+    }
+    const mine = this.lane.then(run);
+    this.lane = mine;
     return mine;
   }
 
@@ -67,6 +74,6 @@ export class Jobs {
   }
 
   async drain(): Promise<void> {
-    await this.lane;
+    await Promise.all([this.lane, ...this.apart]);
   }
 }

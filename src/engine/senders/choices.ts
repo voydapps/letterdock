@@ -3,19 +3,25 @@
 //
 // The rules, all checked in the same step as the move:
 //   - never flagged, pinned or snoozed mail, never a conversation the user took part in;
-//   - every mail at most once: `cleanup_exempt` gets it in the transaction of the move. What the user takes out
-//     of Trash is exempt too, so mail that was brought back stays;
+//   - every mail at most once: `cleanup_exempt` gets it in the transaction of the move. What the user moves into
+//     the Inbox or takes out of Trash is exempt too, also on another device when that can be seen, so mail that was
+//     brought back stays;
+//   - a new account waits until its Sent folder was read: before that nobody knows who the user writes to;
+//   - "too old" believes the clock only as far as the mail servers confirm it (SenderMail.safeNow);
 //   - "always to Trash" only takes mail that arrived after the choice was made;
 //   - a person the user writes to: nothing moves until they confirm it (`paused`).
+import { createHash } from 'node:crypto';
 import type { AccountId, MessageId, SenderChoice, SenderChoiceDays, SenderChoiceMode, SenderChoiceSetRes, SenderChoiceValue } from '../../shared/ipc';
+import type { Statement } from 'better-sqlite3';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { MessageRow } from '../db/repos/messageRepo';
+import { isNeverSynced } from '../imap/findByMessageId';
 import { chunk } from '../imap/syncDiff';
-import { breathe, PART, type ActionService } from '../messages/actionService';
+import { breathe, pacer, PART, type ActionService } from '../messages/actionService';
 import type { CleanupLog } from './cleanupLog';
-import { arrivedBefore, type CleanItem, type CleanupMail } from './cleanupMail';
-import { mailKey, senderAddress, type SenderMail } from './senderMail';
+import { arrivedBefore, NewestStays, type CleanItem, type CleanupMail } from './cleanupMail';
+import { senderAddress, type SenderMail } from './senderMail';
 
 /** Mail that the server got shortly before the choice (by its own clock) and that we had not seen yet. */
 const CLOCK_SLACK_MS = 5 * 60_000;
@@ -25,6 +31,7 @@ interface ChoiceRow {
   mode: SenderChoiceMode;
   days: SenderChoiceDays | null;
   created_at: number;
+  from_ms: number;
   person_ok: number;
   moved: number;
 }
@@ -87,11 +94,14 @@ export class SenderChoices {
     const done: string[] = [];
     const skipped: string[] = [];
     const put = this.ctx.db.prepare(
-      `INSERT INTO sender_choice (address, mode, days, created_at, person_ok) VALUES (@address, @mode, @days, @now, @ok)
+      `INSERT INTO sender_choice (address, mode, days, created_at, from_ms, person_ok) VALUES (@address, @mode, @days, @now, @from, @ok)
        ON CONFLICT(address) DO UPDATE SET
+         from_ms = CASE WHEN mode = excluded.mode THEN from_ms ELSE excluded.from_ms END,
          created_at = CASE WHEN mode = excluded.mode THEN created_at ELSE excluded.created_at END,
          mode = excluded.mode, days = excluded.days, person_ok = MAX(person_ok, excluded.person_ok)`,
     );
+    const now = this.mail.stampNow();
+    const from = this.mail.safeNow();
     this.ctx.db.transaction(() => {
       for (const address of new Set(addresses.map(senderAddress))) {
         const person = this.mail.isPerson(address);
@@ -99,7 +109,7 @@ export class SenderChoices {
           skipped.push(address);
           continue;
         }
-        put.run({ address, mode: value.mode, days: value.mode === 'age' ? value.days! : null, now: this.ctx.now(), ok: personOk && person ? 1 : 0 });
+        put.run({ address, mode: value.mode, days: value.mode === 'age' ? value.days! : null, now, from, ok: personOk && person ? 1 : 0 });
         done.push(address);
       }
     })();
@@ -118,13 +128,15 @@ export class SenderChoices {
   restore(choices: readonly SenderChoice[]): void {
     const own = this.mail.ownAddresses();
     const ins = this.ctx.db.prepare(
-      'INSERT OR IGNORE INTO sender_choice (address, mode, days, created_at, person_ok, moved) VALUES (?,?,?,?,?,?)',
+      'INSERT OR IGNORE INTO sender_choice (address, mode, days, created_at, from_ms, person_ok, moved) VALUES (?,?,?,?,?,?,?)',
     );
+    const now = this.mail.stampNow();
+    const from = this.mail.safeNow();
     this.ctx.db.transaction(() => {
       for (const c of choices) {
         const address = senderAddress(c.address);
         if (!address || own.has(address)) continue;
-        ins.run(address, c.mode, c.mode === 'age' ? c.days : null, Math.min(c.createdAt, this.ctx.now()), c.personOk ? 1 : 0, c.moved);
+        ins.run(address, c.mode, c.mode === 'age' ? c.days : null, Math.min(c.createdAt, now), Math.min(c.createdAt, from), c.personOk ? 1 : 0, c.moved);
       }
     })();
     this.changed();
@@ -150,8 +162,8 @@ export class SenderChoices {
         if (!before) this.ctx.db.prepare('DELETE FROM sender_choice WHERE address = ?').run(a);
         else {
           this.ctx.db
-            .prepare('UPDATE sender_choice SET mode = ?, days = ?, created_at = ?, person_ok = ? WHERE address = ?')
-            .run(before.mode, before.days, before.created_at, before.person_ok, a);
+            .prepare('UPDATE sender_choice SET mode = ?, days = ?, created_at = ?, from_ms = ?, person_ok = ? WHERE address = ?')
+            .run(before.mode, before.days, before.created_at, before.from_ms, before.person_ok, a);
         }
       }
     })();
@@ -181,11 +193,12 @@ export class SenderChoices {
   /**
    * After every sync of an Inbox, after the rules and before the notification. The first time after the start the
    * whole Inbox is looked at (mail that came while the PC was off, mail that got old), then only the senders of
-   * new mail.
+   * new mail. In a new account that first look comes after the first sync of Sent.
    */
-  async afterInboxSync(folder: FolderRow, added: readonly MessageId[]): Promise<void> {
-    if (folder.role !== 'inbox') return;
+  async afterSync(folder: FolderRow, added: readonly MessageId[]): Promise<void> {
     const account = folder.account_id;
+    if (folder.role !== 'inbox' && (folder.role !== 'sent' || this.caughtUp.has(account))) return;
+    if (!this.sentWasRead(account)) return;
     if (!this.caughtUp.has(account)) {
       this.caughtUp.add(account);
       await this.pass([account]);
@@ -200,6 +213,13 @@ export class SenderChoices {
     await this.pass([account], senders);
   }
 
+  /** Is it known who the user writes to in this account? */
+  private sentWasRead(account: AccountId): boolean {
+    const sent = this.ctx.folders.rowByRole(account, 'sent');
+    if (!sent || isNeverSynced(this.ctx, sent)) return true;
+    return (this.ctx.folders.syncState(sent.id)?.uidnext ?? null) !== null;
+  }
+
   /** Every enabled account (hourly, and when the PC wakes up). */
   async passAll(): Promise<void> {
     await this.pass(this.ctx.accounts.list().filter((a) => a.enabled).map((a) => a.id));
@@ -208,10 +228,11 @@ export class SenderChoices {
   /** One pass at a time. */
   private pass(accountIds: AccountId[], only?: ReadonlySet<string>): Promise<void> {
     const run = this.lane.then(async () => {
+      accountIds = accountIds.filter((a) => this.sentWasRead(a));
       const choices = this.rows().filter((c) => (!only || only.has(c.address)) && !this.paused(c));
-      if (choices.length === 0) return;
+      if (choices.length === 0 || accountIds.length === 0) return;
       const gmail = this.clean.gmailAccounts();
-      let t = performance.now();
+      const pause = pacer();
       for (const c of choices) {
         const all = this.clean.of(c.address, { accountIds }, gmail);
         const inbox = new Map<AccountId, CleanItem[]>();
@@ -225,10 +246,7 @@ export class SenderChoices {
           if (this.stopped) return;
           await this.applyChoice(c, accountId, items, gmail);
         }
-        if (performance.now() - t > 20) {
-          await breathe();
-          t = performance.now();
-        }
+        await pause();
       }
     });
     this.lane = run.catch(() => undefined);
@@ -236,29 +254,38 @@ export class SenderChoices {
   }
 
   /** Is this mail one that the choice takes? (Without the marks, which `stillMovable` checks.) */
-  private wanted(c: ChoiceRow, r: MessageRow, newestId: MessageId | null, ownAddress: string): boolean {
+  private wanted(c: ChoiceRow, r: MessageRow, newest: NewestStays, own: ReadonlySet<string>): boolean {
     if (r.uid <= 0) return false; // on its way into the Inbox (an undo that waits)
-    if (c.mode === 'newest' && r.id === newestId) return false;
-    if (c.mode === 'age' && r.internal_ms > arrivedBefore(this.ctx.now(), c.days!)) return false;
-    if (c.mode === 'trash' && (r.internal_ms < c.created_at - CLOCK_SLACK_MS || this.mail.addedMs(r) <= c.created_at)) return false;
-    return !this.isExempt(r) && !this.tookPart(r, ownAddress);
+    if (c.mode === 'newest' && !newest.mayGo({ id: r.id, accountId: r.account_id, address: c.address })) return false;
+    if (c.mode === 'age' && r.internal_ms > arrivedBefore(this.mail.safeNow(), c.days!)) return false;
+    if (c.mode === 'trash' && (r.internal_ms < c.from_ms - CLOCK_SLACK_MS || this.mail.addedMs(r) <= c.created_at)) return false;
+    return !this.isExempt(r) && !this.tookPart(r, own);
   }
 
   private isExempt(r: MessageRow): boolean {
-    return this.ctx.db.prepare('SELECT 1 FROM cleanup_exempt WHERE account_id = ? AND mid = ?').get(r.account_id, mailKey(r)) !== undefined;
+    this.exemptStmt ??= this.ctx.db.prepare('SELECT 1 FROM cleanup_exempt WHERE key = ?').pluck();
+    return this.exemptStmt.get(this.exemptKey(r)) !== undefined;
+  }
+  private exemptStmt?: Statement;
+
+  /** By the address of the account, because an account that is removed and added again gets another id. */
+  private exemptKey(r: MessageRow): string {
+    const email = senderAddress(this.ctx.accounts.get(r.account_id)?.email);
+    const mail = r.message_id ?? `${r.date_ms}\n${senderAddress(r.from_addr)}\n${r.subject}`;
+    return createHash('sha256').update(`${email}\n${mail}`).digest('base64url').slice(0, 32);
   }
 
   /** The user wrote in this conversation. */
-  private tookPart(r: MessageRow, ownAddress: string): boolean {
+  private tookPart(r: MessageRow, own: ReadonlySet<string>): boolean {
     if (!r.thread_id) return r.flag_answered === 1;
     return (
       this.ctx.db
         .prepare(
           `SELECT 1 FROM message x JOIN folder xf ON xf.id = x.folder_id
             WHERE x.account_id = ? AND x.thread_id = ? AND x.flag_draft = 0
-              AND (xf.role = 'sent' OR x.flag_answered = 1 OR x.from_addr = ? COLLATE NOCASE) LIMIT 1`,
+              AND (xf.role = 'sent' OR x.flag_answered = 1 OR lower(x.from_addr) IN (SELECT value FROM json_each(?))) LIMIT 1`,
         )
-        .get(r.account_id, r.thread_id, ownAddress) !== undefined
+        .get(r.account_id, r.thread_id, JSON.stringify([...own])) !== undefined
     );
   }
 
@@ -268,55 +295,60 @@ export class SenderChoices {
     const trash = this.ctx.folders.rowByRole(accountId, 'trash');
     if (!account?.enabled || !trash) return;
     // The newest mail stays, whether it has a mark or not.
-    let newest: CleanItem | null = null;
-    for (const i of inbox) {
-      if (!newest || i.internalMs > newest.internalMs || (i.internalMs === newest.internalMs && i.id > newest.id)) newest = i;
-    }
-    const own = senderAddress(account.email);
+    const inboxId = this.ctx.folders.rowByRole(accountId, 'inbox')?.id;
+    const newest = new NewestStays((i) => this.clean.isThere(i, inboxId));
+    newest.add(inbox);
+    const own = this.mail.ownAddresses();
     const items = inbox.filter((i) => {
       if (i.kept !== null) return false;
       const r = this.ctx.messages.row(i.id);
-      return r !== null && this.wanted(c, r, newest?.id ?? null, own);
+      return r !== null && this.wanted(c, r, newest, own);
     });
     if (items.length === 0) return;
     const byId = new Map(items.map((i) => [i.id, i]));
     const logId = this.log.openAuto(c.address, this.mail.nameOf(c.address), c.mode, c.days);
+    const endOfLog = this.log.keep(logId);
     let n = 0;
-    for (const part of chunk(items, PART)) {
-      if (this.stopped) break;
-      const r = await this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
-        by: 'app',
-        logId,
-        accept: (row) => {
-          // The choice may have been changed, removed or paused by now.
-          const cur = this.row(c.address);
-          return (
-            cur !== null && cur.mode === c.mode && cur.days === c.days && !this.paused(cur) &&
-            this.clean.stillMovable(row, byId.get(row.id)!, gmail) &&
-            this.wanted(cur, row, newest?.id ?? null, own)
-          );
-        },
-        inTx: (moved) => {
-          if (moved.length === 0) return;
-          this.log.add(logId, moved);
-          this.exempt(moved.map((m) => this.ctx.messages.row(m.id)!));
-          this.ctx.db.prepare('UPDATE sender_choice SET moved = moved + ? WHERE address = ?').run(moved.length, c.address);
-        },
-      });
-      n += r.moved.length;
-      if (part.length === PART) await breathe();
+    try {
+      for (const part of chunk(items, PART)) {
+        if (this.stopped) break;
+        const r = await this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
+          by: 'app',
+          logId,
+          accept: (row) => {
+            // The choice may have been changed, removed or paused by now.
+            const cur = this.row(c.address);
+            return (
+              cur !== null && cur.mode === c.mode && cur.days === c.days && !this.paused(cur) &&
+              this.clean.stillMovable(row, byId.get(row.id)!, gmail) &&
+              this.wanted(cur, row, newest, own)
+            );
+          },
+          inTx: (moved) => {
+            if (moved.length === 0) return;
+            this.log.add(logId, moved);
+            this.exempt(moved.map((m) => this.ctx.messages.row(m.id)!), false);
+            this.ctx.db.prepare('UPDATE sender_choice SET moved = moved + ? WHERE address = ?').run(moved.length, c.address);
+          },
+        });
+        n += r.moved.length;
+        if (part.length === PART) await breathe();
+      }
+    } finally {
+      endOfLog();
     }
-    this.log.dropIfEmpty(logId);
     if (n > 0) {
       this.log.changed();
       this.changed();
     }
   }
 
-  /** The choices never touch these again. */
-  exempt(rows: readonly MessageRow[]): void {
-    const ins = this.ctx.db.prepare('INSERT OR IGNORE INTO cleanup_exempt (account_id, mid, added_ms) VALUES (?, ?, ?)');
-    for (const r of rows) ins.run(r.account_id, mailKey(r), this.ctx.now());
+  /** The choices never touch these again. `byUser`: the user put them there. */
+  exempt(rows: readonly MessageRow[], byUser: boolean): void {
+    const ins = this.ctx.db.prepare(
+      'INSERT INTO cleanup_exempt (key, added_ms, by_user) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET by_user = MAX(by_user, excluded.by_user)',
+    );
+    for (const r of rows) ins.run(this.exemptKey(r), this.ctx.now(), byUser ? 1 : 0);
   }
 
   async idle(): Promise<void> {

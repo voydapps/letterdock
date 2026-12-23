@@ -946,7 +946,8 @@ svg.i.fill {
 .list-inactive .row.sel {
   background: var(--sel-in);
 }
-.row.sel::before {
+.row.sel::before,
+.row.open::before {
   content: '';
   position: absolute;
   left: 0;

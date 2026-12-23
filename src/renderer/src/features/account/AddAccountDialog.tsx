@@ -16,9 +16,10 @@ import { useUi, type AddAccountRequest } from '../../store/ui';
 import { asAppError, call } from '../../lib/api';
 import { domainOf, isValidEmail } from '../../lib/format';
 import { cleanPassword, isAppPasswordProvider } from '../../lib/password';
-import { toast } from '../../store/toasts';
+import { toast, toastError } from '../../store/toasts';
 import { CONNECT_TEXT, useConnectOutcome } from '../../lib/connectWait';
 import type { AccountStatus } from '../../../../shared/ipc';
+import { copyText } from '../../lib/clipboard';
 
 type Step = 'email' | 'detecting' | 'credentials' | 'oauth' | 'manual' | 'verify';
 
@@ -447,7 +448,7 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
                 <button
                   type="button"
                   className="link"
-                  onClick={() => void navigator.clipboard.writeText(oauthUrl).then(() => toast('Sign-in link copied.'))}
+                  onClick={() => void copyText(oauthUrl).then((ok) => (ok ? toast('Sign-in link copied.') : toastError('Could not copy.')))}
                 >
                   Copy sign-in link
                 </button>

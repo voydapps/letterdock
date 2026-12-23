@@ -47,6 +47,7 @@ import {
   useUnsubscribe,
   type UnsubscribeState,
 } from './notices';
+import { copyText } from '../../lib/clipboard';
 
 type BodyState =
   | { status: 'loading' }
@@ -56,7 +57,11 @@ type BodyState =
 export function ReadingPane() {
   const selectedIds = useList((s) => s.selectedIds);
   const items = useList((s) => s.items);
-  const openId = openIdOf({ selectedIds });
+  // While rows are ticked the pane keeps showing what it showed; the list's bar says what is ticked.
+  const boxMode = useList((s) => s.boxMode);
+  const heldId = useList((s) => s.heldId);
+  const openId = openIdOf({ selectedIds, boxMode, heldId });
+  const several = !boxMode && selectedIds.length >= 2;
   const mode = useUi((s) => s.mode);
   const readerOpen = useUi((s) => s.readerOpen);
 
@@ -65,7 +70,7 @@ export function ReadingPane() {
   const groupSetting = useApp((s) => !!s.settings?.groupConversations);
 
   let content;
-  if (selectedIds.length >= 2) content = <MultiCard ids={selectedIds} items={items} />;
+  if (several) content = <MultiCard ids={selectedIds} items={items} />;
   else if (openId === null || !header) {
     content = (
       <div className="empty" style={{ height: '100%' }}>
@@ -80,7 +85,7 @@ export function ReadingPane() {
 
   return (
     <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>
-      {mode === 'narrow' && readerOpen && selectedIds.length < 2 ? (
+      {mode === 'narrow' && readerOpen && !several ? (
         <div style={{ padding: '4px 8px', borderBottom: '1px solid var(--border)' }}>
           <button type="button" className="tbtn" onClick={() => useUi.setState({ readerOpen: false })}>
             <Icon name="back" size={20} /> Back
@@ -609,7 +614,7 @@ function FileToolbar({ file, onSource, onPrint }: { file: FileMode; onSource: ()
             {
               label: 'Copy sender address',
               onSelect: () =>
-                void navigator.clipboard.writeText(from.address).then(() => toast('Address copied.'), () => toastError('Could not copy.')),
+                void copyText(from.address).then((ok) => (ok ? toast('Address copied.') : toastError('Could not copy.'))),
             },
           ]
         : []),
@@ -1391,7 +1396,7 @@ function AttachmentChip({ a }: { a: AttachmentInfo }) {
     { label: 'Save as...', onSelect: () => void save() },
     {
       label: 'Copy file name',
-      onSelect: () => void navigator.clipboard.writeText(name).then(() => toast('File name copied.'), () => toastError('Could not copy.')),
+      onSelect: () => void copyText(name).then((ok) => (ok ? toast('File name copied.') : toastError('Could not copy.'))),
     },
   ];
   return (

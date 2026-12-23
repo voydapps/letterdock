@@ -5,6 +5,7 @@ import { Button } from '../../components/ui';
 import { asAppError, call } from '../../lib/api';
 import { rescueText, rescuedCompose } from '../../lib/composeRescue';
 import { CLOSE_SAVE_TIMEOUT_MS, withTimeout } from '../../lib/draftSaver';
+import { copyText } from '../../lib/clipboard';
 
 type Saved = { state: 'saving' } | { state: 'saved' } | { state: 'failed'; reason: string };
 
@@ -53,15 +54,9 @@ export function ComposeCrash() {
   }, [unsaved]);
 
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied('Copied.');
-    } catch {
-      area.current?.select();
-      setCopied(
-        document.execCommand('copy') ? 'Copied.' : 'Press Ctrl+C to copy the selected text.',
-      );
-    }
+    if (await copyText(text)) return setCopied('Copied.');
+    area.current?.select();
+    setCopied('Press Ctrl+C to copy the selected text.');
   };
 
   const close = () => {

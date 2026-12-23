@@ -94,6 +94,7 @@ export function StatusBar() {
   const itemCount = useList((s) => s.items.length);
   const grouped = useList((s) => s.grouped);
   const selectedCount = useList((s) => s.selectedIds.length);
+  const ticked = useList((s) => s.boxMode);
   const outbox = useOutbox((s) => s.items);
   const scheduled = useScheduled((s) => s.count);
   const update = useUpdates((s) => s.status);
@@ -115,7 +116,7 @@ export function StatusBar() {
           : (scheduled?.perAccount.find((p) => p.accountId === view.accountId)?.total ?? 0)
         : 0,
     snoozedCount: view.kind === 'snoozed' ? itemCount : 0,
-    list: { scopeKind: listScopeKind, isSearch, loading, total, itemCount, selectedCount, grouped },
+    list: { scopeKind: listScopeKind, isSearch, loading, total, itemCount, selectedCount, ticked, grouped },
   });
   const rightAll = rightItems(update, outbox, now, scheduled);
   const right = tier >= 3 ? rightAll.slice(0, 1) : rightAll;

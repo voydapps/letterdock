@@ -43,6 +43,7 @@ import { SidebarToggle } from '../sidebar/SidebarToggle';
 import { SearchEmpty, SearchHeader, SearchNotes } from './SearchBits';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { ConversationParticipants, participantText } from './ConversationBits';
+import { copyText } from '../../lib/clipboard';
 
 type Flat =
   | { type: 'header'; key: string; label: string; count: number; collapsed: boolean; pinned?: boolean }
@@ -103,6 +104,8 @@ export function MessageList({ className }: { className?: string }) {
   const selectedIds = useList((s) => s.selectedIds);
   const focusId = useList((s) => s.focusId);
   const selectMode = useList((s) => s.selectMode);
+  const boxMode = useList((s) => s.boxMode);
+  const heldId = useList((s) => s.heldId);
   const search = useList((s) => s.search);
   const groupedRows = useList((s) => s.grouped);
   const searchSort = useList((s) => s.searchSort);
@@ -222,6 +225,8 @@ export function MessageList({ className }: { className?: string }) {
       // Rows that were kept only because they were open leave the list now; rows above the target shift up.
       const leaving = st.stickyIds.filter((id) => id !== target.id && !(extend && st.selectedIds.includes(id)));
       if (extend) st.rangeTo(target.id);
+      // In select mode the arrows only move: nothing is opened on the way to the next box.
+      else if (st.selectMode) st.setFocus(target.id);
       else st.selectOnly(target.id);
       let fi = idToFlat.get(target.id);
       if (fi !== undefined) {
@@ -301,7 +306,7 @@ export function MessageList({ className }: { className?: string }) {
       case ' ':
         if (useList.getState().selectMode && useList.getState().focusId !== null) {
           e.preventDefault();
-          useList.getState().toggle(useList.getState().focusId!);
+          useList.getState().tick(useList.getState().focusId!);
         }
         break;
       default:
@@ -346,9 +351,12 @@ export function MessageList({ className }: { className?: string }) {
     (e: RME, m: ListItem) => {
       const st = useList.getState();
       if (e.shiftKey) st.rangeTo(m.id);
-      else if (e.ctrlKey || e.metaKey || st.selectMode) st.toggle(m.id);
-      else st.selectOnly(m.id);
-      if (!e.shiftKey && !e.ctrlKey && !e.metaKey) useUi.setState({ readerOpen: true });
+      else if (e.ctrlKey || e.metaKey) st.toggle(m.id);
+      else if (st.selectMode) st.tick(m.id);
+      else {
+        st.selectOnly(m.id);
+        useUi.setState({ readerOpen: true });
+      }
       scrollRef.current?.focus({ preventScroll: true });
     },
     [],
@@ -356,13 +364,25 @@ export function MessageList({ className }: { className?: string }) {
 
   const onRowMenu = useCallback((x: number, y: number, m: ListItem) => {
     const st = useList.getState();
+    // While rows are ticked the menu is about them, wherever it was opened.
+    if (st.boxMode && st.selectedIds.length > 0) {
+      const ids = st.selectedIds;
+      const row = ids.includes(m.id) ? m : (st.items.find((x) => ids.includes(x.id)) ?? m);
+      const count: MenuEntry = { label: `${ids.length} selected`, disabled: true, onSelect: () => undefined };
+      useMenu.getState().open(x, y, [count, 'sep', ...messageMenu(row, ids)]);
+      return;
+    }
+    if (st.selectMode) {
+      useMenu.getState().open(x, y, messageMenu(m, [m.id]));
+      return;
+    }
     if (!st.selectedIds.includes(m.id)) st.selectOnly(m.id);
-    const ids = useList.getState().selectedIds;
-    useMenu.getState().open(x, y, messageMenu(m, ids));
+    useMenu.getState().open(x, y, messageMenu(m, useList.getState().selectedIds));
   }, []);
 
   const onRowOpen = useCallback((m: ListItem) => {
-    openInWindow(m);
+    // A double click while ticking is two ticks, not "open".
+    if (!useList.getState().selectMode) openInWindow(m);
   }, []);
 
   const headerTitle = viewTitle(view, accounts, folders);
@@ -384,7 +404,7 @@ export function MessageList({ className }: { className?: string }) {
     return view.kind !== 'folder' || p.folderId === view.folderId || p.phase === 'folders';
   });
 
-  const showSelectionBar = selectedIds.length >= 2 || (selectMode && selectedIds.length > 0);
+  const showSelectionBar = selectedIds.length >= 2 || (boxMode && selectedIds.length > 0);
 
   return (
     <section className={`list ${className ?? ''} ${useUiInactive() ? 'list-inactive' : ''}`} aria-label="Messages" id="pane-list">
@@ -537,6 +557,8 @@ export function MessageList({ className }: { className?: string }) {
                       color={colorOf(f.msg.accountId)}
                       folder={folderMap.get(f.msg.folderId)}
                       selected={selectedIds.includes(f.msg.id)}
+                      checked={selectedIds.includes(f.msg.id) && (boxMode || selectedIds.length > 1)}
+                      openOnly={boxMode && heldId === f.msg.id && !selectedIds.includes(f.msg.id)}
                       focused={focusId === f.msg.id}
                       showBadge={showBadge}
                       density={density}
@@ -877,6 +899,10 @@ interface RowProps {
   color: string;
   folder: Folder | undefined;
   selected: boolean;
+  /** The check box is ticked. A row that is only open is selected but not ticked. */
+  checked?: boolean;
+  /** Shown in the reading pane while other rows are ticked. */
+  openOnly?: boolean;
   focused: boolean;
   showBadge: boolean;
   density: Density;
@@ -895,6 +921,8 @@ export const MessageRow = memo(function MessageRow({
   color,
   folder,
   selected,
+  checked = false,
+  openOnly = false,
   focused,
   showBadge,
   density,
@@ -943,16 +971,19 @@ export const MessageRow = memo(function MessageRow({
       aria-selected={selected}
       aria-posinset={posinset}
       aria-setsize={setsize}
-      aria-label={aria}
+      aria-label={openOnly ? `Open in the reading pane, not selected. ${aria}` : aria}
       aria-busy={m.draftSync === 'saving' ? true : undefined}
-      className={`row d-${density} ${m.seen ? '' : 'unread'} ${selected ? 'sel' : ''} ${focused ? 'focus' : ''}`}
+      className={`row d-${density} ${m.seen ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''}`}
       onClick={(e) => onClick(e, m)}
       onDoubleClick={() => onOpen(m)}
       draggable
       onDragStart={(e) => {
         const st = useList.getState();
-        if (!st.selectedIds.includes(m.id)) st.selectOnly(m.id);
-        const ids = useList.getState().selectedIds;
+        const own = st.selectedIds.includes(m.id);
+        // Dragging an unticked row while others are ticked moves that row, and changes no selection.
+        const alone = !own && (st.boxMode || st.selectMode);
+        if (!own && !alone) st.selectOnly(m.id);
+        const ids = alone ? [m.id] : useList.getState().selectedIds;
         const picked = useList.getState().items.filter((x) => ids.includes(x.id));
         startDrag(e.nativeEvent, ids, picked.map((x) => x.accountId), m.subject);
       }}
@@ -966,15 +997,16 @@ export const MessageRow = memo(function MessageRow({
       <span className="slot">
         <button
           type="button"
-          className={`cb ${selected ? 'checked' : ''}`}
+          className={`cb ${checked ? 'checked' : ''}`}
           tabIndex={-1}
-          aria-label={selected ? 'Deselect message' : 'Select message'}
+          aria-label={checked ? 'Deselect message' : 'Select message'}
+          onDoubleClick={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
             useList.getState().tick(m.id);
           }}
         >
-          {selected ? <Icon name="check" /> : null}
+          {checked ? <Icon name="check" /> : null}
         </button>
       </span>
       <div className="l1">
@@ -1295,7 +1327,7 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
       icon: 'copy',
       disabled: !m.from,
       onSelect: () => {
-        if (m.from) void navigator.clipboard.writeText(m.from.address).catch(() => toastError('Could not copy.'));
+        if (m.from) void copyText(m.from.address).then((ok) => ok || toastError('Could not copy.'));
       },
     },
     {

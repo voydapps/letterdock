@@ -15,7 +15,7 @@ import type {
 } from '../../../shared/ipc';
 import { asAppError, call } from './api';
 import { useApp } from '../store/app';
-import { useList, type ListItem } from '../store/list';
+import { openIdOf, useList, type ListItem } from '../store/list';
 import { isUnified, useUi } from '../store/ui';
 import { useUndo, undoWithToken } from '../store/undo';
 import { LIST_KEEP_PLACE_EVENT } from './shortcuts';
@@ -107,8 +107,9 @@ function describe(action: MessageAction, msgs: MessageHeader[], n: number, perma
 
 /** The message to select after the given ones leave the list: the next one, else the one before. */
 export function nextToSelect(ids: MessageId[]): MessageId | null {
-  const { items, selectedIds } = useList.getState();
-  if (selectedIds.length !== 1 || !ids.includes(selectedIds[0]!)) return null;
+  const { items, selectedIds, boxMode } = useList.getState();
+  // Ticked rows leaving never opens another mail.
+  if (boxMode || selectedIds.length !== 1 || !ids.includes(selectedIds[0]!)) return null;
   const gone = new Set(ids);
   const at = items.findIndex((m) => m.id === selectedIds[0]);
   for (let i = at + 1; i < items.length; i++) if (!gone.has(items[i]!.id)) return items[i]!.id;
@@ -122,9 +123,9 @@ export function nextToSelect(ids: MessageId[]): MessageId | null {
  * opening or selecting it. A single open mail does nothing here: its neighbour is opened instead.
  */
 export function keepPlace(ids: MessageId[]): () => void {
-  const { items, selectedIds, focusId } = useList.getState();
+  const { items, selectedIds, focusId, boxMode } = useList.getState();
   const gone = new Set(ids);
-  const single = selectedIds.length === 1 && gone.has(selectedIds[0]!);
+  const single = !boxMode && selectedIds.length === 1 && gone.has(selectedIds[0]!);
   const at = items.findIndex((m) => gone.has(m.id));
   const mine = (focusId !== null && gone.has(focusId)) || selectedIds.some((id) => gone.has(id));
   if (single || at < 0 || !mine) return () => undefined;
@@ -183,7 +184,7 @@ export async function applyToRealMessages(ids: MessageId[], action: MessageActio
   const restore = keepPlace(ids);
   list.removeLocal(ids);
   if (next !== null) list.selectOnly(next);
-  else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+  else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
   restore();
 
   let res: ApplyActionRes;
@@ -340,7 +341,7 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
   const restore = keepPlace(ids);
   list.removeLocal(ids);
   if (next !== null) list.selectOnly(next);
-  else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+  else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
   restore();
 
   let res: ConversationActRes;

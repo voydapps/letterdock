@@ -7,7 +7,7 @@ import { keepPlace, nextToSelect } from './actions';
 import { snoozeOptions, snoozeUntilText } from './snooze';
 import { useApp } from '../store/app';
 import type { MenuEntry } from '../components/ui';
-import { useList, type ListItem } from '../store/list';
+import { openIdOf, useList, type ListItem } from '../store/list';
 import { useUi } from '../store/ui';
 import { useUndo, undoWithToken } from '../store/undo';
 import { toast, toastError } from '../store/toasts';
@@ -94,7 +94,7 @@ export async function setMuted(ids: MessageId[], muted: boolean): Promise<void> 
         const restore = keepPlace(ids);
         useList.getState().removeLocal(ids);
         if (next !== null) useList.getState().selectOnly(next);
-        else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+        else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
         restore();
       }
       toast('Conversation muted. New replies go straight to Archive.', {
@@ -133,7 +133,7 @@ export async function snoozeMessages(ids: MessageId[], until: number, keepRows =
     const restore = keepPlace(ids);
     list.removeLocal(ids);
     if (next !== null) list.selectOnly(next);
-    else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+    else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
     restore();
   }
   try {

@@ -27,6 +27,7 @@ import { useUpdates } from '../../store/updates';
 import { updateLine } from '../../lib/updateText';
 import { ShortcutTable } from '../dialogs/Dialogs';
 import { RulesPage } from '../rules/RulesPage';
+import { copyText } from '../../lib/clipboard';
 
 // Quick replies (DESIGN-SPEC 3.13.4) load when the Mail page is opened.
 const QuickRepliesSettings = lazy(() => import('../light/QuickRepliesSettings'));
@@ -1308,14 +1309,12 @@ function About() {
                 icon={copied ? 'check' : 'copy'}
                 aria-label="Copy the data file path"
                 onClick={() => {
-                  navigator.clipboard.writeText(info.dbPath).then(
-                    () => {
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2000);
-                      toast('Path copied.');
-                    },
-                    () => toastError('Could not copy.'),
-                  );
+                  void copyText(info.dbPath).then((ok) => {
+                    if (!ok) return toastError('Could not copy.');
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 2000);
+                    toast('Path copied.');
+                  });
                 }}
               >
                 {copied ? 'Copied' : 'Copy'}

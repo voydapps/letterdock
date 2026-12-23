@@ -3,7 +3,7 @@
 import type { Account, Folder, MessageHeader } from '../../../../shared/ipc';
 import type { IconName } from '../../components/Icon';
 import { useApp, accountInbox } from '../../store/app';
-import { useList, type ListItem } from '../../store/list';
+import { targetIds, useList, type ListItem } from '../../store/list';
 import { useUi, type SettingsSection, type View } from '../../store/ui';
 import { useThemeState } from '../../lib/hooks';
 import { call } from '../../lib/api';
@@ -96,7 +96,7 @@ function selection(): ListItem[] {
   const ui = useUi.getState();
   if (ui.page !== 'mail' || ui.view.kind === 'outbox' || ui.view.kind === 'scheduled') return [];
   const list = useList.getState();
-  const ids = new Set(list.selectedIds);
+  const ids = new Set(targetIds(list));
   return list.items.filter((m) => ids.has(m.id));
 }
 

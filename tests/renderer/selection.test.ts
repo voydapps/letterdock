@@ -108,11 +108,33 @@ describe('ticking a box while a mail is open', () => {
     expect(sel(list)).toEqual([4, 5]);
   });
 
-  it('unticking the open row itself leaves nothing selected', async () => {
+  it('the box of the open row ticks it; unticking the last box gives the open mail back', async () => {
     const { list } = await setup();
     list.getState().selectOnly(2);
     list.getState().tick(2);
-    expect(sel(list)).toEqual([]);
+    expect(sel(list)).toEqual([2]);
+    expect(list.getState().boxMode).toBe(true);
+    list.getState().tick(2);
+    expect(sel(list)).toEqual([2]);
+    expect(list.getState().boxMode).toBe(false);
+  });
+
+  it('never changes which mail is open, with or without one open', async () => {
+    const { list } = await setup();
+    const { openIdOf } = await import('../../src/renderer/src/store/list');
+    const open = () => openIdOf(list.getState());
+    list.getState().tick(3);
+    expect([sel(list), open()]).toEqual([[3], null]);
+    list.getState().tick(3);
+    expect([sel(list), open()]).toEqual([[], null]);
+    list.getState().selectOnly(1);
+    list.getState().tick(3);
+    expect([sel(list), open()]).toEqual([[3], 1]);
+    list.getState().rangeTo(5);
+    expect([sel(list), open()]).toEqual([[3, 4, 5], 1]);
+    list.getState().toggle(4);
+    list.getState().clearSelection();
+    expect([sel(list), open()]).toEqual([[1], 1]);
   });
 
   it('Ctrl+click and Shift+click keep their normal meaning', async () => {
@@ -123,11 +145,21 @@ describe('ticking a box while a mail is open', () => {
     list.getState().selectOnly(2);
     list.getState().rangeTo(4);
     expect(sel(list)).toEqual([2, 3, 4]);
-    list.getState().selectOnly(2);
-    list.getState().toggle(4);
-    list.getState().toggle(2);
+    // A tick on top of several selected rows adds to them.
     list.getState().tick(5);
-    expect(sel(list)).toEqual([4, 5]);
+    expect(sel(list)).toEqual([2, 3, 4, 5]);
+  });
+
+  it('select mode starts with nothing ticked and ends with the open mail back', async () => {
+    const { list } = await setup();
+    list.getState().selectOnly(2);
+    list.getState().setSelectMode(true);
+    expect(sel(list)).toEqual([]);
+    list.getState().tick(4);
+    list.getState().tick(4);
+    expect([sel(list), list.getState().boxMode]).toEqual([[], true]);
+    list.getState().setSelectMode(false);
+    expect(sel(list)).toEqual([2]);
   });
 
   it('works on conversations', async () => {
@@ -138,15 +170,25 @@ describe('ticking a box while a mail is open', () => {
     expect(calls.find((c) => c.channel === 'conversations.act')!.req.threadIds).toEqual(['t3']);
   });
 
-  it('a row kept only because it was open leaves with the tick and is not deleted', async () => {
+  it('an unread-only list keeps the open row while another is ticked, and Delete leaves it alone', async () => {
     const { list, actions } = await setup();
     list.setState({ unreadOnly: true, stickyIds: [2] });
     list.getState().selectOnly(2);
     list.getState().tick(4);
-    expect(list.getState().items.map((m) => m.id)).toEqual([1, 3, 4, 5]);
-    expect(sel(list)).toEqual([4]);
+    expect(list.getState().items.map((m) => m.id)).toEqual([1, 2, 3, 4, 5]);
     await actions.applyToMessages(sel(list), { type: 'delete' });
     expect(calls.find((c) => c.channel === 'messages.apply')!.req.messageIds).toEqual([4]);
+    expect(sel(list)).toEqual([2]);
+  });
+
+  it('deleting one ticked row does not open its neighbour, in either list kind', async () => {
+    for (const grouped of [false, true]) {
+      const { list, actions } = await setup(grouped);
+      list.getState().tick(3);
+      await actions.applyToMessages(sel(list), { type: 'delete' });
+      expect(sel(list)).toEqual([]);
+      expect(list.getState().focusId).toBe(4);
+    }
   });
 });
 
@@ -279,5 +321,216 @@ describe('the message list', () => {
     await press('Delete');
     await settle();
     expect(calls.find((c) => c.channel === 'messages.apply')!.req.messageIds).toEqual([3]);
+  });
+});
+
+describe('rows and the reading pane while ticking', () => {
+  let roots: Root[] = [];
+  afterEach(() => {
+    roots.forEach((r) => act(() => r.unmount()));
+    roots = [];
+    document.body.innerHTML = '';
+    vi.restoreAllMocks();
+  });
+  const wait = (ms = 30) => act(async () => new Promise((r) => setTimeout(r, ms)));
+
+  async function screen(markReadDelayMs = 80) {
+    const marked: number[] = [];
+    const opened: number[] = [];
+    (window as unknown as { api: unknown }).api = {
+      invoke: (channel: string, req: Record<string, unknown>) => {
+        calls.push({ channel, req });
+        if (channel === 'messages.get') {
+          const id = req.messageId as number;
+          return Promise.resolve({
+            id,
+            header: header(id, false),
+            bcc: [],
+            replyTo: [],
+            html: null,
+            text: `Body ${id}`,
+            attachments: [],
+            hasRemoteImages: false,
+          });
+        }
+        if (channel === 'messages.apply') {
+          if ((req.action as { type: string }).type === 'markRead')
+            marked.push(...(req.messageIds as number[]));
+          return Promise.resolve({ succeeded: req.messageIds, failed: [] });
+        }
+        if (channel === 'message.openWindow') opened.push(req.messageId as number);
+        return Promise.resolve([]);
+      },
+      on: () => () => undefined,
+    };
+    // Give the virtual list a size, so that rows are drawn.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(400);
+    const s = await setup();
+    const { useApp } = await import('../../src/renderer/src/store/app');
+    const { useUi } = await import('../../src/renderer/src/store/ui');
+    const { DEFAULT_SETTINGS } = await import('../../src/main/settings');
+    const { MessageList } = await import('../../src/renderer/src/features/list/MessageList');
+    const { ReadingPane } = await import('../../src/renderer/src/features/reading/ReadingPane');
+    const { MenuHost } = await import('../../src/renderer/src/components/ui');
+    useApp.setState({ settings: { ...DEFAULT_SETTINGS, markReadDelayMs } });
+    useUi.setState({ view: { kind: 'folder', folderId: 1 }, page: 'mail' });
+    s.list.setState({
+      load: async () => undefined,
+      loadMore: async () => undefined,
+      items: [1, 2, 3, 4, 5].map((i) => header(i, false)),
+    });
+    for (const C of [MessageList, ReadingPane, MenuHost]) {
+      const host = document.body.appendChild(document.createElement('div'));
+      const root = createRoot(host);
+      roots.push(root);
+      await act(async () => root.render(createElement(C)));
+    }
+    await wait();
+    const row = (id: number) => document.getElementById(`msg-${id}`)!;
+    const box = (id: number) => row(id).querySelector<HTMLButtonElement>('.cb')!;
+    const click = (el: Element, type = 'click') =>
+      act(
+        async () =>
+          void el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true })),
+      );
+    const bar = () => document.querySelector('.sel-bar .cntl')?.textContent ?? null;
+    return { ...s, marked, opened, row, box, click, bar, useUi };
+  }
+
+  it('ticking opens nothing, shows "1 selected", and starts no mark-read timer', async () => {
+    const { list, marked, box, click, bar, row } = await screen(20);
+    await click(box(3));
+    await wait(60);
+    expect(bar()).toBe('1 selected');
+    expect(document.querySelector('#pane-reading')!.textContent).toContain(
+      'Select a message to read it',
+    );
+    expect(calls.some((c) => c.channel === 'messages.get')).toBe(false);
+    expect(marked).toEqual([]);
+    expect(row(3).getAttribute('aria-selected')).toBe('true');
+    expect(box(3).getAttribute('aria-label')).toBe('Deselect message');
+  });
+
+  it('keeps the open mail on screen, with its timer running once, while another row is ticked and unticked', async () => {
+    const { marked, box, click, bar, row } = await screen(100);
+    await click(row(1));
+    await wait(20);
+    expect(box(1).getAttribute('aria-label')).toBe('Select message');
+    const heading = () =>
+      [...document.querySelectorAll('#pane-reading *')].find(
+        (e) => e.children.length === 0 && e.textContent === 'm1',
+      );
+    const before = heading();
+    expect(before).toBeTruthy();
+    await click(box(3));
+    expect(bar()).toBe('1 selected');
+    expect(heading()).toBe(before);
+    expect(row(1).getAttribute('aria-selected')).toBe('false');
+    expect(row(1).getAttribute('aria-label')).toMatch(/^Open in the reading pane, not selected\./);
+    await click(box(3));
+    expect(bar()).toBeNull();
+    expect(row(1).getAttribute('aria-selected')).toBe('true');
+    expect(heading()).toBe(before);
+    await wait(150);
+    expect(marked).toEqual([1]);
+    expect(calls.filter((c) => c.channel === 'messages.get')).toHaveLength(1);
+  });
+
+  it('select mode: taps, arrows and Space tick without opening, a double click opens no window', async () => {
+    const { list, opened, row, box, click, bar, useUi } = await screen();
+    act(() => useUi.setState({ mode: 'narrow', readerOpen: false }));
+    act(() => list.getState().setSelectMode(true));
+    await click(row(2));
+    await click(row(2), 'dblclick');
+    await click(box(3), 'dblclick');
+    const listbox = document.querySelector('[role=listbox]')!;
+    for (const key of ['ArrowDown', ' ']) {
+      await act(
+        async () =>
+          void listbox.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+          ),
+      );
+    }
+    expect(sel(list)).toEqual([2, 3]);
+    expect(bar()).toBe('2 selected');
+    expect(useUi.getState().readerOpen).toBe(false);
+    expect(opened).toEqual([]);
+    expect(calls.some((c) => c.channel === 'messages.get')).toBe(false);
+  });
+
+  it('the context menu of another row acts on the ticked rows', async () => {
+    const { list, row, box, click } = await screen(-1);
+    await click(row(1));
+    await click(box(3));
+    await click(row(5), 'contextmenu');
+    const menu = document.querySelector('[role=menu]')!;
+    expect(menu.textContent).toContain('1 selected');
+    expect(sel(list)).toEqual([3]);
+    const del = [...menu.querySelectorAll('[role=menuitem]')].find((b) =>
+      b.textContent?.startsWith('Delete'),
+    )!;
+    await click(del);
+    await wait();
+    expect(calls.find((c) => c.channel === 'messages.apply')!.req.messageIds).toEqual([3]);
+    expect(sel(list)).toEqual([1]);
+  });
+
+  it('keys use the ticked row, not the open mail, and Escape unticks', async () => {
+    const { list, row, box, click } = await screen(-1);
+    const { useGlobalShortcuts } =
+      await import('../../src/renderer/src/features/shell/useGlobalShortcuts');
+    const Keys = () => {
+      useGlobalShortcuts();
+      return null;
+    };
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    roots.push(root);
+    await act(async () => root.render(createElement(Keys)));
+    await click(row(1));
+    await click(box(3));
+    const press = (init: KeyboardEventInit) =>
+      act(
+        async () =>
+          void document.body.dispatchEvent(
+            new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }),
+          ),
+      );
+    await press({ key: 'u', ctrlKey: true });
+    expect(calls.find((c) => c.channel === 'messages.apply')!.req).toMatchObject({
+      messageIds: [3],
+      action: { type: 'markRead', read: false },
+    });
+    await press({ key: 'Escape' });
+    expect(sel(list)).toEqual([1]);
+    // A held Delete after a ticked delete stops there.
+    await click(box(3));
+    calls.length = 0;
+    await press({ key: 'Delete' });
+    await press({ key: 'Delete', repeat: true });
+    expect(
+      calls.filter((c) => c.channel === 'messages.apply').map((c) => c.req.messageIds),
+    ).toEqual([[3]]);
+  });
+});
+
+describe('copying', () => {
+  it('falls back to the copy command when the clipboard is refused', async () => {
+    const { copyText } = await import('../../src/renderer/src/lib/clipboard');
+    let seen = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error('Write permission denied.')) },
+    });
+    document.execCommand = (() => {
+      seen = document.querySelector('textarea')!.value;
+      return true;
+    }) as typeof document.execCommand;
+    await expect(copyText('me@example.com')).resolves.toBe(true);
+    expect(seen).toBe('me@example.com');
+    expect(document.querySelector('textarea')).toBeNull();
+    document.execCommand = (() => false) as typeof document.execCommand;
+    await expect(copyText('x')).resolves.toBe(false);
   });
 });

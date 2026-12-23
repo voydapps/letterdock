@@ -173,6 +173,8 @@ export interface MiddleInput {
     total: number | null;
     itemCount: number;
     selectedCount: number;
+    /** Rows are ticked: one ticked row is worth saying too (the open mail is another one). */
+    ticked?: boolean;
     /** The list shows conversations (DESIGN-SPEC 3.10): the middle text counts conversations. */
     grouped?: boolean;
   };
@@ -205,7 +207,7 @@ export function middleText(i: MiddleInput): string {
     if (list.loading) return 'Searching...';
     return shown === 0 ? 'Search: no results' : `Search: ${num(shown)} ${plural(shown, 'result', 'results')}`;
   }
-  if (list.selectedCount >= 2) {
+  if (list.selectedCount >= 2 || (list.ticked && list.selectedCount === 1)) {
     return list.selectedCount >= list.itemCount && list.itemCount === shown
       ? `All ${num(list.selectedCount)} selected`
       : `${num(list.selectedCount)} selected`;

@@ -90,7 +90,11 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       text =
         body.text ??
         (body.html
-          ? htmlToText(body.html, { wordwrap: false, selectors: [{ selector: 'img', format: 'skip' }] })
+          ? htmlToText(body.html, {
+              wordwrap: false,
+              limits: { maxDepth: 500 }, // as in engine/smtp/mime.ts: no stack overflow on hostile mail
+              selectors: [{ selector: 'img', format: 'skip' }],
+            })
           : '');
     }
     const html = buildPrintDocument({

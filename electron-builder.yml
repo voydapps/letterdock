@@ -36,6 +36,16 @@ asarUnpack:
   # koffi and its binary package: the .node file cannot be loaded from inside app.asar.
   - '**/node_modules/koffi/**'
   - '**/node_modules/@koromix/**'
+# Electron fuses (switches baked into Letterdock.exe): the exe cannot be used as a plain Node.js, ignores
+# NODE_OPTIONS and --inspect, and loads the app only from app.asar, whose content is checked against the hash
+# stored in the exe. asarUnpack files (the native modules above) are outside that check.
+# grantFileProtocolExtraPrivileges stays at its default: the UI is loaded from file://.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+  enableEmbeddedAsarIntegrityValidation: true
 # The prebuilt binary of better-sqlite3 is N-API (works in Electron as it is): no rebuild needed.
 npmRebuild: false
 # Strongest compression for the installer (slower build, smaller download).

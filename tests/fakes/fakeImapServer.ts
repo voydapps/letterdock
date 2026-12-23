@@ -236,11 +236,11 @@ export interface FakeImapServer {
   /**
    * Answer the next `times` uses of these commands with NO (Gmail-like: with an optional response
    * code such as UNAVAILABLE or TRYCREATE), then behave normally again. `before` runs first, e.g. to
-   * remove a message "behind the client's back".
+   * remove a message "behind the client's back". `when` limits it to some uses (e.g. one target folder).
    */
   rejectNext(
     commands: string[],
-    o?: { times?: number; text?: string; code?: string; before?: () => void },
+    o?: { times?: number; text?: string; code?: string; before?: () => void; when?: (parsed: { attributes?: { value?: unknown }[] }) => boolean },
   ): void;
   /**
    * Hold these commands: the server does the work (it keeps the message) only when the returned
@@ -433,7 +433,8 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
         if (!originals.has(key)) originals.set(key, server.getCommandHandler(key));
         const original = originals.get(key);
         server.setCommandHandler(key, (conn, parsed, data, callback) => {
-          if (left <= 0 && original) return original(conn, parsed, data, callback);
+          const other = o.when && !o.when(parsed as { attributes?: { value?: unknown }[] });
+          if ((left <= 0 || other) && original) return original(conn, parsed, data, callback);
           left--;
           o.before?.();
           conn.send(

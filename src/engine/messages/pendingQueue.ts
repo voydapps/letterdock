@@ -10,6 +10,7 @@ import type { AppError } from '../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/connection';
 import type { Mark } from '../imap/moveMails';
+import type { HeldOps } from './heldOps';
 import { sameMail, type Remembered } from './identity';
 
 export type FlagColumn = 'flag_seen' | 'flag_flagged';
@@ -536,16 +537,16 @@ export class PendingQueue {
 
   /**
    * The next group of ops to send together: the first op that is not running plus the ops right
-   * behind it that can share one server command. Order is never changed.
+   * behind it that can share one server command. Order is never changed, but what has to wait (`held`)
+   * is passed over, with everything that depends on it.
    */
-  nextBatch(accountId: string): PendingOp[] {
+  nextBatch(accountId: string, held?: HeldOps): PendingOp[] {
     const l = this.ops.get(accountId) ?? [];
-    const first = l[0];
-    if (!first || first.inFlight) return [];
-    const batch: PendingOp[] = [first];
-    for (let i = 1; i < l.length && batch.length < MAX_BATCH; i++) {
+    const batch: PendingOp[] = [];
+    for (let i = 0; i < l.length && batch.length < MAX_BATCH; i++) {
       const o = l[i]!;
-      if (o.inFlight || !sameBatch(first, o)) break;
+      if (held && held.size > 0 && held.waits(o)) continue;
+      if (o.inFlight || (batch.length > 0 && !sameBatch(batch[0]!, o))) break;
       batch.push(o);
     }
     return batch;

@@ -73,6 +73,11 @@ export function isTransientRefusal(f: { code?: string; text?: string } | undefin
   return TRANSIENT_CODES.test(f.code ?? '') || TRANSIENT_TEXT.test(f.text ?? '');
 }
 
+/** "Not now" because of how much we ask, not because of this one change: then everything waits. */
+export function isTooMuch(reason: string | undefined): boolean {
+  return /throttl|\[limit\]|too many|rate.?limit|bandwidth/i.test(reason ?? '');
+}
+
 /** Why a login did not work, when the server answered at all. */
 export interface LoginRefusal {
   /** `busy`: says nothing about the password, try later. `refused`: the sign-in was not accepted. */

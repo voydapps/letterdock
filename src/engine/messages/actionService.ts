@@ -29,9 +29,11 @@ import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import { FolderOps } from '../folders/folderOps';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { HeldOps, type OpPlaces } from './heldOps';
 import { remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import { fetchMails, isNeverSynced, uidsAreValid } from '../imap/findByMessageId';
+import { isTooMuch } from '../imap/errors';
 import { askGapCheck } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
 import { locate, moveMails, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
@@ -188,7 +190,7 @@ interface UndoRecord {
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/** How a batch of queued changes ended. */
+/** How a batch of queued changes ended. 'stalled': nothing can be sent now. (Changes that wait can be 'done': `later`.) */
 type Outcome = 'done' | 'stalled';
 
 const RETRY_BASE_MS = 5_000;
@@ -246,6 +248,7 @@ export class ActionService implements PendingOpsApi {
       leaveFolder: (f) => this.leaveFolder(f),
       requireOk: (c, r, w) => this.requireOk(c as ImapFlow, r, w),
       kick: (a) => this.kick(a),
+      later: (ops, err) => this.later(ops, err),
     });
     ctx.pendingOps = this;
   }
@@ -1081,12 +1084,24 @@ export class ActionService implements PendingOpsApi {
     return this.sessions.has(accountId) && this.sessions.get(accountId).isReady();
   }
 
+  /** What the server refused for now in the pass over the queue that is running (per account). */
+  private held = new Map<string, HeldOps>();
+
+  /** One pass over the queue. What the server does not want now is passed over; the next pass starts at the front again. */
   private async runLoop(accountId: string): Promise<void> {
     if (this.stopped) return;
+    const paths = new Map<FolderId, string[]>();
+    const delimiter = this.ctx.folders.rowsForAccount(accountId).find((f) => f.delimiter)?.delimiter ?? null;
+    const held = new HeldOps((op) => this.placesOf(op, paths, delimiter));
+    this.held.set(accountId, held);
     for (;;) {
       if (this.stopped || !this.canRun(accountId)) return;
-      const batch = this.queue.nextBatch(accountId);
-      if (batch.length === 0) return;
+      paths.clear(); // (a rename that ran changes them)
+      const batch = this.queue.nextBatch(accountId, held);
+      if (batch.length === 0) {
+        if (held.size > 0) this.scheduleRetry(accountId, held.refused);
+        return;
+      }
       this.queue.setInFlight(batch, true);
       let release!: () => void;
       this.batchDone.set(
@@ -1115,9 +1130,50 @@ export class ActionService implements PendingOpsApi {
     }
   }
 
+  /**
+   * These wait for their next try. When the server refused only them, for now, the others go on; without a connection,
+   * or when we ask too much, everything waits.
+   */
+  private later(ops: readonly PendingOp[], err: AppError): Outcome {
+    this.ctx.log.info({ code: err.code, kind: ops[0]!.kind, ops: ops.length }, 'change kept for later');
+    this.queue.noteFailure(ops, err.message, err.code);
+    const { accountId } = ops[0]!;
+    if (err.code !== 'SERVER_REJECTED' || isTooMuch(err.details ?? err.message) || !this.canRun(accountId)) return 'stalled';
+    this.held.get(accountId)!.refuse(ops);
+    return 'done';
+  }
+
+  /** `paths`: what was looked up already. */
+  private placesOf(op: PendingOp, paths: Map<FolderId, string[]>, delimiter: string | null): OpPlaces {
+    const pathOf = (id: FolderId): string[] => {
+      let p = paths.get(id);
+      if (!p) {
+        const f = this.ctx.folders.row(id);
+        paths.set(id, (p = f ? [this.serverPath(f)] : []));
+      }
+      return p;
+    };
+    switch (op.kind) {
+      case 'folderCreate':
+      case 'folderDelete':
+        return { mail: [], folder: [op.p.path], delimiter };
+      case 'folderRename':
+        return { mail: [], folder: [op.p.fromPath, op.p.toPath], delimiter };
+      case 'folderEmpty':
+        return { mail: [], folder: pathOf(op.p.folderId), delimiter };
+      case 'move': {
+        const { srcPath, srcFolderId, destPath, destFolderId } = op.p;
+        const mail = [...(srcPath === undefined ? pathOf(srcFolderId) : [srcPath]), ...(destPath === undefined ? pathOf(destFolderId) : [destPath])];
+        return { mail, folder: [], delimiter };
+      }
+      default:
+        return { mail: pathOf(op.p.folderId), folder: [], delimiter };
+    }
+  }
+
   private scheduleRetry(accountId: string, batch: readonly PendingOp[]): void {
     if (this.stopped || this.retryTimers.has(accountId)) return;
-    const tries = Math.max(1, ...batch.map((o) => o.attempts));
+    const tries = Math.max(1, batch.reduce((n, o) => Math.min(n, o.attempts), Infinity));
     const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (tries - 1));
     const t = setTimeout(() => {
       this.retryTimers.delete(accountId);
@@ -1305,9 +1361,7 @@ export class ActionService implements PendingOpsApi {
     kindOverride?: 'delete',
   ): Outcome {
     if (shouldKeep(err, ops)) {
-      this.ctx.log.info({ code: err.code, ops: ops.length }, 'change kept for later');
-      this.queue.noteFailure(ops, err.message, err.code);
-      return 'stalled';
+      return this.later(ops, err);
     }
     this.ctx.log.warn(
       {
@@ -1467,9 +1521,7 @@ export class ActionService implements PendingOpsApi {
     } catch (e) {
       const err = toAppError(e);
       if (shouldKeep(err, ops)) {
-        this.ctx.log.info({ code: err.code, ops: ops.length }, 'change kept for later');
-        this.queue.noteFailure(ops, err.message, err.code);
-        return 'stalled';
+        return this.later(ops, err);
       }
       this.ctx.log.warn({ code: err.code, ops: ops.length, reason: err.details ?? err.message }, 'a move failed for good');
       this.settleMoves(
@@ -1502,9 +1554,7 @@ export class ActionService implements PendingOpsApi {
         this.queue.persistPayload(op);
       }
     });
-    this.ctx.log.info({ code: later[0]!.error.code, ops: later.length }, 'change kept for later');
-    this.queue.noteFailure(later.map((l) => l.op), later[0]!.error.message, later[0]!.error.code);
-    return 'stalled';
+    return this.later(later.map((l) => l.op), later[0]!.error);
   }
 
   /** The result of these moves is known: the rows, the moves behind them and the History follow it. */
@@ -1990,8 +2040,7 @@ export class ActionService implements PendingOpsApi {
     } catch (e) {
       const err = toAppError(e);
       if (shouldKeep(err, ops)) {
-        this.queue.noteFailure(ops, err.message, err.code);
-        return 'stalled';
+        return this.later(ops, err);
       }
       this.ctx.log.debug({ code: err.code }, 'mark replied refused; dropped');
     }

@@ -38,6 +38,8 @@ export interface FolderOpsHost {
   withRetry<T>(fn: () => Promise<T>): Promise<T>;
   /** The folder is going away: put mail back that is on its way into it, and let moves out of it remember the path. */
   leaveFolder(folder: FolderRow): void;
+  /** Keep this change for later: 'done' = go on with the others, 'stalled' = everything waits. */
+  later(ops: readonly FolderOp[], err: AppError): FolderOutcome;
   /** `requireOk` of the action service: a `false` answer from imapflow becomes an error. */
   requireOk(c: unknown, result: unknown, what: string): void;
   kick(accountId: string): void;
@@ -388,9 +390,7 @@ export class FolderOps {
 
   private failed(accountId: string, op: FolderOp, err: AppError): FolderOutcome {
     if (shouldKeep(err, [op])) {
-      this.ctx.log.info({ code: err.code, kind: op.kind }, 'folder change kept for later');
-      this.queue.noteFailure([op], err.message, err.code);
-      return 'stalled';
+      return this.host.later([op], err);
     }
     this.ctx.log.warn({ code: err.code, kind: op.kind }, 'server refused a folder change; undoing');
     this.refused(accountId, op, err);

@@ -740,6 +740,113 @@ describe('Empty Trash next to moves that are not over', () => {
   });
 });
 
+describe('the server says "not now" to one change', () => {
+  const to = (path: string) => (p: { attributes?: { value?: unknown }[] }) => p.attributes?.[1]?.value === path;
+  const flag = (path: string, subject: string) => act([idOf(path, subject)], { type: 'flag', flagged: true });
+  const tried = () =>
+    waitFor('nothing is on its way', async () => {
+      await h!.engine.actions.flush(acc);
+      return h!.engine.actions.queue.forAccount(acc).every((o) => !o.inFlight) && h!.engine.actions.queue.forAccount(acc).some((o) => o.attempts > 0);
+    });
+
+  it('changes of other mails and folders go on; later changes of the same mail wait, in their order', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Projects: [mail('Three')], Trash: [mail('Old')] } });
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Trash') });
+    await offline();
+    const one = idOf('INBOX', 'One');
+    await act([one], { type: 'delete' });
+    await flag('Trash', 'One');
+    await act([idOf('INBOX', 'Two')], { type: 'move', destFolderId: folder('Archive') });
+    await flag('Projects', 'Three');
+    await call('folders.empty', { folderId: folder('Trash') });
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await online();
+    await tried();
+    expect(on('Archive')).toEqual(['Two']);
+    expect(flagsOn('Projects', 'Three')).toContain('\\Flagged');
+    expect(flagsOn('INBOX', 'One')).not.toContain('\\Flagged');
+    expect(on('Trash')).toEqual(['Old']);
+    expect(exists('Fresh')).toBe(false); // changes of folders keep their order
+    expect(h!.engine.actions.queue.forAccount(acc).map((o) => o.kind)).toEqual(['move', 'flag', 'folderEmpty', 'folderCreate']);
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Trash'), exists('Fresh')]).toEqual([[], [], true]);
+  });
+
+  it('a folder that cannot be emptied now: mail for it and folder changes wait, the rest goes on', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Trash: [mail('Old')] } });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await offline();
+    await call('folders.empty', { folderId: folder('Trash') });
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    await act([idOf('INBOX', 'Two')], { type: 'move', destFolderId: folder('Archive') });
+    await online();
+    await tried();
+    expect([on('INBOX'), on('Archive'), on('Trash'), exists('Fresh')]).toEqual([['One'], ['Two'], ['Old'], false]);
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Trash'), on('Fresh')]).toEqual([[], [], ['One']]);
+  });
+
+  it('a folder is not deleted while mail that has to come out of it waits', async () => {
+    await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')] } });
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Archive') });
+    await offline();
+    await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await call('folders.delete', { folderId: folder('Projects') });
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await online();
+    await tried();
+    expect([on('Projects'), on('Trash')]).toEqual([['One'], ['Two']]);
+    server!.allowCommands();
+    await sent();
+    expect([on('Archive'), exists('Projects')]).toEqual([['One'], false]);
+  });
+
+  it('a second mail that is the same in everything waits too', async () => {
+    const twin = mail('Twin');
+    await boot({ inbox: [twin, twin], plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.rejectNext(['UID COPY'], { code: 'INUSE', times: 1 });
+    await offline();
+    for (const m of rows('INBOX')) await act([m.id], { type: 'move', destFolderId: folder('Projects') });
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Projects')]).toEqual([[], ['Twin', 'Twin']]);
+  });
+
+  it('too many requests: nothing else is sent for a while', async () => {
+    await boot({ inbox: [mail('One')], folders: { Projects: [mail('Three')] } });
+    server!.rejectNext(['UID MOVE'], { code: 'THROTTLED', times: 1000 });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await flag('Projects', 'Three');
+    await online();
+    await tried();
+    expect(flagsOn('Projects', 'Three')).not.toContain('\\Flagged');
+  });
+
+  it('many of the same kind: after two refusals the rest of them is not tried now', async () => {
+    await boot({ inbox: Array.from({ length: 5 }, (_, i) => mail(`M${i}`)), folders: { Projects: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, before: () => asked++ });
+    await offline();
+    // (A flag in between, so every move is a batch of its own.)
+    for (let i = 0; i < 5; i++) {
+      await act([idOf('INBOX', `M${i}`)], { type: 'delete' });
+      await act([idOf('Projects', 'Three')], { type: 'flag', flagged: i % 2 === 0 });
+      if (i < 4) h!.engine.actions.queue.addRaw(acc, 'replied', { msgId: idOf('Projects', 'Three'), mid: '<Three@x>', folderId: folder('Projects'), flag: '\\Answered' });
+    }
+    (h!.engine.actions as unknown as { flush(a: string): Promise<void> }).flush = () => Promise.resolve();
+    await online();
+    delete (h!.engine.actions as unknown as { flush?: unknown }).flush;
+    asked = 0;
+    await h!.engine.actions.flush(acc);
+    expect(asked).toBe(2);
+    expect(flagsOn('Projects', 'Three')).toContain('\\Answered');
+  });
+});
+
 describe('a mail with a move that waits', () => {
   /** The server is there, but it moves nothing for now. */
   const busy = () => server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000 });

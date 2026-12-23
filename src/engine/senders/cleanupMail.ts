@@ -116,6 +116,11 @@ export class CleanupMail {
       shared.set(key, best);
     }
     let items = [...single, ...shared.values()].filter((i) => i.role !== 'flagged');
+    // First, so that the newest mail is the one the user was shown, not one that came in since.
+    if (f.asOf !== undefined) {
+      const late = this.addedAfter(address, f.asOf);
+      if (late.size > 0) items = items.filter((i) => !late.has(`${i.accountId}\n${this.keyOf(i)}`));
+    }
     if (f.keepNewest) {
       const newest = new Map<AccountId, CleanItem>();
       for (const i of items) {
@@ -127,10 +132,6 @@ export class CleanupMail {
     }
     if (f.sinceMs !== undefined) items = items.filter((i) => i.dateMs >= f.sinceMs!);
     if (f.arrivedUntilMs !== undefined) items = items.filter((i) => i.internalMs <= f.arrivedUntilMs!);
-    if (f.asOf !== undefined) {
-      const late = this.addedAfter(address, f.asOf);
-      if (late.size > 0) items = items.filter((i) => !late.has(`${i.accountId}\n${this.keyOf(i)}`));
-    }
     return { movable: items.filter((i) => i.kept === null), kept: items.filter((i) => i.kept !== null) };
   }
 

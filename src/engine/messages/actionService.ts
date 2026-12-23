@@ -384,7 +384,7 @@ export class ActionService implements PendingOpsApi {
       const row = this.ctx.messages.row(id);
       if (opts.accept && (!row || row.flag_deleted === 1 || !opts.accept(row))) {
         skipped++;
-      } else if (row && row.flag_deleted !== 1 && this.ctx.drafts?.isLocalDraft(row.id)) {
+      } else if (row && row.flag_deleted !== 1 && row.flag_draft === 1 && this.ctx.drafts?.isLocalDraft(row.id)) {
         // A draft that is not on the server yet: delete forgets it; nothing else can be done with it.
         if (action.type === 'delete' || action.type === 'deletePermanent') {
           await this.ctx.drafts.discardRow(row.id);
@@ -725,7 +725,9 @@ export class ActionService implements PendingOpsApi {
           }
           plan.push({ entry, dest });
         } catch (e) {
-          failed.push({ id: original.id, error: toAppError(e) });
+          // A refusal is about this message. Anything else (the database) undoes the whole part.
+          if (!(e instanceof AppException)) throw e;
+          failed.push({ id: original.id, error: e.appError });
         }
       }
 

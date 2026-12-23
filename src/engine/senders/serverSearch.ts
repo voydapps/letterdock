@@ -5,7 +5,7 @@ import type { AccountId, CleanupServerRes, FolderId } from '../../shared/ipc';
 import { toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import { uidsAreValid } from '../imap/findByMessageId';
+import { searchUids, uidsAreValid } from '../imap/findByMessageId';
 import { fetchedToHeader } from '../imap/parse';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, FETCH_BATCH } from '../imap/syncDiff';
@@ -71,12 +71,10 @@ export class ServerSearch {
   ): Promise<{ found: number; more: boolean }> {
     const mb = await c.mailboxOpen(this.ctx.pendingOps?.serverPath?.(folder) ?? folder.path, { readOnly: true });
     if (mb.exists === 0) return { found: 0, more: false };
-    // Gmail's All Mail is never synced; every other folder is, and a rebuilt one waits for its sync.
-    const synced = !(folder.role === 'all' && this.gmail().has(folder.account_id));
-    if (!uidsAreValid(this.ctx, folder, Number(mb.uidValidity), synced)) return { found: 0, more: false };
+    if (!uidsAreValid(this.ctx, folder, Number(mb.uidValidity))) return { found: 0, more: false };
     const uids = new Set<number>();
     for (const address of wanted) {
-      for (const u of (await c.search({ from: address }, { uid: true })) || []) uids.add(u);
+      for (const u of await searchUids(c, { from: address })) uids.add(u);
     }
     const missing = [...uids].filter((u) => this.ctx.messages.idAt(folder.id, u) === null).sort((a, b) => b - a);
     let found = 0;

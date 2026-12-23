@@ -444,7 +444,7 @@ export class FolderOps {
         this.finish(op);
         const row = this.ctx.folders.row(op.p.folderId);
         if (row) {
-          const ids = this.stillIn(row.id, op.p.ids);
+          const ids = this.stillHidden(row.id, op.p.ids);
           this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
           this.ctx.folders.recomputeCounts(row.id);
           this.ctx.hub.changed({ folderIds: [row.id], added: ids });
@@ -600,9 +600,15 @@ export class FolderOps {
     return 'done';
   }
 
-  /** Of these remembered ids, the ones that are in this folder. (The id of a deleted row can be another mail's now.) */
-  private stillIn(folderId: number, ids: readonly number[]): number[] {
-    return ids.filter((id) => this.ctx.messages.row(id)?.folder_id === folderId);
+  /**
+   * Of the rows that Empty Trash hid, the ones that are still hidden in this folder. (The id of a deleted row can be
+   * another mail's by now; that one is not hidden.)
+   */
+  private stillHidden(folderId: number, ids: readonly number[]): number[] {
+    return ids.filter((id) => {
+      const r = this.ctx.messages.row(id);
+      return r?.folder_id === folderId && r.flag_deleted === 1;
+    });
   }
 
   private async execEmpty(accountId: string, op: FolderEmptyOp): Promise<FolderOutcome> {
@@ -618,25 +624,25 @@ export class FolderOps {
         const mb = await c.mailboxOpen(path);
         if (mb.exists === 0) return true;
         // Mail that came into the folder after the user emptied it stays.
-        const mine = this.stillIn(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid);
-        const { uv, next } = op.p;
-        if (uv != null && Number(mb.uidValidity) !== uv) {
+        const { next } = op.p;
+        const uv = op.p.uv ?? this.ctx.folders.syncState(row.id)?.uidvalidity ?? null;
+        if (uv !== null && Number(mb.uidValidity) !== uv) {
           throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Look at it, then empty it again.');
         }
         const all = await c.search({ all: true }, { uid: true });
         this.host.requireOk(c, all, 'request');
-        const hidden = new Set(mine);
-        // Neither does mail go that the user took out before, when the server refused that move: it is shown again.
-        const emptied = new Set(op.p.ids);
-        const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0 && !emptied.has(r.id)).map((r) => r.uid));
-        const uids = (all || []).filter((u) => hidden.has(u) || ((next == null || u < next) && !shown.has(u)));
+        const hidden = new Set(this.stillHidden(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid));
+        // Neither does mail go that is shown here: the user took it out before, and the server refused that move.
+        const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0).map((r) => r.uid));
+        // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
+        const uids = (all || []).filter((u) => hidden.has(u) || (next != null && u < next && !shown.has(u)));
         for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),
     );
     this.finish(op);
     // The hidden rows are really gone now. Mail that arrived meanwhile stays until the next sync.
-    const ids = this.stillIn(row.id, op.p.ids);
+    const ids = this.stillHidden(row.id, op.p.ids);
     this.ctx.messages.deleteMany(ids);
     this.ctx.folders.recomputeCounts(row.id);
     this.ctx.hub.changed({ folderIds: [row.id], removed: ids });

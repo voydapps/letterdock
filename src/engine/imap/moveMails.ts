@@ -354,18 +354,20 @@ export async function moveMails<T extends MoveItem>(
     await openBox(c, o.from);
   }
 
-  /** Look in the target folder: first in what came after the mark, then in all of it. */
+  /**
+   * Look in the target folder. When a command went out, the mail can only be behind the mark: one before it that looks
+   * the same was there already. All of the folder counts only when there is no mark, or the folder was rebuilt since.
+   */
   async function inTarget<I extends MoveItem>(items: readonly I[]): Promise<Map<I, Hit>> {
     const out = new Map<I, Hit>();
     const dest = await openBox(c, o.to, true);
     if (!dest) return out;
     res.destUv = Number(dest.uidValidity);
-    const next = items.reduce<number | null>((n, i) => (i.sent?.next != null && i.sent.uv === res.destUv ? Math.min(n ?? i.sent.next, i.sent.next) : n), null);
-    if (next !== null && next > 1) for (const [i, hit] of await findMails(c, items.filter((i) => i.sent), next)) out.set(i, hit);
+    const marked = items.filter((i) => i.sent?.next != null && i.sent.uv === res.destUv);
+    const next = marked.reduce((n, i) => Math.min(n, i.sent!.next!), Infinity);
+    for (const [i, hit] of await findMails(c, marked, next)) out.set(i, hit);
     const used = new Set([...out.values()].map((v) => v.uid));
-    for (const [i, hit] of await findMails(c, items.filter((i) => !out.has(i)))) {
-      if (!used.has(hit.uid) && !hit.otherSize) out.set(i, hit);
-    }
+    for (const [i, hit] of await findMails(c, items.filter((i) => !marked.includes(i)))) if (!used.has(hit.uid) && !hit.otherSize) out.set(i, hit);
     return out;
   }
 

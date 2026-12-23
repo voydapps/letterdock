@@ -325,13 +325,14 @@ export class PendingQueue {
 
   /**
    * Message ids whose flags are ahead of the server (a sync must not overwrite them): a queued flag
-   * change, a queued delete, and the hidden copies of a mail that moves to Trash.
+   * change, a queued delete, the hidden copies of a mail that moves to Trash, and what Empty Trash hid.
    */
   messageIdsWithFlagOps(accountId: string): Set<number> {
     const s = new Set<number>();
     for (const op of this.ops.get(accountId) ?? []) {
       if (op.kind === 'flag' || op.kind === 'delete') s.add(op.p.msgId);
       else if (op.kind === 'move') for (const c of op.p.copies ?? []) s.add(c.id);
+      else if (op.kind === 'folderEmpty') for (const id of op.p.ids) s.add(id);
     }
     return s;
   }

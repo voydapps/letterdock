@@ -425,6 +425,19 @@ describe('nothing is deleted for good by surprise', () => {
     expect(here('Trash')).toEqual(['Later']);
   });
 
+  it('a server that can only copy: an older mail in Trash that is the same is not taken for the copy', async () => {
+    const same = mail('Same');
+    await boot({ inbox: [same], folders: { Trash: [same] }, plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.dropOnCommands(['UID COPY']);
+    await act([idOf('INBOX', 'Same')], { type: 'delete' });
+    await waitFor('the command went out', () => h!.engine.ctx.db.prepare("SELECT 1 FROM pending_op WHERE payload_json LIKE '%\"sent\"%' AND attempts > 0").get() !== undefined);
+    server!.allowCommands();
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['Same', 'Same']]);
+    await waitFor('here too', () => here('Trash').length === 2);
+  });
+
   it('a permanent delete behind a move that is refused does not happen, and the mail is shown again', async () => {
     await boot({ inbox: [mail('One')] });
     await offline();
@@ -652,6 +665,57 @@ describe('Empty Trash next to moves that are not over', () => {
     await sync('INBOX');
     expect(here('INBOX')).toEqual(['One', 'Stays']);
     rowsAreTrue('INBOX');
+  });
+
+  it.each<[string, (p: Record<string, unknown>) => object]>([
+    ['queued by 0.6.20', ({ folderId, ids }) => ({ folderId, ids })],
+    ['of a folder whose numbers were not known yet', (p) => ({ ...p, next: null })],
+  ])('an Empty Trash %s deletes only what was hidden here', async (_, change) => {
+    await boot({ folders: { Trash: [mail('Gone')] } });
+    await offline();
+    await empty();
+    server!.deliver('Trash', mail('Unseen'));
+    const { db } = h!.engine.ctx;
+    const op = h!.engine.actions.queue.folderOps(acc)[0]!;
+    op.p = change(op.p as never) as never;
+    db.prepare('UPDATE pending_op SET payload_json = ? WHERE id = ?').run(JSON.stringify(op.p), op.id);
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['Unseen']);
+    await sync('Trash');
+    expect(here('Trash')).toEqual(['Unseen']);
+  });
+
+  it('an old Empty Trash does nothing in a folder that was rebuilt since', async () => {
+    await boot({ folders: { Trash: [mail('One')] } });
+    await offline();
+    await empty();
+    const op = h!.engine.actions.queue.folderOps(acc)[0]!;
+    const { folderId, ids } = op.p as { folderId: number; ids: number[] };
+    op.p = { folderId, ids } as never;
+    server!.resetMailbox('Trash', [mail('Other')]);
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['Other']);
+  });
+
+  it.each([true, false])('the row number of a hidden mail was given to a new one: that one is not deleted (CONDSTORE: %s)', async (condstore) => {
+    await boot({ folders: { Trash: [mail('Gone')] }, plugins: DEFAULT_PLUGINS.filter((p) => condstore || p !== 'CONDSTORE') });
+    const id = idOf('Trash', 'Gone');
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await empty();
+    await sync('Trash');
+    expect(here('Trash')).toEqual([]); // still hidden, although the server has it
+    const box = server!.mailbox('Trash');
+    [...server!.raw.connections][0]!.expungeSpecificMessages(box, () => true);
+    await sync('Trash');
+    server!.deliver('Trash', mail('New'));
+    await sync('Trash');
+    expect(idOf('Trash', 'New')).toBe(id);
+    server!.allowCommands();
+    await sent();
+    expect(on('Trash')).toEqual(['New']);
+    expect(here('Trash')).toEqual(['New']);
   });
 
   it('the folder it was going to is gone from the server: the mail is shown again', async () => {

@@ -45,7 +45,7 @@ import { describe, it } from 'vitest';
 import { openDatabase, type Db } from '../../src/engine/db/connection';
 import { AccountRepo } from '../../src/engine/db/repos/accountRepo';
 import { MessageRepo, type HeaderInput } from '../../src/engine/db/repos/messageRepo';
-import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
+import { LATEST_VERSION } from '../../src/engine/db/migrations';
 import type { Address } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';

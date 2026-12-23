@@ -168,6 +168,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const unsubscribe = new UnsubscribeService(ctx, messages, compose, actions);
   ctx.light = {
     async onNewMail(folder, res) {
+      if (res.kind === 'initial') pinMute.markAgain(res.added);
       if (res.kind !== 'incremental' || res.added.length === 0) return;
       // A reply in a conversation with snoozed messages brings them back at once.
       if (snooze.hasSnoozed()) {
@@ -456,6 +457,7 @@ export function createEngine(opts: EngineOptions): Engine {
           }
           ctx.hub.touchCounts(); // the renderer gets the stored numbers either way
         } catch (e) {
+          noteDbError(e);
           ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'recomputing folder counts failed');
         }
       });

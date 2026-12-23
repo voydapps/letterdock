@@ -138,7 +138,7 @@ export class MessageService {
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
     // Mail that could not be read completely gets another try, until it failed too often.
     if (cached && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
-      this.ctx.messages.touchBody(id, this.ctx.now()); // "last opened" for the cache cleanup
+      this.opened(id);
       return Promise.resolve(this.buildBody(row, false, cached));
     }
     const running = this.inflight.get(id);
@@ -148,7 +148,7 @@ export class MessageService {
         // The background download is fetching this one right now: wait for it (one download), and
         // then count it as opened.
         return running.promise.then((b) => {
-          this.ctx.messages.touchBody(id, this.ctx.now());
+          this.opened(id);
           return b;
         });
       }
@@ -156,6 +156,15 @@ export class MessageService {
       running.aborted = true;
     }
     return this.startFetch(row, 'user').promise;
+  }
+
+  /** "Last opened" for the cache cleanup. Never a reason not to show the message (full disk). */
+  private opened(id: MessageId): void {
+    try {
+      this.ctx.messages.touchBody(id, this.ctx.now());
+    } catch (e) {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not store when a message was opened');
+    }
   }
 
   private startFetch(row: MessageRow, lane: Priority): Fetching {

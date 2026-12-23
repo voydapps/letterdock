@@ -3,7 +3,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MessageBody } from '../../src/shared/ipc';
 import { createHarness, REAL_PARSE_WORKER, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
@@ -139,6 +139,12 @@ it('a full disk: the message is shown with a notice, and saved when there is spa
   db.pragma('max_page_count = 1073741823');
   expect((await open(id)).notice).toBeUndefined();
   expect(row(id)).toMatchObject({ body_state: 'cached', body_tries: 0 });
+  // A message that is stored already opens too, although "last opened" cannot be written.
+  const full = vi.spyOn(h!.engine.ctx.messages, 'touchBody').mockImplementation(() => {
+    throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+  });
+  expect((await open(id)).html).toContain('Read me');
+  expect(full).toHaveBeenCalled();
 });
 
 it('.eml files: a stuck or too deep one opens with its headers and text', async () => {

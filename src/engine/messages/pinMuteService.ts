@@ -232,6 +232,18 @@ export class PinMuteService {
 
   // ---------- new mail ----------
 
+  /** A folder was downloaded again (new database, folder rebuilt): show the mark on muted mail again. */
+  markAgain(ids: MessageId[]): void {
+    if (this.mutedCount === 0 || ids.length === 0) return;
+    this.ctx.db
+      .prepare(
+        `UPDATE message SET muted = 1 WHERE id IN (SELECT value FROM json_each(?))
+           AND EXISTS (SELECT 1 FROM muted_threads u WHERE u.account_id = message.account_id AND u.thread_key = message.thread_id)`,
+      )
+      .run(JSON.stringify(ids));
+    this.ctx.hub.changed({ updated: ids });
+  }
+
   /**
    * After a sync stored new mail (after the rules): new messages of a muted conversation that are in
    * the Inbox are flagged and archived. Nothing runs while no conversation is muted.

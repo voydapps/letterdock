@@ -90,6 +90,22 @@ describe('EngineHost.shutdown', () => {
     expect(children).toHaveLength(1);
   });
 
+  it('a second shutdown joins the first: the engine is not cut off in the middle', async () => {
+    const h = make();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = h.shutdown(10_000); // the engine needs a while
+    await vi.advanceTimersByTimeAsync(100);
+    const second = h.shutdown(3000);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(children[0]!.killed).toBe(0);
+    expect(children[0]!.sent.filter((m) => m.ch === 'engine.shutdown')).toHaveLength(1);
+    const { id } = children[0]!.sent.at(-1)!;
+    children[0]!.emit('message', { t: 'res', id, ok: true, v: null });
+    await vi.advanceTimersByTimeAsync(0);
+    await Promise.all([first, second]);
+    expect(children[0]!.killed).toBe(1);
+  });
+
   it('requests that are still open get an answer', async () => {
     const h = make();
     children[0]!.answers.add('engine.shutdown');

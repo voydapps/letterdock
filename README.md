@@ -49,6 +49,8 @@ Get the latest installer from the [Releases page](https://github.com/voydapps/le
 
 The installer is not code-signed yet. Windows SmartScreen may show "Windows protected your PC". This is expected. Click **More info**, then **Run anyway**.
 
+Going back to an older version is not supported.
+
 ## Gmail: use an app password
 
 Gmail does not accept your normal password in desktop mail apps. Use an app password instead:

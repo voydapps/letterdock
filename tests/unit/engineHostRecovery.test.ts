@@ -54,6 +54,8 @@ const { EngineHost, SLOW_START_MS } = await import('../../src/main/engineHost');
 const events: string[] = [];
 const problems: { p: DbProblem; running: boolean }[] = [];
 let answer: Decision = { action: 'quit' };
+/** Instead of `answer`: a question that stays on screen. */
+let ask: (() => Promise<Decision>) | null = null;
 let host: InstanceType<typeof EngineHost>;
 const fatal = vi.fn();
 const slowStart = vi.fn();
@@ -68,7 +70,7 @@ function start(): void {
     onFatal: fatal,
     onDbProblem: async (p, running) => {
       problems.push({ p, running });
-      return answer;
+      return ask ? ask() : answer;
     },
     onSlowStart: slowStart,
     onRepaired: repaired,
@@ -89,6 +91,7 @@ beforeEach(() => {
   events.length = 0;
   problems.length = 0;
   answer = { action: 'quit' };
+  ask = null;
   fatal.mockReset();
   slowStart.mockReset();
   repaired.mockReset();
@@ -265,5 +268,43 @@ describe('start', () => {
     await pass(100);
     expect(FakeChild.all).toHaveLength(2);
     expect(FakeChild.all[1]!.init!.recovery).toBe('repair');
+  });
+
+  it('the engine dies while the question is on screen: after "Later" the user is asked again, not left without an engine', async () => {
+    let choose!: (d: Decision) => void;
+    ask = () => new Promise((r) => (choose = r));
+    FakeChild.script = [() => ({}), dbError('corrupt')];
+    start();
+    await pass(100);
+    FakeChild.all[0]!.ask('engine.dbProblem', { kind: 'corrupt', detail: 'page 3' });
+    await pass(100);
+    FakeChild.all[0]!.kill();
+    await pass(5000); // the restarted engine cannot open the database
+    expect(FakeChild.all).toHaveLength(2);
+    expect(problems).toHaveLength(1);
+    ask = null;
+    answer = { action: 'recover', recovery: 'repair' };
+    choose({ action: 'later' });
+    await pass(100);
+    expect(problems).toHaveLength(2);
+    expect(problems[1]).toMatchObject({ running: false, p: { kind: 'corrupt', detail: 'why' } });
+    expect(FakeChild.all[2]!.init!.recovery).toBe('repair');
+  });
+
+  it('"Later" with an engine that is up again asks nothing more', async () => {
+    let choose!: (d: Decision) => void;
+    ask = () => new Promise((r) => (choose = r));
+    start();
+    await pass(100);
+    FakeChild.all[0]!.ask('engine.dbProblem', { kind: 'corrupt', detail: 'page 3' });
+    await pass(100);
+    FakeChild.all[0]!.kill();
+    await pass(5000);
+    FakeChild.all[1]!.ask('engine.dbProblem', { kind: 'corrupt', detail: 'page 3' });
+    await pass(100);
+    choose({ action: 'later' });
+    await pass(100);
+    expect(problems).toHaveLength(1);
+    expect(FakeChild.all).toHaveLength(2);
   });
 });

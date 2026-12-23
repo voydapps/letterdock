@@ -402,6 +402,7 @@ export class AccountService {
       .all(accountId) as { raw_path: string }[];
     for (const f of outboxFiles) await rm(f.raw_path, { force: true }).catch(() => undefined);
     const ids = this.ctx.messages.idsForAccount(accountId);
+    this.ctx.onAccountRemoving?.(accountId);
     longTask('remove account', () => {
       this.ctx.accounts.remove(accountId); // cascades folders, messages, bodies, attachments
       this.ctx.messages.ftsDeleteMany(ids);

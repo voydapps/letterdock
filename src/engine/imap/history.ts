@@ -10,7 +10,7 @@ import type { FolderRow } from '../db/repos/folderRepo';
 import { attachmentDir } from '../messages/bodyCache';
 import { fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, FETCH_BATCH } from './syncDiff';
-import { addSnippets, fetchHeaders, learnContacts } from './syncFolder';
+import { addSnippets, answered, fetchHeaders, learnContacts } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** Most messages one widening fetches per folder (a very large window continues with "load older"). */
@@ -90,7 +90,7 @@ export async function widenFolder(
   if (Number(mb.uidValidity) !== state.uidvalidity) return 0; // a normal sync rebuilds the folder
   const oldest = state.oldestSyncedUid;
   const since = new Date(ctx.now() - syncDays * DAY_MS);
-  const found = ((await client.search({ since }, { uid: true })) || []).filter((u) => u < oldest);
+  const found = answered(await client.search({ since }, { uid: true })).filter((u) => u < oldest);
   const picks = [...found].sort((a, b) => b - a).slice(0, WIDEN_MAX_PER_FOLDER);
   let fetched = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {

@@ -3,7 +3,7 @@
 // time, in small steps with pauses, so the engine always answers.
 import Database from 'better-sqlite3';
 import type { EngineContext } from './context';
-import { backupSteps, listBackups } from './db/backup';
+import { backupSteps, clearRemovedAccounts, listBackups, noteRemovedAccount, removedAccounts } from './db/backup';
 import type { Db } from './db/connection';
 import { isCorrupt, noteDbError } from './db/dbErrors';
 import { longTask } from './longTask';
@@ -121,6 +121,8 @@ export class Housekeeping {
     } catch (e) {
       noteDbError(e);
     }
+    // An account was removed, and the app ended before the backups with its data were replaced.
+    this.replaceBackups ||= removedAccounts(this.ctx.dataDir).length > 0;
     this.look(FIRST_LOOK_MS);
   }
 
@@ -207,6 +209,16 @@ export class Housekeeping {
     }
   }
 
+  /** Before the account goes: also a stop right after it must not leave its data in the backups. */
+  accountRemoving(accountId: string): void {
+    if (!this.opts.dbFile) return;
+    try {
+      noteRemovedAccount(this.ctx.dataDir, accountId);
+    } catch (e) {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not write down that the backups must be replaced');
+    }
+  }
+
   /** An account was removed: new backups without it, and the old ones go. */
   accountRemoved(): void {
     this.replaceBackups = true;
@@ -242,7 +254,10 @@ export class Housekeeping {
           return;
         }
       }
-      if (replaceAll) this.replaceBackups = false;
+      if (replaceAll) {
+        this.replaceBackups = false;
+        clearRemovedAccounts(this.ctx.dataDir);
+      }
     } finally {
       src.close();
     }

@@ -1,7 +1,7 @@
 // Backups of the part of the mail database that cannot be downloaded again (see essentials.ts), in
 // <data>/backups. One is made before every database update and about once a week; the newest three are
 // kept. A copy is written under a temporary name, checked, and only then counts as a backup.
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { Db } from './connection';
@@ -44,6 +44,30 @@ export function listBackups(dataDir: string): BackupFile[] {
     out.push({ path: join(backupDir(dataDir), name), at: new Date(y, mo - 1, d, h, mi, s).getTime() });
   }
   return out.sort((a, b) => b.at - a.at);
+}
+
+/**
+ * "The backups still hold accounts that were removed": a small file next to them, so it also survives a
+ * restart and a damaged database. It is written before the account goes and removed when every backup is new.
+ */
+const removedFile = (dataDir: string) => join(backupDir(dataDir), 'removed-accounts.json');
+
+export function removedAccounts(dataDir: string): string[] {
+  try {
+    const ids: unknown = JSON.parse(readFileSync(removedFile(dataDir), 'utf8'));
+    return Array.isArray(ids) ? ids.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function noteRemovedAccount(dataDir: string, accountId: string): void {
+  if (listBackups(dataDir).length === 0) return; // no backup, nothing to replace
+  writeFileSync(removedFile(dataDir), JSON.stringify([...new Set([...removedAccounts(dataDir), accountId])]), { flush: true });
+}
+
+export function clearRemovedAccounts(dataDir: string): void {
+  rmSync(removedFile(dataDir), { force: true });
 }
 
 function removeDb(path: string): void {

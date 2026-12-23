@@ -14,6 +14,14 @@ const KEPT_KV = ['contacts.backfill'];
 /** Waiting changes that can be repeated safely. Permanent deletes are left out: the user can do them again. */
 const KEPT_OPS = ['flag', 'move', 'replied', 'folderCreate', 'folderRename'];
 
+/**
+ * Notes in the kv table of a repaired database, written before it is used, so they survive a stop at any
+ * later point. SUMMARY: what the repair kept (shown to the user once). LOOSE: files of unsent mail without
+ * a row are not moved aside yet; until then nothing may delete them.
+ */
+export const REPAIR_SUMMARY_KEY = 'repair.summary';
+export const REPAIR_LOOSE_KEY = 'repair.loose';
+
 export interface CopyOptions {
   /** Also copy changes that wait for the server (only from the live database: old ones are out of date). */
   pendingOps: boolean;

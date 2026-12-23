@@ -2,6 +2,7 @@
 // What the user sees of a message that may have been sent, of a damaged one, and while Letterdock closes.
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { statusOf } from '../../src/renderer/src/features/outbox/OutboxPane';
+import { showClosing } from '../../src/renderer/src/lib/hooks';
 import { rightItems } from '../../src/renderer/src/lib/statusBar';
 import { handleOutboxEvent } from '../../src/renderer/src/store/outbox';
 import { useToasts } from '../../src/renderer/src/store/toasts';
@@ -21,6 +22,18 @@ const item = (over: Partial<OutboxItem> = {}): OutboxItem => ({
 beforeEach(() => {
   useToasts.setState({ items: [] });
   vi.stubGlobal('api', { invoke: async () => ({ ok: true, value: [] }), on: () => () => undefined });
+});
+
+describe('while Letterdock closes', () => {
+  it('one notice that follows what happens, and goes when the user keeps the app open', () => {
+    const texts = () => useToasts.getState().items.map((t) => t.message);
+    showClosing(2, false);
+    expect(texts()).toEqual(['Sending 2 messages. Letterdock closes right after that.']);
+    showClosing(0, true);
+    expect(texts()).toEqual(['Letterdock is closing...']);
+    showClosing(0, false);
+    expect(texts()).toEqual([]);
+  });
 });
 
 describe('a message that may have been sent', () => {

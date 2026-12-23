@@ -150,6 +150,25 @@ describe('Housekeeping', () => {
     await x.hk.stop();
   });
 
+  it('... also when the app is closed right after the removal', async () => {
+    const x = withFile();
+    x.hk.start();
+    await x.hk.runDue();
+    x.hk.accountRemoving('acc-2');
+    await x.hk.stop();
+    x.later(60_000);
+    const again = new Housekeeping(x.ctx, { dbFile: x.dbFile });
+    again.start();
+    await again.runDue();
+    const b = listBackups(x.dataDir);
+    expect(b).toHaveLength(1);
+    expect(b[0]!.at).toBe(x.ctx.now());
+    x.later(60_000);
+    await again.runDue(); // done: not again and again
+    expect(listBackups(x.dataDir)[0]!.at).toBe(b[0]!.at);
+    await again.stop();
+  });
+
   it('checks the database sooner after the app was killed, and reports damage', async () => {
     const x = withFile();
     x.hk.start();

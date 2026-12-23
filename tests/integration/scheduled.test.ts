@@ -590,6 +590,7 @@ describe('damaged data', () => {
     await recheck(c);
     await waitFor('the good one left', () => smtp!.mails.length === 1);
     expect(smtp!.mails[0]!.parsed.subject).toBe('fine');
+    await waitFor('its row is gone', async () => (await listAll(c)).length === 2);
     const left = await listAll(c);
     expect(left.map((i) => i.status)).toEqual(['failed', 'failed']);
     expect(left[0]!.lastError).toMatch(/damaged/);

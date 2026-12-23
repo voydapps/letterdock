@@ -112,7 +112,7 @@ export class AppTray {
   }
 
   private refreshTooltip(): void {
-    if (this.available) this.tray!.setToolTip(this.closing ? 'Letterdock - sending, then closing' : trayTooltip(this.unread));
+    if (this.available) this.tray!.setToolTip(this.closing ? 'Letterdock is closing' : trayTooltip(this.unread));
   }
 
   /** Show (or hide) the red unread dot. The tooltip is not touched. */

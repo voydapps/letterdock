@@ -287,7 +287,7 @@ describe('one growing toast', () => {
     const t = await setup();
     answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });
     await act(async () => t.undo.undoWithToken('v-1'));
-    expect(t.text()).toBe('Nothing to restore. The messages are where they were before.');
+    expect(t.text()).toBe('Nothing to restore. Your mail is where it was before.');
     expect(t.toasts.getState().items).toEqual([]);
   });
 
@@ -297,9 +297,47 @@ describe('one growing toast', () => {
     answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });
     await t.click(t.button()!);
     await t.tick(0);
-    expect(t.text()).toBe('Nothing to restore. The messages are where they were before.');
+    expect(t.text()).toBe('Nothing to restore. Your mail is where it was before.');
     expect(t.toasts.getState().items).toEqual([]);
     expect(t.undo.useUndo.getState().steps).toEqual([]);
+  });
+
+  it.each([
+    [{ unsure: 1, still: 1 }, 'delete', 'It is still in Trash.'],
+    [{ unsure: 1, still: 1 }, 'archive', 'It is still where it was moved to.'],
+    [{ unsure: 1, maybe: 1 }, 'delete', 'It may still be in Trash. Please look there.'],
+    [{ gone: 1 }, 'delete', 'It is no longer in Trash.'],
+    [{ unsure: 1 }, 'delete', 'It could not be checked yet.'],
+    [{ later: 1 }, 'delete', null],
+  ] as const)('one message, not back (%o, %s)', async (what, kind, words) => {
+    const t = await setup();
+    expect(
+      t.undo.restoreWords({ asked: 1, restored: 0, ...what, notTrash: kind !== 'delete' }),
+    ).toBe(
+      words
+        ? `The message was not restored. ${words}`
+        : 'The message can be restored when you are online.',
+    );
+  });
+
+  it('one message that the server refuses to put back', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('1 message restored.');
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'a-1', count: 1, maybe: 0 }] }),
+    );
+    expect(t.text()).toBe('The message was not restored. It is still in Trash.');
+    // The History: of one message, and of one of many.
+    expect(t.undo.stillThereText(1, 0, 1)).toBe(t.text());
+    expect(t.undo.stillThereText(1, 1, 1)).toBe(
+      'The message was not restored. It may still be in Trash. Please look there.',
+    );
+    expect(t.undo.stillThereText(1, 0, 3)).toBe(
+      '1 message could not be put back. It is still in Trash.',
+    );
   });
 
   it('counts what the engine was asked for: a mail that was never moved is not missing', async () => {

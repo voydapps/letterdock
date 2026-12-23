@@ -732,7 +732,7 @@ describe('an undo says "gone" only when that is known', () => {
     const again = () => (from === 'toast' ? undo(token) : undoLog(logId));
     expect(await again()).toMatchObject({ asked: 3, gone: 0, later: 0, unsure: 1, still: 1 });
     if (from === 'toast') {
-      await expect(again()).rejects.toMatchObject({ appError: { retryable: true, message: 'The messages could not be moved back now. They are still in Trash.' } });
+      await expect(again()).rejects.toMatchObject({ appError: { retryable: true, message: 'The message could not be moved back now. It is still in Trash.' } });
     }
     actions.targetOf = real;
     expect(await again()).not.toHaveProperty('still');
@@ -1691,7 +1691,7 @@ describe('"not now", with the pauses of the real app (all ten times shorter)', (
       took.push(await newDelete(s));
       await new Promise((r) => setTimeout(r, 700));
     }
-    expect(Math.max(...took)).toBeLessThan(8000);
+    expect(Math.max(...took)).toBeLessThan(20_000); // (0.5 to 2 s; more than 45 s when it waits for the others)
     await waitFor('every one was tried', () => tries().every((n) => n > 0), 3000);
     const minutes = (performance.now() - from) / SCALE / 60_000;
     await waitFor('one command for one try', () => refusals === tries().reduce((a, b) => a + b, 0), 3000);

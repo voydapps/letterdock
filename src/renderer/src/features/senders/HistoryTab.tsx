@@ -17,8 +17,8 @@ interface Late {
 }
 const NOTHING: Late = { refused: 0, maybe: 0, copies: 0 };
 
-function lineOf(said: string, { refused, maybe, copies } = NOTHING): string {
-  const line = refused > 0 ? stillThereText(refused, maybe) : said;
+function lineOf(said: string, asked: number, { refused, maybe, copies } = NOTHING): string {
+  const line = refused > 0 ? stillThereText(refused, maybe, asked) : said;
   return copies > 0 ? `${line} ${copiesText(copies)}` : line;
 }
 
@@ -185,7 +185,7 @@ export function HistoryTab() {
                   </div>
                   {said[e.id] ? (
                     <p className="snd-said" role="status">
-                      {lineOf(said[e.id]!, late[e.id])}
+                      {lineOf(said[e.id]!, e.count, late[e.id])}
                     </p>
                   ) : null}
                   {e.id in open ? (

@@ -126,6 +126,18 @@ export function restoreWords(r: {
   const n = (v: number) => v.toLocaleString('en-US');
   if (r.restored >= r.asked && !r.later && !r.unsure)
     return `${countMessages(r.restored)} restored.`;
+  if (r.asked === 1) {
+    const at = r.notTrash ? 'where it was moved to' : 'in Trash';
+    if (r.later) return 'The message can be restored when you are online.';
+    const why = r.gone
+      ? `It is no longer ${at}.`
+      : r.still
+        ? `It is still ${at}.`
+        : r.maybe
+          ? `It may still be ${at}. Please look there.`
+          : 'It could not be checked yet.';
+    return `The message was not restored. ${why}`;
+  }
   const place = (v: number) =>
     !r.notTrash ? 'in Trash' : v === 1 ? 'where it was moved to' : 'where they were moved to';
   const is = (v: number) => `${n(v)} ${v === 1 ? 'is' : 'are'}`;
@@ -144,8 +156,15 @@ export function restoreWords(r: {
     .join(' ');
 }
 
-/** The server refused what the History had said. */
-export function stillThereText(count: number, maybe: number): string {
+/** The server refused what the History had said. `asked`: how many the entry has. */
+export function stillThereText(count: number, maybe: number, asked: number): string {
+  if (asked === 1)
+    return restoreWords({
+      asked,
+      restored: 0,
+      unsure: 1,
+      ...(maybe > 0 ? { maybe } : { still: 1 }),
+    });
   const it = count === 1 ? 'It' : 'They';
   const where =
     maybe > 0
@@ -398,7 +417,7 @@ function resultOf(o: Outcome): UndoResult | null {
   const copies = o.copies > 0 ? ` ${copiesText(o.copies, notTrash)}` : '';
   // The server refused the move, or the user took the mail back: it is not lost.
   if (o.asked + o.restored + o.failed === 0 && !o.error)
-    return { text: 'Nothing to restore. The messages are where they were before.', partial: false };
+    return { text: 'Nothing to restore. Your mail is where it was before.', partial: false };
   if (o.restored === 0 && o.later + o.unsure === 0) {
     toastError(
       o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : "It's too late to undo this.",

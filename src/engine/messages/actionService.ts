@@ -135,10 +135,12 @@ export function notYet(open: readonly MoveEntry[]): { later: number; unsure: num
 }
 
 /** Nothing came back. `n`: what is known of them; `folder`: where they were moved to. */
-export function notBackNow(n: ReturnType<typeof notYet>, folder: string): AppException {
+export function notBackNow(n: ReturnType<typeof notYet> & { gone: number }, folder: string): AppException {
   const all = n.later + n.unsure;
+  const one = all + n.gone === 1;
+  const [what, they] = one ? ['message', 'It'] : ['messages', 'They'];
   if ((n.maybe ?? 0) > 0 && (n.maybe ?? 0) + (n.still ?? 0) === all) {
-    return new AppException('SERVER_REJECTED', `Letterdock could not tell for sure which messages to put back. They may still be in ${folder}. Please look there.`, {
+    return new AppException('SERVER_REJECTED', `Letterdock could not tell for sure which ${what} to put back. ${they} may still be in ${folder}. Please look there.`, {
       retryable: false,
     });
   }
@@ -146,8 +148,8 @@ export function notBackNow(n: ReturnType<typeof notYet>, folder: string): AppExc
   return new AppException(
     'HOST_UNREACHABLE',
     at
-      ? `The messages could not be moved back now. They are still in ${at}.`
-      : 'The messages could not be looked up on the server now. Try Undo again in a moment.',
+      ? `The ${what} could not be moved back now. ${they} ${one ? 'is' : 'are'} still in ${at}.`
+      : `The ${what} could not be looked up on the server now. Try Undo again in a moment.`,
     { retryable: true },
   );
 }

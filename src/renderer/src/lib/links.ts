@@ -4,13 +4,14 @@ import { stripInvisible } from '../../../shared/safety';
 
 /**
  * The address a link in a message may open, or null. Only full http, https and mailto addresses. `//host/x` means
- * https. Everything else is dropped and never completed against the page the app itself runs from (that would
+ * https, and so does an address that starts with `www.` (a common typing mistake). Everything else is dropped and never completed against the page the app itself runs from (that would
  * make a file: address).
  */
 export function safeHref(raw: string | null | undefined): string | null {
   // The browser ignores tabs and line breaks inside an address, so they are ignored here too.
   let h = (raw ?? '').trim().replace(/[\t\r\n]/g, '');
   if (/^[\\/]{2}/.test(h)) h = `https://${h.replace(/^[\\/]+/, '')}`;
+  else if (/^www\.[^\s./\\:?#@]+\.[^\s./\\?#@]/i.test(h)) h = `https://${h}`;
   try {
     const u = new URL(h); // no base address on purpose
     if (u.protocol === 'mailto:') return h;

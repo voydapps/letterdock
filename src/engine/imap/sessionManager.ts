@@ -3,6 +3,7 @@ import { AppException } from '../../shared/errors';
 import { pendingTotal, type EngineContext } from '../context';
 import { AccountSession, type RetryReason, type SessionShared } from './accountSession';
 import { IdleBudget, Semaphore } from './connectionPool';
+import { HostBudgets } from './loginBudget';
 import { DEFAULT_TIMINGS, type ConnTimings, type TimerHandle } from './connTimings';
 
 const MAX_TOTAL_IDLE = 40; // "maxTotalConnections" in ARCHITECTURE 5.4 (IDLE slots)
@@ -10,23 +11,26 @@ const MAX_CONCURRENT_WORK = 12;
 
 export class SessionManager {
   private sessions = new Map<string, AccountSession>();
-  private shared: SessionShared = {
-    semaphore: new Semaphore(MAX_CONCURRENT_WORK),
-    idleBudget: new IdleBudget(MAX_TOTAL_IDLE),
-    power: { onBattery: false },
-    net: { online: true },
-  };
+  private readonly shared: SessionShared;
   /** Accounts that wait for their turn to connect, and what to do then. */
   private turns = new Map<string, { timer: TimerHandle; fn: (s: AccountSession) => void }>();
   private readonly t: ConnTimings;
+  /** The app closes: nothing may connect any more, whatever event still comes in. */
+  private closed = false;
 
   /** `online`: what Windows says about the network when the engine starts. */
   constructor(
     private readonly ctx: EngineContext,
     online = true,
   ) {
-    this.shared.net.online = online;
     this.t = { ...DEFAULT_TIMINGS, ...ctx.connTimings };
+    this.shared = {
+      semaphore: new Semaphore(MAX_CONCURRENT_WORK),
+      idleBudget: new IdleBudget(MAX_TOTAL_IDLE),
+      power: { onBattery: false },
+      net: { online },
+      hosts: new HostBudgets(ctx.now, this.t.authBudget),
+    };
   }
 
   /** Start every enabled account, one shortly after the other. */
@@ -46,6 +50,7 @@ export class SessionManager {
    * turn does both things when its new turn comes.
    */
   private inTurn(fn: (s: AccountSession) => void): void {
+    if (this.closed) return;
     let i = 0;
     for (const s of [...this.sessions.values()]) {
       if (!this.enabled(s)) continue;
@@ -104,18 +109,19 @@ export class SessionManager {
 
   addAndStart(a: Account): void {
     const s = this.ensure(a);
-    if (!a.enabled) return;
+    if (!a.enabled || this.closed) return;
+    s.resetSignIn(true); // accounts.add has just signed in with this password
     if (this.shared.net.online) s.start();
     else void s.stop('offline');
   }
 
   /** Apply an account edit (server, user name, password, on/off): connect again from a clean state. */
-  async applyUpdate(a: Account): Promise<void> {
+  async applyUpdate(a: Account, verified = false): Promise<void> {
     const s = this.ensure(a);
-    s.resetSignIn();
+    s.resetSignIn(verified);
     await s.stop(!a.enabled ? 'disabled' : this.shared.net.online ? 'connecting' : 'offline');
     // Things may have changed while the old connections closed: look at the account as it is now.
-    if (this.sessions.get(a.id) !== s) return;
+    if (this.closed || this.sessions.get(a.id) !== s) return;
     if (this.shared.net.online && this.enabled(s)) s.start();
   }
 
@@ -124,9 +130,10 @@ export class SessionManager {
     this.ensure(a);
   }
 
-  async restart(accountId: string): Promise<void> {
+  /** Connect again. `verified`: with credentials that were just accepted (new password, Microsoft sign-in). */
+  async restart(accountId: string, verified = true): Promise<void> {
     const a = this.ctx.accounts.get(accountId);
-    if (a) await this.applyUpdate(a);
+    if (a) await this.applyUpdate(a, verified);
   }
 
   async remove(accountId: string): Promise<void> {
@@ -135,6 +142,11 @@ export class SessionManager {
     // Out of the list first, so nothing can start it again while its connections close.
     this.sessions.delete(accountId);
     await s.stop('disabled');
+  }
+
+  /** A password the user typed was refused (add account, new password): the server counted that too. */
+  noteRefusedTest(host: string): void {
+    this.shared.hosts.for(host).addTyped();
   }
 
   statuses(): AccountStatus[] {
@@ -180,7 +192,7 @@ export class SessionManager {
    * is no network (that is sometimes wrong); the other reasons wait for the network.
    */
   retryNow(by: RetryReason, accountId?: string): void {
-    if (by !== 'user' && !this.shared.net.online) return;
+    if (this.closed || (by !== 'user' && !this.shared.net.online)) return;
     const wake = (s: AccountSession) => {
       s.start(); // does nothing when it runs already
       s.retryNow(by);
@@ -218,6 +230,7 @@ export class SessionManager {
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true;
     this.cancelTurns();
     await Promise.all([...this.sessions.values()].map((s) => s.stop('disabled')));
   }

@@ -31,6 +31,10 @@ export interface ConnTimings {
   pollNoBudgetMs: number;
   pollOthersMs: number;
   watchdogMs: number;
+  /** A work command without any byte in either direction for this long is given up (real time). */
+  workSilenceMs: number;
+  /** The same for the IDLE connection; it is quiet by design, so this is how often it gets a NOOP. */
+  idleSilenceMs: number;
   /** An unused work connection closes after this long (longer without IDLE, so a poll can reuse it). */
   workIdleCloseMs: number;
   workIdleCloseNoIdleMs: number;
@@ -51,11 +55,23 @@ export interface ConnTimings {
    */
   authGapMs: { auto: number; user: number };
   busyGapMs: { auto: number; user: number };
-  /** At most `max` refused logins per `ms`, for all reasons together. */
-  authBudget: { max: number; ms: number };
+  /**
+   * Refused logins per `ms`, for all reasons together: per account, per server (all accounts on it
+   * share our IP address), and per server of a big provider (those count per account).
+   */
+  authBudget: { max: number; ms: number; maxPerHost: number; maxPerBigProvider: number };
+  /** When the second try after a first refusal is further away than this, the user is asked at once. */
+  confirmMaxMs: number;
+
+  /** A connection must be signed in, with the INBOX open, within this time. */
+  loginTimeoutMs: number;
+  /** Resume, network return, Retry: a connection attempt older than this is given up for a new one. */
+  staleAttemptMs: number;
 
   /** After sleep: an IDLE connection that does not answer within this time is replaced. */
   aliveTimeoutMs: number;
+  /** The same for the regular watchdog, and after a work connection went silent: a slow server is not dead. */
+  watchdogTimeoutMs: number;
   /** Waits before a failed Inbox sync or folder discovery is tried again (the last one repeats). */
   recheckMs: number[];
   /** Accounts connect one after the other: `staggerMs` apart plus a random part up to `jitterMs`. */
@@ -72,6 +88,8 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   pollNoBudgetMs: 5 * MIN,
   pollOthersMs: 10 * MIN,
   watchdogMs: 10 * MIN,
+  workSilenceMs: 90 * SEC,
+  idleSilenceMs: 5 * MIN,
   workIdleCloseMs: MIN,
   workIdleCloseNoIdleMs: 150 * SEC,
   lostRetryMs: SEC,
@@ -81,9 +99,13 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   authRetryMs: [15 * MIN, 60 * MIN],
   authGapMs: { auto: 5 * MIN, user: 30 * SEC },
   busyGapMs: { auto: 30 * SEC, user: 5 * SEC },
-  authBudget: { max: 4, ms: 15 * MIN },
+  authBudget: { max: 4, ms: 15 * MIN, maxPerHost: 4, maxPerBigProvider: 20 },
+  confirmMaxMs: MIN,
+  loginTimeoutMs: 40 * SEC,
+  staleAttemptMs: 15 * SEC,
   aliveTimeoutMs: 10 * SEC,
-  recheckMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN],
+  watchdogTimeoutMs: 40 * SEC,
+  recheckMs: [5 * SEC, 30 * SEC, MIN, 2 * MIN, 5 * MIN],
   staggerMs: 200,
   jitterMs: 300,
 };

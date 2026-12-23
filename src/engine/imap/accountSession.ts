@@ -21,6 +21,7 @@ import {
   type Semaphore,
 } from './connectionPool';
 import { classifyLoginError, mapNetworkError, type LoginRefusal } from './errors';
+import { LoginBudget, type HostBudgets } from './loginBudget';
 import { DEFAULT_TIMINGS, stepOf, type ConnTimings, type TimerHandle } from './connTimings';
 import { dedupeRoles, mapRole, syncPriority } from './mailboxRoles';
 import { backfillSnippetBatch, BACKFILL_BATCH } from './snippets';
@@ -37,6 +38,8 @@ export interface SessionShared {
   power: { onBattery: boolean };
   /** Windows says the PC has a network. */
   net: { online: boolean };
+  /** Refused logins per server, over all accounts. */
+  hosts: HostBudgets;
 }
 
 /** Most rows per folder the snippet backfill looks at in one app session. */
@@ -55,6 +58,31 @@ const errText = (e: unknown): string => String((e as Error)?.message ?? e);
 /** The connection went away while we were busy with it (stop, restart, a newer attempt). */
 const superseded = (): Error =>
   Object.assign(new Error('Connection not available'), { code: 'NoConnection' });
+
+/** Who wants the login: `auto` = the session itself, `user` = Retry or Sync now, `work` = a queued job. */
+type LoginBy = 'auto' | 'user' | 'work';
+
+/** No login now, to stay below the limits of the server. Not a failure: try again in `waitMs`. */
+class LoginDeferred extends AppException {
+  constructor(readonly waitMs: number) {
+    super('HOST_UNREACHABLE', 'Letterdock waits a moment before it signs in to this server again.');
+  }
+}
+
+/** A connection from its first step until the session or the pool has taken it over. */
+interface Opening {
+  since: number;
+  client: ImapFlow | null;
+  /** Rejects when the connection is given up; every wait on the way races against it. */
+  gaveUp: Promise<never>;
+  /** Close it, whatever it waits for. Does nothing once it is over. */
+  giveUp(e: Error): void;
+  /** Taken over: it is no longer "being opened". */
+  finish(): void;
+  /** Starts the time limit (after waiting for a free login place). */
+  startLimit(): void;
+  cancelled: boolean;
+}
 
 function closeQuietly(client: ImapFlow): void {
   try {
@@ -75,8 +103,11 @@ export class AccountSession {
   private stopped = true;
   /** Old pools that are still closing; stop() waits for all of them. */
   private closing: Promise<unknown> = Promise.resolve();
-  /** Connections that are being opened, so stop() can close them at once. */
-  private opening = new Set<ImapFlow>();
+  /**
+   * Connections that are being opened, until the INBOX is open or the pool has them: stop() closes
+   * them at once, and a new start gives up the old ones.
+   */
+  private opening = new Set<Opening>();
   /** Changes with every stop(): work of an older run throws its result away. */
   private runId = 0;
   /** Changes with every connect() and stop(): only the newest attempt may change the state. */
@@ -84,6 +115,7 @@ export class AccountSession {
   /** The connection attempt that is running now (0 = none). */
   private attemptRunning = 0;
   private attemptIds = 0;
+  private attemptOpening: Opening | null = null;
   private attemptDone: Promise<void> = Promise.resolve();
 
   private retryTimer: TimerHandle | null = null;
@@ -105,10 +137,11 @@ export class AccountSession {
 
   // Refused logins. This memory survives stop() and start(), so a network that comes and goes cannot
   // cause a series of logins with a bad password. Only resetSignIn() (new credentials) clears it.
-  /** Times of the refused logins that may count toward a lockout at the provider. */
-  private refusals: number[] = [];
+  private readonly budget: LoginBudget;
   /** The last refused login and how long nobody may try again after it. */
-  private lastRefusal: { at: number; gap: { auto: number; user: number } } | null = null;
+  private lastRefusal: { at: number; auto: number; user: number; confirm: boolean } | null = null;
+  /** The credentials were checked with the server a moment ago: the next login needs no caution. */
+  private sure = false;
   /** Counts refused logins; tells a repeated refusal from one that ran at the same time. */
   private refusalSeq = 0;
   /** The sign-in was refused once. Providers do that to good passwords too: try again before asking. */
@@ -116,10 +149,10 @@ export class AccountSession {
   /** The account asks the user to sign in again. Slow silent retries go on behind it. */
   private signIn: { state: SignInState; error: AppError } | null = null;
   /**
-   * The last login was refused: the work pool must not sign in (its jobs fail at once with `error`)
-   * until the session's own next try, not before `until`, got through.
+   * The last login was refused: the work pool must not sign in (its jobs fail at once with this
+   * error) until the session's own next try got through.
    */
-  private hold: { until: number; error: AppError } | null = null;
+  private hold: AppError | null = null;
   private networkTries = 0;
   private connectedAt = 0;
   private busyTries = 0;
@@ -142,6 +175,7 @@ export class AccountSession {
     private readonly shared: SessionShared,
   ) {
     this.t = { ...DEFAULT_TIMINGS, ...ctx.connTimings };
+    this.budget = new LoginBudget(ctx.now, this.t.authBudget.ms, this.t.authBudget.max);
     this.prefetcher = new Prefetcher(ctx, {
       accountId: account.id,
       ready: () => this.isReady(),
@@ -220,17 +254,13 @@ export class AccountSession {
       () => Math.min(4, Math.max(1, this.ctx.settings().maxWorkConnectionsPerAccount)),
       this.shared.semaphore,
       () => (this.usesIdle ? this.t.workIdleCloseMs : this.t.workIdleCloseNoIdleMs),
+      () => void this.pingIdle(this.t.watchdogTimeoutMs, false),
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
-    const wait = this.earliestLogin('auto') - this.ctx.now();
-    if (wait > 0) {
-      this.plan(wait);
-      if (this.signIn) this.setState(this.signIn.state, this.signIn.error);
-      else this.setState('retrying', this.hold?.error ?? null);
-      return;
-    }
+    const wait = this.loginWait('auto');
+    if (wait > 0) return this.defer(wait, 'auto');
     if (this.signIn) this.setState(this.signIn.state, this.signIn.error);
-    this.launch();
+    this.launch('auto');
   }
 
   async stop(finalState: ConnectionState = 'disabled'): Promise<void> {
@@ -238,11 +268,12 @@ export class AccountSession {
     this.runId++;
     this.connectGeneration++;
     this.attemptRunning = 0;
+    this.attemptOpening = null;
     this.prefetcher.stop();
     this.clearTimers();
     this.shared.idleBudget.release(this.account.id);
     this.dropIdle();
-    for (const c of this.opening) closeQuietly(c);
+    for (const o of [...this.opening]) o.giveUp(superseded());
     const pool = this.pool;
     this.pool = null;
     if (finalState === 'offline') this.downSince ??= this.ctx.now();
@@ -252,9 +283,13 @@ export class AccountSession {
     await closing;
   }
 
-  /** New credentials or server settings: forget every refused login and connect without waiting. */
-  resetSignIn(): void {
-    this.refusals = [];
+  /**
+   * New credentials or server settings: forget the refused logins of this account. `verified`: the
+   * server has just accepted these credentials, so the next login need not wait for anything.
+   */
+  resetSignIn(verified: boolean): void {
+    this.budget.clear();
+    this.sure = verified;
     this.lastRefusal = null;
     this.confirming = false;
     this.signIn = null;
@@ -289,63 +324,166 @@ export class AccountSession {
 
   // ---------- signing in ----------
 
-  /** Open one connection and sign in. Every login of the account goes through here. */
-  private async makeClient(autoIdleDelayMs?: number): Promise<ImapFlow> {
+  private beginOpening(): Opening {
+    let reject!: (e: Error) => void;
+    const gaveUp = new Promise<never>((_, no) => (reject = no));
+    gaveUp.catch(() => undefined);
+    let timer: TimerHandle | null = null;
+    const o: Opening = {
+      since: this.ctx.now(),
+      client: null,
+      cancelled: false,
+      gaveUp,
+      giveUp: (e) => {
+        if (!this.opening.has(o)) return;
+        o.cancelled = true;
+        o.finish();
+        if (o.client) closeQuietly(o.client);
+        reject(e);
+      },
+      finish: () => {
+        if (timer !== null) this.t.timers.clear(timer);
+        timer = null;
+        this.opening.delete(o);
+      },
+      startLimit: () => {
+        timer = this.t.timers.set(
+          () =>
+            o.giveUp(
+              Object.assign(new Error('The server did not answer the sign-in in time'), { code: 'CONNECT_TIMEOUT' }),
+            ),
+          this.t.loginTimeoutMs,
+        );
+      },
+    };
+    this.opening.add(o);
+    return o;
+  }
+
+  /**
+   * Open one connection and sign in. Every login of the account goes through here. The caller calls
+   * `o.finish()` when it has taken the client over, or `o.giveUp()`.
+   */
+  private async makeClient(o: Opening, by: LoginBy, autoIdleDelayMs?: number): Promise<ImapFlow> {
     const run = this.runId;
+    const release = await this.loginPlace(o, by);
+    o.startLimit();
     const force = this.forceTokenRefresh;
     this.forceTokenRefresh = false;
-    const cred = await this.ctx.secrets.getCredential(this.account.id, force);
-    if (run !== this.runId) throw superseded();
-    const client = createImapClient(
-      this.account,
-      cred,
-      this.ctx.log,
-      this.ctx.imapTrustedCa,
-      autoIdleDelayMs,
-    );
-    this.opening.add(client);
     try {
-      await client.connect();
+      // The account and its password as one pair (they may be changing right now).
+      const { account, cred } = await Promise.race([this.ctx.signInGate.read(this.account.id, force), o.gaveUp]);
+      if (o.cancelled) throw superseded();
+      const client = createImapClient(
+        account,
+        cred,
+        this.ctx.log,
+        this.ctx.imapTrustedCa,
+        autoIdleDelayMs,
+        autoIdleDelayMs === undefined ? this.t.workSilenceMs : this.t.idleSilenceMs,
+      );
+      o.client = client;
+      await Promise.race([client.connect(), o.gaveUp]);
+      this.sure = false;
+      release(false);
+      return client;
     } catch (e) {
-      closeQuietly(client);
-      const refusal = classifyLoginError(e);
-      if (refusal && run === this.runId) this.noteRefusal(refusal);
+      if (o.cancelled && !o.client && force) this.forceTokenRefresh = true; // was not used
+      const refusal = run === this.runId ? classifyLoginError(e) : null;
+      // The local errors of main (no saved password) never reached the server.
+      const seen = refusal !== null && !(e instanceof AppException);
+      // We stopped listening: with a password that is in doubt, the answer may have been "no".
+      const unseen = o.cancelled && o.client !== null && this.lastRefusal !== null;
+      if (seen) {
+        this.sure = false;
+        this.noteRefusal(refusal);
+      }
+      release((seen && (refusal.kind === 'refused' || refusal.locked === true)) || unseen);
+      o.giveUp(e as Error);
       throw e;
-    } finally {
-      this.opening.delete(client);
     }
-    if (run !== this.runId) {
-      closeQuietly(client);
-      throw superseded();
+  }
+
+  /**
+   * Wait until a login may start without breaking the limits of the server, and take a place. Waits
+   * only for logins that are running (each has a time limit). When refused logins fill the budget it
+   * throws LoginDeferred at once.
+   */
+  private async loginPlace(o: Opening, by: LoginBy): Promise<(counts: boolean) => void> {
+    const host = this.shared.hosts.for(this.account.imap.host);
+    while (!this.sure) {
+      const wait = this.loginWait(by);
+      if (wait > 0) {
+        o.finish();
+        throw new LoginDeferred(wait);
+      }
+      const limits = this.limits(by, host);
+      if (!this.budget.full(limits.own) && !host.full(limits.host)) break;
+      let forget: (() => void)[] = [];
+      try {
+        await Promise.race([
+          new Promise<void>((res) => (forget = [this.budget.onChange(res), host.onChange(res)])),
+          o.gaveUp,
+        ]);
+      } finally {
+        for (const f of forget) f();
+      }
     }
-    return client;
+    this.budget.begin();
+    host.begin();
+    return (counts) => {
+      this.budget.end(counts);
+      host.end(counts);
+    };
+  }
+
+  /**
+   * How many refusals a login of this kind may find in the budgets. Queued jobs run in parallel: they
+   * leave places for the second try and for the user. An account whose password is in doubt never
+   * takes the last place at the server, also not for Retry: the accounts that work need it.
+   */
+  private limits(by: LoginBy, host: LoginBudget): { own: number; host: number } {
+    return {
+      own: by === 'work' ? Math.max(1, this.budget.max - 2) : this.budget.max,
+      host: this.lastRefusal ? Math.max(1, host.max - 1) : host.max,
+    };
   }
 
   private noteRefusal(r: LoginRefusal): void {
-    const now = this.ctx.now();
     this.refusalSeq++;
     const counts = r.kind === 'refused' || r.locked === true;
-    if (counts) {
-      this.refusals = this.refusals.filter((at) => now - at < this.t.authBudget.ms);
-      this.refusals.push(now);
-    }
-    this.lastRefusal = { at: now, gap: counts ? this.t.authGapMs : this.t.busyGapMs };
+    const gap = counts ? this.t.authGapMs : this.t.busyGapMs;
+    const wait = r.waitMs ?? 0;
+    this.lastRefusal = {
+      at: this.ctx.now(),
+      // The server said how long to stay away: nothing automatic comes back sooner.
+      auto: Math.max(gap.auto, wait),
+      // The user may try sooner, but not within seconds: a locked account needs real distance.
+      user: r.locked ? this.t.authGapMs.auto : wait > 0 ? this.t.authGapMs.user : gap.user,
+      confirm: r.kind === 'refused',
+    };
   }
 
-  /** The soonest time a login may be tried again. In the past when nothing was refused lately. */
-  private earliestLogin(by: 'auto' | 'user'): number {
+  /** How long a login must still wait (0 = it may start now). */
+  private loginWait(by: LoginBy): number {
+    if (this.sure) return 0;
+    const now = this.ctx.now();
     const last = this.lastRefusal;
-    if (!last) return 0;
-    // Refused once, not confirmed yet: the second try may come soon, whoever asks for it.
-    const gap = this.confirming && !this.signIn ? this.t.authConfirmMs : last.gap[by];
-    const { max, ms } = this.t.authBudget;
-    const nth = this.refusals[this.refusals.length - max];
-    return Math.max(last.at + gap, nth === undefined ? 0 : nth + ms);
+    let at = 0;
+    if (last) {
+      last.at = Math.min(last.at, now); // the clock was set back: count from now, not from "tomorrow"
+      // Refused once, not confirmed yet: the second try may come soon, whoever asks for it.
+      const confirm = this.confirming && !this.signIn && last.confirm;
+      at = last.at + (confirm ? this.t.authConfirmMs : by === 'user' ? last.user : last.auto);
+    }
+    const host = this.shared.hosts.for(this.account.imap.host);
+    const limits = this.limits(by, host);
+    return Math.max(0, Math.max(at, this.budget.freeAt(limits.own), host.freeAt(limits.host)) - now);
   }
 
   /** The server accepted a login: everything about refused ones is over. */
   private loginAccepted(): void {
-    this.refusals = [];
+    this.budget.clear();
     this.lastRefusal = null;
     this.confirming = false;
     this.hold = null;
@@ -367,13 +505,14 @@ export class AccountSession {
    */
   private async poolClient(): Promise<ImapFlow> {
     if (!this.isReady()) throw this.notConnected();
-    const hold = this.hold;
     // The planned test login (probe) decides when the pool may go on, so only one login is tried.
-    if (hold) throw new AppException(hold.error.code, hold.error.message, hold.error);
+    if (this.hold) throw new AppException(this.hold.code, this.hold.message, this.hold);
     const run = this.runId;
     const seq = this.refusalSeq;
+    const o = this.beginOpening();
     try {
-      const client = await this.makeClient();
+      const client = await this.makeClient(o, 'work');
+      o.finish();
       if (!this.signIn) this.loginAccepted();
       return client;
     } catch (e) {
@@ -387,6 +526,9 @@ export class AccountSession {
         // Two logins refused at the same moment are one refusal: only the first one counts here.
         const refused = classifyLoginError(e) !== null && this.refusalSeq === seq + 1;
         if (noCredential || refused) this.connectFailed(e);
+      } else if (run === this.runId && !this.signIn && classifyLoginError(e)?.kind === 'refused') {
+        // The main connection was lost meanwhile. This was the first refusal: the reconnect is the second try.
+        this.confirming = true;
       }
       throw e;
     }
@@ -395,50 +537,88 @@ export class AccountSession {
   // ---------- connecting ----------
 
   /** Try to connect in `delay` ms. Replaces an earlier plan. */
-  private plan(delay: number): void {
-    if (this.retryTimer !== null) this.t.timers.clear(this.retryTimer);
+  private plan(delay: number, by: 'auto' | 'user' = 'auto'): void {
+    this.cancelPlan();
     this.retryAt = this.ctx.now() + delay;
     this.retryTimer = this.t.timers.set(() => {
       this.retryTimer = null;
-      this.launch();
+      this.launch(by);
     }, delay);
   }
 
-  private launch(): void {
-    if (this.stopped || this.attemptRunning !== 0) return;
-    this.attemptDone = this.attempt();
+  private cancelPlan(): void {
+    if (this.retryTimer !== null) this.t.timers.clear(this.retryTimer);
+    this.retryTimer = null;
   }
 
-  private async attempt(): Promise<void> {
-    if (!this.idleHealthy()) return this.connect();
-    if (this.isReady() && !this.hold) {
+  /** No login yet, to stay below the limits of the server: say when the next try is. */
+  private defer(wait: number, by: 'auto' | 'user'): void {
+    this.plan(wait, by);
+    if (this.isReady()) return;
+    if (this.signIn) this.setState(this.signIn.state, this.signIn.error);
+    else this.setState('retrying', this.hold ?? this.error);
+  }
+
+  private launch(by: 'auto' | 'user'): void {
+    if (this.stopped || this.attemptRunning !== 0) return;
+    this.attemptDone = this.attempt(by);
+  }
+
+  private async attempt(by: 'auto' | 'user'): Promise<void> {
+    if (this.isReady() && this.idleHealthy() && !this.hold) {
       // A work connection got through in the meantime: nothing left to try.
       if (this.needBootstrap) void this.bootstrap(this.connectGeneration);
       return;
     }
-    await this.probe();
+    // The plan may be old: other logins (also of other accounts on this server) were refused since.
+    const wait = this.loginWait(by);
+    if (wait > 0) return this.defer(wait, by);
+    if (this.idleHealthy()) await this.probe(by);
+    else await this.connect(by);
+  }
+
+  /** The attempt is over, or given up for a new one. */
+  private endAttempt(id: number): void {
+    if (this.attemptRunning !== id) return;
+    this.attemptRunning = 0;
+    this.attemptOpening = null;
+  }
+
+  /**
+   * Connections that got no answer for a while are most likely dead (the PC slept, the network was
+   * gone): give them up, so that new ones can start now. Returns true when there were any.
+   */
+  private giveUpOld(): boolean {
+    const now = this.ctx.now();
+    let any = false;
+    for (const o of [...this.opening]) {
+      if (now >= o.since && now - o.since < this.t.staleAttemptMs) continue;
+      any = true;
+      if (o === this.attemptOpening) this.endAttempt(this.attemptRunning);
+      o.giveUp(superseded());
+    }
+    return any;
   }
 
   /** Open the main connection (INBOX, IDLE). */
-  private async connect(): Promise<void> {
+  private async connect(by: 'auto' | 'user'): Promise<void> {
     if (this.stopped) return;
     const gen = ++this.connectGeneration;
     const id = (this.attemptRunning = ++this.attemptIds);
-    const stale = () => this.stopped || gen !== this.connectGeneration;
+    const stale = () => this.stopped || gen !== this.connectGeneration || this.attemptRunning !== id;
     this.dropIdle(); // never two of them
     // While the account asks for a sign-in the retries are silent: the message stays until one works.
     if (this.state !== 'retrying' && !this.signIn) this.setState('connecting');
-    let client: ImapFlow | null = null;
+    const o = (this.attemptOpening = this.beginOpening());
     try {
       const ownIdle = this.shared.idleBudget.tryAcquire(this.account.id);
       // The dedicated INBOX connection should start IDLE almost at once: imapflow's 15 s default
       // would leave a window after every (re)connect where new mail is not pushed.
-      client = await this.makeClient(ownIdle ? 1000 : undefined);
-      if (stale()) return closeQuietly(client);
+      const client = await this.makeClient(o, by, ownIdle ? 1000 : undefined);
+      if (ownIdle) await Promise.race([client.mailboxOpen('INBOX', { readOnly: true }), o.gaveUp]);
+      if (stale()) return o.giveUp(superseded());
+      if (!client.usable) throw superseded(); // closed right after opening: no 'close' event will come
       if (ownIdle) {
-        await client.mailboxOpen('INBOX', { readOnly: true });
-        if (stale()) return closeQuietly(client);
-        if (!client.usable) throw superseded(); // closed right after opening: no 'close' event will come
         this.idleSupported = client.capabilities.has('IDLE');
         this.attachIdle(client);
         this.usesIdle = this.idleSupported;
@@ -448,13 +628,15 @@ export class AccountSession {
         this.usesIdle = false;
         this.pool!.adopt(client);
       }
+      o.finish();
     } catch (e) {
-      if (client) closeQuietly(client);
-      if (this.attemptRunning === id) this.attemptRunning = 0;
-      if (!stale()) this.connectFailed(e);
+      o.giveUp(superseded());
+      const old = stale();
+      this.endAttempt(id);
+      if (!old) this.attemptFailed(e, by);
       return;
     }
-    if (this.attemptRunning === id) this.attemptRunning = 0;
+    this.endAttempt(id);
     this.connectedAt = this.ctx.now();
     if (!this.idleClient) this.networkTries = 0;
     this.connected();
@@ -462,27 +644,42 @@ export class AccountSession {
     void this.afterOnline(gen);
   }
 
+  private attemptFailed(e: unknown, by: 'auto' | 'user'): void {
+    if (e instanceof LoginDeferred) this.defer(e.waitMs, by);
+    else this.connectFailed(e);
+  }
+
   /**
    * The main connection is fine but a login for the work pool was refused: try one login. The main
    * connection stays up, whatever the answer is.
    */
-  private async probe(): Promise<void> {
+  private async probe(by: 'auto' | 'user'): Promise<void> {
     const gen = this.connectGeneration;
     const id = (this.attemptRunning = ++this.attemptIds);
+    const stale = () => this.stopped || gen !== this.connectGeneration || this.attemptRunning !== id;
+    const o = (this.attemptOpening = this.beginOpening());
     let client: ImapFlow;
     try {
-      client = await this.makeClient();
+      client = await this.makeClient(o, by);
     } catch (e) {
-      if (this.attemptRunning === id) this.attemptRunning = 0;
-      if (!this.stopped && gen === this.connectGeneration) this.connectFailed(e);
+      const old = stale();
+      this.endAttempt(id);
+      if (!old) this.attemptFailed(e, by);
       return;
     }
-    if (this.attemptRunning === id) this.attemptRunning = 0;
-    if (this.stopped || gen !== this.connectGeneration || !this.pool) return closeQuietly(client);
+    if (stale() || !this.pool) {
+      this.endAttempt(id);
+      return o.giveUp(superseded());
+    }
+    this.endAttempt(id);
     this.pool.adopt(client);
+    o.finish();
     // The main connection was lost while we signed in (its own plan could not start then): "online"
     // without it would mean no new mail and no polling, so open it now.
-    if (!this.idleHealthy()) return this.connect();
+    if (!this.idleHealthy()) {
+      this.loginAccepted();
+      return this.connect(by);
+    }
     const wasSignedOut = this.signIn !== null;
     this.connected();
     if (wasSignedOut || this.needBootstrap) void this.afterOnline(gen);
@@ -491,8 +688,7 @@ export class AccountSession {
 
   /** Signed in and ready: clear every problem and say so in the log. */
   private connected(): void {
-    if (this.retryTimer !== null) this.t.timers.clear(this.retryTimer);
-    this.retryTimer = null;
+    this.cancelPlan();
     const id = this.account.id;
     const now = this.ctx.now();
     const secs = this.downSince === null ? null : Math.max(0, Math.round((now - this.downSince) / 1000));
@@ -551,7 +747,8 @@ export class AccountSession {
     this.shared.idleBudget.release(this.account.id);
     this.downSince ??= this.ctx.now();
     // A server that drops us right after every login must not get a login every second.
-    if (this.ctx.now() - this.connectedAt >= STABLE_MS) this.networkTries = 0;
+    const age = this.ctx.now() - this.connectedAt; // (negative: the clock was set back)
+    if (age >= STABLE_MS || age < 0) this.networkTries = 0;
     this.ctx.log.debug({ accountId: this.account.id }, 'idle connection closed; reconnecting');
     // The account waits for a sign-in: its slow retry is planned already.
     if (!this.signIn) this.connectFailed(superseded(), true);
@@ -574,16 +771,18 @@ export class AccountSession {
 
     if (refusal?.kind === 'busy') {
       const wait = stepOf(this.t.busyDelaysMs, this.busyTries++) * (0.85 + this.t.rand() * 0.3);
-      delay = Math.max(wait, refusal.waitMs ?? 0);
-      this.hold = { until: this.ctx.now() + delay, error: err };
+      delay = Math.max(wait, refusal.waitMs ?? 0, this.loginWait('auto'));
+      this.hold = err;
     } else if (refusal || err.code === 'OAUTH_REAUTH_REQUIRED') {
       // Microsoft: the access token may simply be stale, so the next try gets a brand-new one.
       this.forceTokenRefresh = oauth;
-      if (refusal && !this.confirming && !this.signIn) {
-        // Providers refuse good passwords now and then (seen with Gmail). Only a second refusal in a
-        // row asks the user to sign in again.
-        this.confirming = true;
-        delay = this.t.authConfirmMs;
+      const second = this.confirming;
+      this.confirming = true;
+      // Providers refuse good passwords now and then (seen with Gmail). Only a second refusal in a row
+      // asks the user to sign in again (or the first one, when the limits allow no second try soon).
+      const soon = Math.max(this.t.authConfirmMs, this.loginWait('auto'));
+      if (refusal && !second && !this.signIn && soon <= this.t.confirmMaxMs) {
+        delay = soon;
         err = { ...err, code: 'HOST_UNREACHABLE', retryable: true };
       } else {
         askUser = true;
@@ -594,14 +793,13 @@ export class AccountSession {
           });
         }
       }
-      delay = Math.max(delay, this.earliestLogin('auto') - this.ctx.now());
-      this.hold = { until: this.ctx.now() + delay, error: err };
+      delay = Math.max(delay, this.loginWait('auto'));
+      this.hold = err;
     } else {
       this.networkTries++;
       delay = lost && this.networkTries === 1 ? this.t.lostRetryMs : this.t.backoffMs(this.networkTries, this.t.rand);
       // Keep the distance to the last refused login.
-      const until = this.signIn ? this.earliestLogin('auto') : (this.hold?.until ?? 0);
-      delay = Math.max(delay, until - this.ctx.now());
+      delay = Math.max(delay, this.loginWait('auto'));
     }
     this.logFailure(err, { refused: refusal?.kind, lost, askUser, retryInSeconds: Math.round(delay / 1000) });
 
@@ -672,22 +870,26 @@ export class AccountSession {
     this.networkTries = 0;
     this.busyTries = 0;
     this.signInTries = 0;
+    const old = this.giveUpOld();
     if (this.isReady() && by !== 'user') void this.checkAlive(by);
-    if (this.isReady() && !this.hold) return;
+    if (this.isReady() && !this.hold) {
+      if (old) this.scheduleInboxSync(0); // new mail may have waited for the connection we gave up
+      return;
+    }
     if (this.attemptRunning !== 0) return;
-    const wait = this.earliestLogin(by === 'user' ? 'user' : 'auto') - this.ctx.now();
+    const who = by === 'user' ? 'user' : 'auto';
+    const wait = this.loginWait(who);
     if (wait > 0) {
       if (this.retryTimer !== null && this.retryAt <= this.ctx.now() + wait) return; // planned sooner
-      this.plan(wait);
+      this.plan(wait, who);
       if (!this.isReady()) {
         this.nextRetryAt = this.retryAt;
         this.refreshStatus();
       }
       return;
     }
-    if (this.retryTimer !== null) this.t.timers.clear(this.retryTimer);
-    this.retryTimer = null;
-    this.launch();
+    this.cancelPlan();
+    this.launch(who);
   }
 
   /**
@@ -696,24 +898,32 @@ export class AccountSession {
    */
   private async checkAlive(by: RetryReason): Promise<void> {
     this.pool?.dropIdle();
-    const c = this.idleClient;
-    if (!c) {
+    if (!this.idleClient) {
       if (by === 'resume') this.pool?.dropAll(); // only work connections: open them again when needed
       return;
     }
-    if (this.aliveCheck) return;
+    await this.pingIdle(this.t.aliveTimeoutMs, true);
+  }
+
+  /**
+   * Ask the main connection for a sign of life; without one it is replaced. `dropWork`: running work
+   * connections are most likely dead too (after sleep). Otherwise they have their own silence limit.
+   */
+  private async pingIdle(limitMs: number, dropWork: boolean): Promise<void> {
+    const c = this.idleClient;
+    if (!c || this.aliveCheck) return;
     this.aliveCheck = true;
     let timer: TimerHandle | null = null;
     try {
       await Promise.race([
         c.noop(),
         new Promise((_, reject) => {
-          timer = this.t.timers.set(() => reject(new Error('no answer')), this.t.aliveTimeoutMs);
+          timer = this.t.timers.set(() => reject(new Error('no answer')), limitMs);
         }),
       ]);
     } catch {
       if (this.idleClient === c) {
-        this.pool?.dropAll();
+        if (dropWork) this.pool?.dropAll();
         this.idleLost(c);
       }
     } finally {
@@ -758,16 +968,16 @@ export class AccountSession {
     };
     every(this.t.tickMs, 'ticker', () => this.tick());
     if (this.usesIdle) {
-      every(this.t.watchdogMs, 'watchdog', () => {
-        const c = this.idleClient;
-        if (c) c.noop().catch(() => this.idleLost(c));
-      });
+      every(this.t.watchdogMs, 'watchdog', () => void this.pingIdle(this.t.watchdogTimeoutMs, false));
     }
   }
 
   private tick(): void {
     if (!this.isReady()) return;
     const now = this.ctx.now();
+    // The clock was set back: count from now, or the next poll would be hours away.
+    this.lastInboxPoll = Math.min(this.lastInboxPoll, now);
+    this.lastOtherPoll = Math.min(this.lastOtherPoll, now);
     const inboxEvery = this.usesIdle
       ? this.t.pollIdleMs
       : this.idleSupported

@@ -10,6 +10,7 @@ import type {
 } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
+import { isCorrupt } from '../db/dbErrors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
@@ -91,7 +92,8 @@ export class SearchService {
     let res: { rows: Row[]; total: number };
     try {
       res = run(match);
-    } catch {
+    } catch (e) {
+      if (isCorrupt(e)) throw e; // not the search text: the database needs a repair
       // The index rejected the expression: look for the whole text as one phrase instead.
       match = buildMatch(q, true);
       try {

@@ -955,6 +955,7 @@ function BodyView({
           {trackerLine}
         </div>
       ) : null}
+      {body.notice ? <MailNotice body={body} /> : null}
       {notices}
       <div className="mbody">
         {body.html ? (
@@ -1074,6 +1075,7 @@ function HtmlFrame({
       }
       const link = target?.closest?.('a,area');
       if (!link) return;
+      if (ev.type === 'auxclick' && ev.button !== 1) return; // the right button opens nothing
       ev.preventDefault();
       const href = safeHref(link.getAttribute('href'));
       if (href === null) return;
@@ -1502,6 +1504,25 @@ function AttachmentChip({ a }: { a: AttachmentInfo }) {
         size="sm"
         onClick={(e) => openMenuAt(e.currentTarget, items())}
       />
+    </div>
+  );
+}
+
+/** Over a message that could not be read completely, or could not be saved (MessageBody.notice). */
+function MailNotice({ body }: { body: MessageBody }) {
+  const [source, setSource] = useState(false);
+  const incomplete = body.notice === 'incomplete';
+  return (
+    <div style={{ marginTop: 16 }}>
+      <Banner
+        tone="warning"
+        actions={incomplete ? <Button size="sm" onClick={() => setSource(true)}>View source</Button> : undefined}
+      >
+        {incomplete
+          ? 'This message could not be shown completely.'
+          : 'Your disk is full, so this message could not be saved. Its attachments may be missing. Free some space, then open the message again.'}
+      </Banner>
+      {source ? <SourceDialog id={body.id} onClose={() => setSource(false)} /> : null}
     </div>
   );
 }

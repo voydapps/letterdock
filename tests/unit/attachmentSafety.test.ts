@@ -52,7 +52,7 @@ describe('risk of a name', () => {
   it('refuses types that can run code or change Windows', () => {
     for (const ext of (
       'exe bat cmd com ps1 psm1 js jse vbs vbe wsf wsh hta msi msp msix appx appinstaller lnk url scr pif cpl msc reg jar iso img vhd vhdx chm ' +
-      'application appref-ms library-ms search-ms settingcontent-ms rdp diagcab xll docm xlsm pptm dotm html htm svg mht one py sh iqy slk mdb theme'
+      'application appref-ms library-ms search-ms settingcontent-ms rdp diagcab xll docm xlsm pptm dotm html htm svg mht one py sh iqy slk mdb theme ppkg'
     ).split(' '))
       expect(fileRisk(`file.${ext}`), ext).toBe('warn');
   });

@@ -137,6 +137,53 @@ describe('ticking a box while a mail is open', () => {
     expect([sel(list), open()]).toEqual([[1], 1]);
   });
 
+  it('select mode with nothing ticked: keys act on the row under the cursor, never on the open mail', async () => {
+    const { list } = await setup();
+    const { targetIds, openIdOf } = await import('../../src/renderer/src/store/list');
+    const targets = () => targetIds(list.getState());
+    list.getState().selectOnly(1);
+    list.getState().setSelectMode(true);
+    list.getState().setFocus(3); // the arrows only move
+    expect([openIdOf(list.getState()), targets()]).toEqual([1, [3]]);
+    list.setState({ focusId: null });
+    expect(targets()).toEqual([]);
+    list.getState().tick(4);
+    list.getState().setFocus(5);
+    expect(targets()).toEqual([4]);
+    list.getState().setSelectMode(false);
+    expect(targets()).toEqual([1]); // outside select mode: the open mail, as before
+  });
+
+  it('the Delete key in select mode: the row under the cursor, or the mail that is read when focus is there', async () => {
+    const { list } = await setup();
+    const { useGlobalShortcuts } = await import('../../src/renderer/src/features/shell/useGlobalShortcuts');
+    const { useUi } = await import('../../src/renderer/src/store/ui');
+    useUi.setState({ page: 'mail', view: { kind: 'all' } });
+    document.body.innerHTML = '<div id="pane-list" tabindex="0"></div><div id="pane-reading" tabindex="0"></div><div id="r"></div>';
+    const Keys = () => (useGlobalShortcuts(), null);
+    const root = createRoot(document.getElementById('r')!);
+    await act(async () => root.render(createElement(Keys)));
+    const press = async (pane: string) => {
+      calls = [];
+      await act(async () => {
+        document.getElementById(pane)!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true, cancelable: true }));
+      });
+      return calls.filter((c) => c.channel === 'messages.apply').map((c) => c.req.messageIds);
+    };
+    const prepare = (focus: number | null) => {
+      list.getState().selectOnly(1);
+      list.getState().setSelectMode(true);
+      list.setState({ focusId: focus });
+    };
+    prepare(null);
+    expect(await press('pane-list')).toEqual([]);
+    prepare(3);
+    expect(await press('pane-list')).toEqual([[3]]);
+    prepare(4);
+    expect(await press('pane-reading')).toEqual([[1]]);
+    await act(async () => root.unmount());
+  });
+
   it('Ctrl+click and Shift+click keep their normal meaning', async () => {
     const { list } = await setup();
     list.getState().selectOnly(1);

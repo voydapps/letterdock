@@ -4,7 +4,7 @@ import type * as TrackersModule from '../../../shared/trackers';
 import * as csstree from 'css-tree';
 import { IMAGE_SCHEME, isRemoteUrl, toProxyUrl } from '../../../shared/imageProxy';
 import { classify, detectDarkAware, type ClassifyResult } from './emailTheme';
-import { printCss } from './cssText';
+import { cleanSheetText, printCss } from './cssText';
 import { safeHref } from './links';
 import { QUOTE_FRAME_CSS } from './quotes';
 
@@ -90,6 +90,12 @@ const FORBID_TAGS = [
 ];
 
 const purify = DOMPurify(window);
+purify.addHook('beforeSanitizeElements', (node) => {
+  if (node.nodeName !== 'STYLE' || !(node instanceof Element)) return;
+  const css = node.textContent ?? '';
+  const clean = cleanSheetText(css);
+  if (clean !== css) node.textContent = clean ?? '';
+});
 purify.addHook('afterSanitizeAttributes', (node) => {
   // Links and the clickable parts of a picture (image maps) follow the same rules: web and email addresses only.
   if (node.tagName === 'A' || node.tagName === 'AREA') {
@@ -112,6 +118,11 @@ function cleanCss(css: string, blockRemote: boolean, asDeclarations: boolean): s
         item: csstree.ListItem<csstree.CssNode>,
         list: csstree.List<csstree.CssNode>,
       ) {
+        // Paper size and margins of the sender's own document (Word writes them) must not change our printed page.
+        if (node.type === 'Atrule' && node.name.toLowerCase() === 'page') {
+          list.remove(item);
+          return;
+        }
         if (node.type === 'Atrule' && node.name.toLowerCase() === 'import') {
           remote = true;
           list.remove(item);
@@ -122,6 +133,7 @@ function cleanCss(css: string, blockRemote: boolean, asDeclarations: boolean): s
           const text = csstree.generate(node.value).toLowerCase();
           if (
             prop === 'behavior' ||
+            prop === 'page' ||
             prop === '-moz-binding' ||
             text.includes('expression(') ||
             text.includes('javascript:')

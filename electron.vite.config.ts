@@ -32,10 +32,11 @@ export default defineConfig({
   main: {
     build: {
       rollupOptions: {
-        // Two main-style bundles: the app shell and the engine (utility process).
+        // The app shell, the engine (utility process) and the engine's worker thread that reads big mail.
         input: {
           index: resolve('src/main/index.ts'),
           engine: resolve('src/engine/index.ts'),
+          mailParser: resolve('src/engine/messages/parseSource.ts'),
         },
       },
     },

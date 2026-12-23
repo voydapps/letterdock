@@ -95,7 +95,9 @@ export function useGlobalShortcuts(): void {
       const list = useList.getState();
       // A held key stops at the selection: after a bulk delete the focused row was never picked or opened.
       const focusIds = list.focusId !== null && !e.repeat ? [list.focusId] : [];
-      const targets = targetIds(list);
+      // With focus in the reading pane and nothing ticked, the keys mean the mail that is read there.
+      const reading = list.selectMode && !!target?.closest('#pane-reading');
+      const targets = targetIds(reading ? { ...list, selectMode: false } : list);
       const ids = targets.length ? targets : focusIds;
       if (!e.repeat) bulkPress = list.boxMode || list.selectedIds.length !== 1;
       else if (bulkPress && (sc.id === 'delete' || sc.id === 'deletePermanent' || sc.id === 'archive')) {

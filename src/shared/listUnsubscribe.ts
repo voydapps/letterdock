@@ -1,7 +1,7 @@
 // Pure helpers for the Unsubscribe feature (DESIGN-SPEC 3.13.1). No node / electron imports.
 // Reads List-Unsubscribe (RFC 2369), List-Unsubscribe-Post (RFC 8058), List-Id (RFC 2919) and the
 // topmost Authentication-Results header (RFC 8601), and decides what the user may do.
-import { cleanHost, ownerDomain, sameOwner } from './domains';
+import { cleanHost, ownerDomain } from './domains';
 import type { UnsubscribeAuth } from './ipc';
 
 /** The headers we keep from a message (raw, unfolded). Stored as JSON next to the body. */
@@ -161,18 +161,57 @@ export interface AuthResults {
   dkim: { verdict: Verdict; domain: string | null }[];
   spf: Verdict[];
   dmarc: Verdict[];
+  /** Text of the sender inside the header looks like results. Good results of such a header do not count. */
+  suspicious: boolean;
+}
+
+/** Results or signing domains written inside a quoted text: no server does that, a sender may try. */
+const LOOKS_LIKE_RESULT = /(?:dkim|spf|dmarc|arc|compauth|header\.[a-z]+)\s*=/i;
+
+/**
+ * Takes comments and quoted texts out of the header, because the sender chooses part of them (the address in
+ * `smtp.mailfrom="a;dkim=pass"@evil.example`, or in a comment). A quoted simple word stays without its quotes. Quotes
+ * inside a comment are read as quotes too: a bracket in them could otherwise end the comment early.
+ */
+function stripFreeText(value: string): { text: string; suspicious: boolean } {
+  let text = '';
+  let suspicious = false;
+  let depth = 0;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!;
+    if (c === '\\') {
+      i++;
+      if (depth === 0) text += '_';
+    } else if (c === '"') {
+      let inner = '';
+      for (i++; i < value.length && value[i] !== '"'; i++) {
+        if (value[i] === '\\') i++;
+        inner += value[i] ?? '';
+      }
+      if (i >= value.length || LOOKS_LIKE_RESULT.test(inner) || (depth > 0 && /[()]/.test(inner))) suspicious = true;
+      if (depth === 0) text += /^[\w.@-]*$/.test(inner) ? inner : '_';
+    } else if (c === '(') {
+      depth++;
+    } else if (c === ')') {
+      if (depth === 0) suspicious = true;
+      else if (--depth === 0) text += ' ';
+    } else if (depth === 0) text += c;
+  }
+  return { text, suspicious: suspicious || depth > 0 };
 }
 
 const STARTS_WITH_RESULT = /^\s*(dkim|spf|dmarc|compauth|arc|auth)\s*=/i;
 
 /** Reads the dkim / spf / dmarc results of ONE Authentication-Results value. */
 export function parseAuthResults(value: string | undefined): AuthResults {
-  const out: AuthResults = { dkim: [], spf: [], dmarc: [] };
+  const out: AuthResults = { dkim: [], spf: [], dmarc: [], suspicious: false };
   if (!value) return out;
+  const { text, suspicious } = stripFreeText(value);
+  out.suspicious = suspicious;
   // The first part (before the first ;) is the server name. Each later part is one method result.
   // Microsoft leaves the server name out and starts with a result.
-  const all = value.split(';');
-  const parts = STARTS_WITH_RESULT.test(value) ? all : all.slice(1);
+  const all = text.split(';');
+  const parts = STARTS_WITH_RESULT.test(text) ? all : all.slice(1);
   for (const part of parts) {
     const m = /^\s*(dkim|spf|dmarc)\s*=\s*([a-z]+)/i.exec(part);
     if (!m) continue;
@@ -182,11 +221,21 @@ export function parseAuthResults(value: string | undefined): AuthResults {
     else if (method === 'dmarc') out.dmarc.push(v);
     else {
       let domain: string | null = null;
-      const d = /header\.d\s*=\s*([^\s;]+)/i.exec(part);
-      const i = /header\.i\s*=\s*([^\s;]+)/i.exec(part);
+      const d = /(?:^|\s)header\.d\s*=\s*([^\s;]+)/i.exec(part);
+      const i = /(?:^|\s)header\.i\s*=\s*([^\s;]+)/i.exec(part);
       const raw = d?.[1] ?? i?.[1];
-      if (raw) domain = raw.replace(/^.*@/, '').replace(/^"|"$/g, '').toLowerCase();
+      if (raw) domain = raw.replace(/^.*@/, '').toLowerCase();
       out.dkim.push({ verdict: v, domain });
+    }
+  }
+  if (suspicious) {
+    // An open quote or bracket can swallow the rest of the header. A bad result in there still counts: a sender who
+    // writes one himself only harms himself.
+    for (const m of value.matchAll(/(?:^|[\s;(")])(dkim|spf|dmarc)\s*=\s*fail\b/gi)) {
+      const method = m[1]!.toLowerCase();
+      if (method === 'spf') out.spf.push('fail');
+      else if (method === 'dmarc') out.dmarc.push('fail');
+      else out.dkim.push({ verdict: 'fail', domain: null });
     }
   }
   return out;
@@ -201,52 +250,44 @@ export function domainAligned(signing: string, fromDomain: string): boolean {
 
 /** The name of the server that wrote the header (RFC 8601 "authserv-id"), or null when it is left out. */
 export function authServerId(value: string): string | null {
-  if (STARTS_WITH_RESULT.test(value)) return null;
-  const first = value.split(';')[0]!.replace(/\([^()]*\)/g, ' ').trim();
-  const id = cleanHost((first.split(/\s+/)[0] ?? '').replace(/^"|"$/g, ''));
+  const { text } = stripFreeText(value);
+  if (STARTS_WITH_RESULT.test(text)) return null;
+  const id = cleanHost(text.split(';')[0]!.trim().split(/\s+/)[0] ?? '');
   return id || null;
 }
 
-const GMX = ['gmx.net', 'gmx.com', 'gmx.de', 'mail.com'];
 const MICROSOFT = ['outlook.com', 'office365.com', 'microsoft.com', 'hotmail.com'];
-const ZOHO = ['zoho.com', 'zohomail.com', 'zoho.eu', 'zohomail.eu'];
-/** Names the big providers write into the header, by the owner of the account's incoming server. */
+/**
+ * Names that providers write into the header, by the owner of the account's incoming server. Only providers known to
+ * put their own header on top of every message belong here. iCloud, GMX, mail.com and Zoho are left out: not confirmed.
+ */
 const PROVIDER_AUTH_SERVERS: Record<string, string[]> = {
   'gmail.com': ['google.com'],
   'office365.com': MICROSOFT,
   'outlook.com': MICROSOFT,
-  'me.com': ['icloud.com', 'apple.com'],
   'yahoo.com': ['yahoo.com'],
   'aol.com': ['yahoo.com', 'aol.com'],
   'fastmail.com': ['messagingengine.com', 'fastmail.com'],
-  'gmx.com': GMX,
-  'gmx.net': GMX,
-  'mail.com': GMX,
-  'zoho.com': ZOHO,
-  'zoho.eu': ZOHO,
 };
 
 /** The account that received the message. */
 export interface ReceivingAccount {
-  email: string;
   imap: { host: string };
-  smtp: { host: string };
 }
 
 /**
- * Was this header written by the server that received the mail for this account? Big providers have known names.
- * Any other server must share its registered domain with the account's incoming server, outgoing server or address
- * (`mx2.example.com` for `mail.example.com` or `me@example.com`).
+ * Was this header written by the server that received the mail for this account? Only for providers that always
+ * put their own header on top. Any other server may add none, or only to some mail; then the topmost header is
+ * the sender's own, and the name of the server is easy to guess. Nothing in the message tells the two apart, so the
+ * answer for such a server is always no.
  */
 export function authServerTrusted(value: string | undefined, account: ReceivingAccount | null | undefined): boolean {
   if (!value || !account) return false;
-  const id = authServerId(value);
   const names = PROVIDER_AUTH_SERVERS[ownerDomain(account.imap.host)];
-  if (names === MICROSOFT && id === null) return true;
-  if (id === null) return false;
-  if (names) return names.some((n) => id === n || id.endsWith('.' + n));
-  const address = account.email.split('@').pop() ?? '';
-  return [account.imap.host, account.smtp.host, address].some((h) => sameOwner(id, h));
+  if (!names) return false;
+  const id = authServerId(value);
+  if (id === null) return names === MICROSOFT;
+  return names.some((n) => id === n || id.endsWith('.' + n));
 }
 
 function domainOfAddress(address: string | null | undefined): string {
@@ -261,10 +302,10 @@ function domainOfAddress(address: string | null | undefined): string {
 export function authClearlyFailed(authResults: string | undefined, fromAddress: string | null | undefined): boolean {
   const r = parseAuthResults(authResults);
   if (r.dmarc.includes('fail')) return true;
-  if (r.dmarc.includes('pass')) return false;
+  if (r.dmarc.includes('pass') && !r.suspicious) return false;
   const from = domainOfAddress(fromAddress);
   const own = r.dkim.filter((x) => x.domain === null || (!!from && domainAligned(x.domain, from)));
-  if (own.some((x) => x.verdict === 'pass')) return false;
+  if (!r.suspicious && own.some((x) => x.verdict === 'pass')) return false;
   return own.some((x) => x.verdict === 'fail') || r.spf.includes('fail');
 }
 
@@ -273,7 +314,7 @@ export function authClearlyFailed(authResults: string | undefined, fromAddress: 
  *  - failed:   dmarc is `fail`; or dkim or spf is `fail` without dmarc=pass; or dkim passed only for a domain that does
  *              not match the From domain and spf + dmarc do not vouch for the sender.
  *  - verified: dkim pass with a matching signing domain, or spf pass together with dmarc pass.
- *  - unknown:  no header, no dkim / spf result, or a good result from a server we cannot tie to the account
+ *  - unknown:  no header, no dkim / spf result, or a good result that is not surely from the account's own server
  *              (`trusted` = authServerTrusted). A bad result counts from any server: nobody forges that for himself.
  */
 export function evaluateAuth(
@@ -281,13 +322,14 @@ export function evaluateAuth(
   fromAddress: string | null | undefined,
   trusted: boolean,
 ): UnsubscribeAuth {
-  const verified: UnsubscribeAuth = trusted ? 'verified' : 'unknown';
   const r = parseAuthResults(authResults);
+  const verified: UnsubscribeAuth = trusted && !r.suspicious ? 'verified' : 'unknown';
   const hasAny = r.dkim.length > 0 || r.spf.length > 0;
   if (!authResults || !hasAny) return 'unknown';
   if (r.dmarc.includes('fail')) return 'failed';
   // dmarc=pass already means that one good proof belongs to the sender's domain (forwarded mail often has spf=fail).
-  if (!r.dmarc.includes('pass') && (r.dkim.some((x) => x.verdict === 'fail') || r.spf.includes('fail'))) return 'failed';
+  const dmarcPass = r.dmarc.includes('pass') && !r.suspicious;
+  if (!dmarcPass && (r.dkim.some((x) => x.verdict === 'fail') || r.spf.includes('fail'))) return 'failed';
   const fromDomain = domainOfAddress(fromAddress);
   const dkimPass = r.dkim.filter((x) => x.verdict === 'pass');
   const aligned = !!fromDomain && dkimPass.some((x) => x.domain !== null && domainAligned(x.domain, fromDomain));

@@ -18,7 +18,7 @@ describe('migration 019 (body.opened_at)', () => {
     expect(db.pragma('user_version', { simple: true })).toBe(18);
 
     expect(migrate(db)).toBe(LATEST_VERSION);
-    expect(db.pragma('user_version', { simple: true })).toBe(MIGRATIONS.at(-1)!.version);
+    expect(db.pragma('user_version', { simple: true })).toBe(LATEST_VERSION);
     expect(db.prepare('SELECT fetched_at, opened_at FROM body').get()).toEqual({
       fetched_at: 4242,
       opened_at: 4242,

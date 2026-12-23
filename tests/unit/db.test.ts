@@ -372,7 +372,7 @@ describe('repos', () => {
       },
       123,
     );
-    expect(ctx.messages.getBody(id)).toEqual({ text: 'hello zebra', html: '<p>hello zebra</p>' });
+    expect(ctx.messages.getBody(id)).toEqual({ text: 'hello zebra', html: '<p>hello zebra</p>', incomplete: false });
     expect(ctx.messages.attachments(id)).toHaveLength(1);
     const [h] = ctx.messages.headers([id]);
     expect(h.bodyCached).toBe(true);

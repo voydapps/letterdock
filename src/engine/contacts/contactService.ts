@@ -13,6 +13,7 @@ import { cleanAddress, cleanName, fold, isNoReply, tokenize } from './text';
 
 const DAY_MS = 86_400_000;
 const BACKFILL_CHUNK = 1500;
+/** Also kept in backups (db/essentials.ts): without it the contacts would be learned from nothing again. */
 const BACKFILL_KEY = 'contacts.backfill';
 /** Bump to run the backfill again (it resets the counters first). */
 const BACKFILL_VERSION = '1';

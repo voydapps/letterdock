@@ -51,6 +51,15 @@ export interface DraftStateRow {
   source_key?: string | null;
 }
 
+/** The place of a server draft without a Message-ID that was opened here (migration 022). */
+export interface OldCopyRow {
+  account_id: string;
+  message_id: string;
+  folder_id: number;
+  uid: number;
+  uidvalidity: number;
+}
+
 export interface ComposeFileRow {
   token: string;
   path: string;
@@ -242,6 +251,37 @@ export class ComposeRepo {
     return this.db
       .prepare('SELECT message_id FROM draft_tombstone WHERE account_id = ? ORDER BY created_at')
       .all(accountId) as { message_id: string }[];
+  }
+
+  noteOldCopy(c: OldCopyRow): void {
+    this.db
+      .prepare(
+        `INSERT OR REPLACE INTO draft_old_copy (account_id, message_id, folder_id, uid, uidvalidity, ready)
+         VALUES (@account_id, @message_id, @folder_id, @uid, @uidvalidity, 0)`,
+      )
+      .run(c);
+  }
+
+  /** The old copy is not needed any more. True when there was one. */
+  releaseOldCopy(accountId: string, messageId: string): boolean {
+    return (
+      this.db
+        .prepare('UPDATE draft_old_copy SET ready = 1 WHERE account_id = ? AND message_id = ?')
+        .run(accountId, messageId).changes > 0
+    );
+  }
+
+  /** Old copies to delete on the server. */
+  releasedCopies(accountId: string): OldCopyRow[] {
+    return this.db
+      .prepare('SELECT * FROM draft_old_copy WHERE account_id = ? AND ready = 1')
+      .all(accountId) as OldCopyRow[];
+  }
+
+  forgetOldCopy(accountId: string, messageId: string): void {
+    this.db
+      .prepare('DELETE FROM draft_old_copy WHERE account_id = ? AND message_id = ?')
+      .run(accountId, messageId);
   }
 
   // ---------- compose files ----------

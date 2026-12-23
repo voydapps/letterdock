@@ -2,11 +2,16 @@
 import { join } from 'node:path';
 import type { AppEvent, AppSettings, ComposeMode, IpcReq, IpcRes } from '../shared/ipc';
 import type { EngineChannel } from '../shared/channels';
-import type { MainToEngineMethods } from '../shared/internal';
+import type { DbRecovery, DbRepairSummary, MainToEngineMethods } from '../shared/internal';
 import { makeNetworkDeps, type DiscoverDeps } from './accounts/autodiscover';
+import { SignInGate } from './accounts/signInGate';
 import { AccountService } from './accounts/accountService';
 import { EventHub, type EngineContext, type SecretsClient } from './context';
-import { openDatabase, type Db } from './db/connection';
+import type { Db } from './db/connection';
+import { DISK_FULL_TEXT, isDiskFull, noteDbError } from './db/dbErrors';
+import { DB_FILE, openMailDatabase } from './db/open';
+import { Housekeeping } from './housekeeping';
+import { AppException } from '../shared/errors';
 import { AccountRepo } from './db/repos/accountRepo';
 import { FolderRepo } from './db/repos/folderRepo';
 import { MessageRepo } from './db/repos/messageRepo';
@@ -23,6 +28,7 @@ import { Jobs } from './messages/jobs';
 import { SelectionService } from './messages/selectionService';
 import { SendersService } from './senders/sendersService';
 import { MessageService } from './messages/messageService';
+import { MailReader } from './messages/mailReader';
 import { EmlService } from './messages/emlService';
 import { ConversationService } from './messages/conversationService';
 import { RulesService } from './messages/rulesService';
@@ -76,11 +82,23 @@ export interface EngineOptions {
   online?: boolean;
   /** Test-only: other waits, or another clock, for the connection logic. */
   connTimings?: Partial<ConnTimings>;
+  /** The app version (a new version may try mail that could not be read once more). */
+  appVersion?: string;
+  /** The built messages/parseSource file, started as a worker thread for big mail. Default: no worker. */
+  parseWorkerFile?: string;
+  /** Test-only: how long one message may take to read (default 12000). */
+  parseLimitMs?: number;
+  /** What to do with the mail database before it is opened (after a problem, chosen by the user). */
+  recovery?: DbRecovery;
 }
 
 type Handlers = { [C in EngineChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C> };
 
 export interface Engine {
+  /** Set when the mail database was repaired at this start. */
+  repaired?: DbRepairSummary;
+  /** Backups, health check and clean-up while nothing happens. */
+  housekeeping: Housekeeping;
   ctx: EngineContext;
   sessions: SessionManager;
   actions: ActionService;
@@ -107,8 +125,16 @@ export interface Engine {
 }
 
 export function createEngine(opts: EngineOptions): Engine {
-  const db =
-    opts.db ?? openDatabase(join(opts.dataDir, 'mail.db'), { nativeBinding: opts.nativeBinding });
+  const opened = opts.db
+    ? { db: opts.db }
+    : openMailDatabase({
+        dataDir: opts.dataDir,
+        nativeBinding: opts.nativeBinding,
+        recovery: opts.recovery,
+        log: opts.log,
+        now: opts.now,
+      });
+  const db = opened.db;
   const folders = new FolderRepo(db);
   const ctx: EngineContext = {
     dataDir: opts.dataDir,
@@ -134,17 +160,23 @@ export function createEngine(opts: EngineOptions): Engine {
     connTimings: opts.connTimings,
     recentMoves: new Map(),
   } as unknown as EngineContext;
+  ctx.signInGate = new SignInGate(
+    (id) => ctx.accounts.get(id),
+    (id, force) => ctx.secrets.getCredential(id, force),
+  );
   ctx.contacts = new ContactService(ctx);
   const sessions = new SessionManager(ctx, opts.online ?? true);
   const accounts = new AccountService(ctx, sessions, opts.discoverDeps ?? makeNetworkDeps());
-  const messages = new MessageService(ctx, sessions);
+  ctx.messages.appVersion = opts.appVersion ?? '';
+  const reader = new MailReader(opts.parseWorkerFile ?? null, ctx.log, opts.parseLimitMs);
+  const messages = new MessageService(ctx, sessions, reader);
   ctx.prefetchMessage = (id) => messages.prefetch(id);
   const actions = new ActionService(ctx, sessions);
   const folderSvc = new FolderService(ctx, sessions, actions);
   const search = new SearchService(ctx, sessions);
   const compose = new ComposeService(ctx, sessions, messages, actions);
   const scheduled = new ScheduledService(ctx, sessions, compose);
-  const eml = new EmlService(ctx, (src, mode, files) => compose.prepareFromParsed(src, mode as Exclude<ComposeMode, 'new'>, files));
+  const eml = new EmlService(ctx, (src, mode, files) => compose.prepareFromParsed(src, mode as Exclude<ComposeMode, 'new'>, files), reader);
   const rules = new RulesService(ctx, actions);
   const conversations = new ConversationService(ctx, messages, actions);
   const lightUndo = new LightUndo(() => ctx.now());
@@ -153,6 +185,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const unsubscribe = new UnsubscribeService(ctx, messages, compose, actions);
   ctx.light = {
     async onNewMail(folder, res) {
+      if (res.kind === 'initial') pinMute.markAgain(res.added);
       if (res.kind !== 'incremental' || res.added.length === 0) return;
       // A reply in a conversation with snoozed messages brings them back at once.
       if (snooze.hasSnoozed()) {
@@ -169,6 +202,11 @@ export function createEngine(opts: EngineOptions): Engine {
       await pinMute.onNewMail(folder, res);
     },
   };
+  const housekeeping = new Housekeeping(ctx, {
+    dbFile: opts.db ? null : join(opts.dataDir, DB_FILE),
+    nativeBinding: opts.nativeBinding,
+  });
+  ctx.onAccountRemoved = () => housekeeping.accountRemoved();
   const jobs = new Jobs(ctx);
   const selection = new SelectionService(ctx, actions, search, jobs);
   actions.onSnoozeRestored = () => void snooze.recheck();
@@ -427,6 +465,8 @@ export function createEngine(opts: EngineOptions): Engine {
   };
 
   return {
+    ...('repaired' in opened && opened.repaired ? { repaired: opened.repaired } : {}),
+    housekeeping,
     ctx,
     sessions,
     actions,
@@ -443,10 +483,16 @@ export function createEngine(opts: EngineOptions): Engine {
     snippetRepairReady: () => snippetRepair.whenDone(),
     async handle(channel, payload) {
       const h = (handlers as Record<string, (r: unknown) => unknown>)[channel];
-      if (h) return h(payload);
       const i = (internal as Record<string, (r: unknown) => unknown>)[channel];
-      if (i) return i(payload);
-      throw new Error(`Unknown channel: ${channel}`);
+      if (!h && !i) throw new Error(`Unknown channel: ${channel}`);
+      housekeeping.touch();
+      try {
+        return await (h ?? i)!(payload);
+      } catch (e) {
+        noteDbError(e); // damage in the database: the user is asked to repair it
+        if (isDiskFull(e)) throw new AppException('DB_ERROR', DISK_FULL_TEXT, { details: String((e as Error).message) });
+        throw e;
+      }
     },
     start() {
       const phases: Record<string, number> = {};
@@ -472,6 +518,7 @@ export function createEngine(opts: EngineOptions): Engine {
           }
           ctx.hub.touchCounts(); // the renderer gets the stored numbers either way
         } catch (e) {
+          noteDbError(e);
           ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'recomputing folder counts failed');
         }
       });
@@ -501,6 +548,7 @@ export function createEngine(opts: EngineOptions): Engine {
           ctx.log.warn({ err: String(e?.message ?? e) }, 'contacts backfill failed'),
         );
       });
+      phase('housekeeping', () => housekeeping.start());
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');
     },
@@ -513,6 +561,7 @@ export function createEngine(opts: EngineOptions): Engine {
       snippetRepair.stop();
       scheduled.stop();
       snooze.stop();
+      messages.close();
       jobs.stop();
       selection.stop();
       senders.stop();
@@ -521,6 +570,7 @@ export function createEngine(opts: EngineOptions): Engine {
         const end = Date.now() + limitMs;
         const left = (max = Infinity) => Math.max(0, Math.min(max, end - Date.now()));
         // Little patience for work that goes on at the next start anyway, then cut the connections.
+        await within(housekeeping.stop(), left(1000));
         await within(jobs.drain(), left(1000));
         await compose.shutdown(left(3000));
         actions.stop();
@@ -535,6 +585,7 @@ export function createEngine(opts: EngineOptions): Engine {
         else ctx.log.warn('closing with work in progress');
         return;
       }
+      await housekeeping.stop();
       await jobs.drain();
       await compose.shutdown().catch(() => undefined);
       actions.stop();

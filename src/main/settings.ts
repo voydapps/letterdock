@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { AppSettings, OAuthSettings, OAuthSettingsUpdate, QuickReply } from '../shared/ipc';
 import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REPLY_TEXT_MAX } from '../shared/ipc';
@@ -104,24 +104,62 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
   return out;
 }
 
+/** A virus scanner or a backup program can hold the file for a moment. */
+function readPatiently(path: string): string {
+  for (let i = 0; ; i++) {
+    try {
+      return readFileSync(path, 'utf8');
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? '';
+      if (i >= 5 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
 /** Non-secret settings in settings.json. */
 export class SettingsStore {
   private file: StoredFile;
   /** Why settings.json could not be read at the start (the defaults are used then). For the log. */
   readonly loadError: string | null = null;
 
+  /** An unreadable settings file must be put aside before a new one is written. */
+  private setAside = false;
+
   constructor(private readonly path: string) {
     let raw: Partial<StoredFile> = {};
     try {
-      raw = JSON.parse(readFileSync(path, 'utf8')) as Partial<StoredFile>;
+      const v = JSON.parse(readPatiently(path)) as unknown;
+      if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SyntaxError('The file does not hold settings.');
+      raw = v as Partial<StoredFile>;
     } catch (e) {
       // No file is the first run. Anything else is a problem worth a line in the log.
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') this.loadError = String((e as Error)?.message ?? e);
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.loadError = String((e as Error)?.message ?? e);
+        this.setAside = true;
+        // Damaged content will not get better. A file that is only locked now may be fine at the next start.
+        if (e instanceof SyntaxError) this.keepUnreadable();
+      }
     }
     this.file = {
       app: mergeSettings(raw.app),
       oauth: { microsoft: { ...DEFAULT_OAUTH, ...(raw.oauth?.microsoft ?? {}) } },
     };
+  }
+
+  /**
+   * Put a settings file that could not be read aside as settings.json.corrupt, so nothing the user typed
+   * is lost (quick replies!). An older one is not overwritten.
+   */
+  private keepUnreadable(): void {
+    let to = `${this.path}.corrupt`;
+    if (existsSync(to)) to = `${this.path}.${new Date().toISOString().replace(/[^0-9]/g, '')}.corrupt`;
+    try {
+      renameSync(this.path, to);
+      this.setAside = false;
+    } catch {
+      /* save() tries again before it writes a new file */
+    }
   }
 
   get(): AppSettings {
@@ -164,6 +202,7 @@ export class SettingsStore {
   }
 
   private save(): void {
+    if (this.setAside) this.keepUnreadable();
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp`;
     writeFileSync(tmp, JSON.stringify(this.file, null, 2));

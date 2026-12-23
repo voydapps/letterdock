@@ -22,6 +22,17 @@ export class FakeClock {
     clear: (h) => void this.entries.delete(h as Entry),
   };
 
+  /** The user or Windows sets the clock back. Timers do not care: they keep their remaining time. */
+  setBack(ms: number): void {
+    this.t -= ms;
+    for (const e of this.entries) e.at -= ms;
+  }
+
+  /** Timers that wait. */
+  get waiting(): number {
+    return this.entries.size;
+  }
+
   /** Move the time forward and fire what is due, oldest first. */
   advance(ms: number): void {
     const end = this.t + ms;

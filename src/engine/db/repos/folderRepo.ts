@@ -1,6 +1,7 @@
 import type { Folder, FolderId, FolderRole } from '../../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
+import { longTask } from '../../longTask';
 import { excludedFromUnified } from './accountRepo';
 
 export interface FolderRow {
@@ -222,6 +223,10 @@ export class FolderRepo {
 
   /** Recompute the counts of every folder from the message table (repairs numbers that went wrong). */
   recomputeAll(): void {
+    longTask('folder counts', () => this.recomputeEvery());
+  }
+
+  private recomputeEvery(): void {
     // One pass over the messages (grouped by folder) instead of one query per folder.
     const ids = this.db.prepare('SELECT id FROM folder').all() as { id: number }[];
     const per = new Map<number, { total: number; unread: number }>();

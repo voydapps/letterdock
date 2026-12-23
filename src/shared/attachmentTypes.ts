@@ -24,7 +24,7 @@ export const DIRECT_OPEN_EXTENSIONS: ReadonlySet<string> = new Set([
 /** Types that can run code, install something, change settings or make Windows sign in to another PC. */
 export const DANGEROUS_EXTENSIONS: ReadonlySet<string> = new Set([
   // programs, installers, drivers, app packages
-  ...words('exe com scr pif cpl dll ocx sys drv ax efi msi msp mst msu msix msixbundle appx appxbundle appinstaller'),
+  ...words('exe com scr pif cpl dll ocx sys drv ax efi msi msp mst msu msix msixbundle appx appxbundle appinstaller ppkg'),
   ...words('application appref-ms manifest gadget xbap xap vsto vsix air jar jnlp class wsb'),
   // scripts
   ...words('bat cmd btm ps1 ps1xml ps2 ps2xml psc1 psc2 psd1 psm1 pssc cdxml msh msh1 msh2 mshxml msh1xml msh2xml'),

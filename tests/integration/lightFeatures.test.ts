@@ -43,7 +43,6 @@ const LIST_HEADERS = [
   'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
   'List-Id: "Example News" <news.example.com>',
 ];
-/** Written by the server of the test account (me@example.com). */
 const AR_PASS = 'Authentication-Results: mx.example.com; dkim=pass header.d=news.example.com; spf=pass; dmarc=pass';
 
 interface BootOpts {
@@ -561,7 +560,7 @@ describe('unsubscribe', () => {
     const info = await call<UnsubscribeInfo>(c.h, 'unsubscribe.info', { messageId: id });
     expect(info).toMatchObject({
       available: true,
-      auth: 'verified',
+      auth: 'unknown', // a private mail server: the header could be the sender's own, so one more question is asked
       listKey: 'news.example.com',
       listName: 'Example News',
       sender: 'news@news.example.com',
@@ -604,6 +603,7 @@ describe('unsubscribe', () => {
     const c = await boot({
       extra: [
         mk('Unknown sender', '<u1@x>', []),
+        mk('Google says good', '<u6@x>', ['Authentication-Results: mx.google.com; dkim=pass header.d=news.example.com; spf=pass; dmarc=pass']),
         mk('Good result, foreign server', '<u5@x>', ['Authentication-Results: mx.p.test; dkim=pass header.d=news.example.com; spf=pass; dmarc=pass']),
         mk('Failed dkim', '<u2@x>', ['Authentication-Results: mx.p.test; dkim=fail header.d=news.example.com; spf=pass']),
         mk('Wrong domain', '<u3@x>', ['Authentication-Results: mx.p.test; dkim=pass header.d=evil.test']),
@@ -614,6 +614,13 @@ describe('unsubscribe', () => {
       ],
     });
     const info = (s: string) => call<UnsubscribeInfo>(c.h, 'unsubscribe.info', { messageId: idOf(c, s) });
+    // The same messages in an account of a provider that always writes the header: now the good result counts.
+    const imapHost = (host: string) => c.h.engine.ctx.db.prepare('UPDATE account SET imap_host = ? WHERE id = ?').run(host, c.acc.id);
+    imapHost('imap.gmail.com');
+    expect(await info('Google says good')).toMatchObject({ auth: 'verified', available: true });
+    expect(await info('Good result, foreign server')).toMatchObject({ auth: 'unknown', available: true });
+    imapHost(c.acc.imap.host);
+    expect(await info('Google says good')).toMatchObject({ auth: 'unknown', available: true });
     expect(await info('Unknown sender')).toMatchObject({ auth: 'unknown', available: true });
     // A sender can write a good result himself: it proves nothing, but Unsubscribe stays (with one more question).
     expect(await info('Good result, foreign server')).toMatchObject({ auth: 'unknown', available: true });

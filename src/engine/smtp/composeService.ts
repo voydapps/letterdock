@@ -1929,7 +1929,14 @@ export class ComposeService implements DraftsApi {
       this.ctx.scheduler?.onOutboxFinished(row.id, scheduledId, 'unclear');
     })();
     this.ctx.hub.emit({ type: 'outbox:changed' });
-    this.ctx.hub.emit({ type: 'send:result', outboxId: row.id, ok: false, maybeSent: true, error: makeError('TIMEOUT', reason) });
+    this.ctx.hub.emit({
+      type: 'send:result',
+      outboxId: row.id,
+      ok: false,
+      maybeSent: true,
+      ...(reason === NOT_LOOKED ? { notLooked: true as const } : {}),
+      error: makeError('TIMEOUT', reason),
+    });
     this.checks.delete(row.id);
     this.sendAnyway.delete(row.id);
     this.schedule(row.id, this.ctx.now());

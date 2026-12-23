@@ -166,8 +166,10 @@ describe('no answer after the whole message', () => {
     const item = await waitFor('asks', async () => (await outbox(h)).find((o) => o.maybeSent));
     await quiet();
     imap!.rejectCommands(['UID SEARCH']);
+    expect(h.eventsOfType('send:result').at(-1)).not.toHaveProperty('notLooked');
     await call(h, 'outbox.retry', { outboxId: item.id });
     await waitFor('asks again', async () => (await outbox(h)).some((o) => o.maybeSent && /could not look into your Sent folder/.test(o.lastError ?? '')));
+    expect(h.eventsOfType('send:result').at(-1)).toMatchObject({ ok: false, maybeSent: true, notLooked: true });
     await quiet();
     expect(smtp!.mails).toHaveLength(1);
     // The user knows it now. A passing problem in between does not ask a third time.

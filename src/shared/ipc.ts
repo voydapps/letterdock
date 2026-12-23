@@ -1506,7 +1506,11 @@ export interface AppSettings {
   imageCacheMaxMb: number;
   /** Cached images not shown for this many days are removed (7, 30 or 90; default 30). */
   imageCacheMaxAgeDays: number;
-  maxWorkConnectionsPerAccount: number; // 1..4
+  /**
+   * 1..4, besides the main connection. With 1, a click waits for the step that runs (a sync, a download), and a mail
+   * cannot be asked for over a second connection when the first one is silent. With 2 or more, one stays free.
+   */
+  maxWorkConnectionsPerAccount: number;
   verboseLogging: boolean;
   autoUpdateCheck: boolean; // section 0, item 7
   /** Undo-send delay in ms: 0 (off), 5000, 10000 or 30000. */
@@ -1941,8 +1945,12 @@ export type AppEvent =
   | { type: 'rulesActivity:changed' }
   | ({ type: 'rules:progress' } & RulesProgress)
   | { type: 'outbox:changed' }
-  /** `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision. */
-  | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; error?: AppError }
+  /**
+   * `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision.
+   * `notLooked` (only with `maybeSent`): the user chose "Send again", but the Sent folder could not be searched for
+   * the first copy, so nothing was sent this time.
+   */
+  | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; notLooked?: true; error?: AppError }
   | { type: 'update:status'; status: UpdateStatus }
   /**
    * Letterdock closes when `sending` messages have left (0: that is over, it stays open or closes now).

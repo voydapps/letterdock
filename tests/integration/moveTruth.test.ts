@@ -2422,6 +2422,46 @@ describe('what the user put on a mail that has to be read from the server again'
   });
 });
 
+describe('a folder comes back, and it is renamed before its mail could be read', () => {
+  const notes = (): string[] => h!.engine.ctx.db.prepare("SELECT k FROM kv WHERE k LIKE 'marks_wait%'").pluck().all() as string[];
+  it.each<[string, string, string, string, string]>([
+    ['the folder itself', 'P', 'P', 'Q', 'Q'],
+    ['the folder above it', 'A/P', 'A', 'B', 'B/P'],
+    ['to a name that is in use on the server', 'P', 'P', 'Taken', 'Taken (2)'],
+  ])('%s: the mail keeps its pin and its star', async (_what, path, rename, name, now) => {
+    await boot({ inbox: [mail('Other'), mail('One')] });
+    for (const p of path === 'A/P' ? ['A', 'A/P'] : [path]) await server!.withClient((c) => c.mailboxCreate(p));
+    await server!.withClient(async (c) => {
+      await c.mailboxOpen('INBOX');
+      await c.messageMove('2', path);
+    });
+    await h!.engine.sessions.get(acc).discoverFolders();
+    await sync(path);
+    await offline();
+    const id = idOf(path, 'One');
+    await act([id], { type: 'flag', flagged: true });
+    h!.engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id);
+    await call('folders.delete', { folderId: folder(path) });
+    server!.rejectNext(['DELETE'], { code: 'NOPERM', times: 1 });
+    server!.rejectNext(['UID FETCH'], { code: 'UNAVAILABLE', times: 1e6 });
+    await online();
+    await sent();
+    await waitFor('the folder is back', () => h!.engine.ctx.folders.rowByPath(acc, path) !== null);
+    expect(notes()).toEqual([`marks_wait_at:${acc}:${path}`]);
+    if (name === 'Taken') await server!.withClient((c) => c.mailboxCreate('Taken'));
+    await call('folders.rename', { folderId: folder(rename), newName: name });
+    await sent();
+    expect(exists(now)).toBe(true);
+    server!.allowCommands();
+    await sync(now);
+    const row = () => h!.engine.ctx.db.prepare('SELECT pinned_at, flag_flagged FROM message WHERE folder_id = ?').raw().get(folder(now));
+    await waitFor('it is read', () => row() !== undefined);
+    await sent();
+    expect([row(), notes()]).toEqual([[5, 1], []]);
+    expect(flagsOn(now, 'One')).toContain('\\Flagged');
+  });
+});
+
 describe('a server that gives a folder a new UIDVALIDITY every time it is opened', () => {
   /** From now on, for INBOX. */
   function alwaysNew(): void {

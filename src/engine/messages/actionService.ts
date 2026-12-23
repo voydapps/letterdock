@@ -32,7 +32,7 @@ import type { SessionManager } from '../imap/sessionManager';
 import { HeldOps, Resting, type OpPlaces } from './heldOps';
 import { remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
-import { readNote, writeNote } from '../db/folderNotes';
+import { MARKS_AT, readNote, writeNote } from '../db/folderNotes';
 import { fetchMails } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
 import { askGapCheck, wantMail } from '../imap/gapCheck';
@@ -259,7 +259,7 @@ interface Spot<O> {
 
 /** What tells this mail from another one on the server. */
 const marksOf = (folderId: FolderId): string => `marks_wait:${folderId}`;
-const marksAt = (accountId: string, path: string): string => `marks_wait_at:${accountId}:${path}`;
+const marksAt = (accountId: string, path: string): string => `${MARKS_AT}${accountId}:${path}`;
 /** Mail that did not come back in this time does not come back. */
 const KEEP_MARKS_MS = 30 * 86_400_000;
 

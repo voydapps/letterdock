@@ -18,6 +18,7 @@ import type { ImapFlow, SearchObject } from 'imapflow';
 import type { AppError, FolderId, FolderRole, MessageId } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
+import { moveNotesAt } from '../db/folderNotes';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import { hasUnknown, knownMail } from '../imap/gapCheck';
 import type { SessionManager } from '../imap/sessionManager';
@@ -756,6 +757,7 @@ export class FolderOps {
     const others = this.queue.atomic(() => {
       this.finish(op);
       const made = res.to === toPath ? [] : this.replan(accountId, toPath, res.to, delimiter);
+      moveNotesAt(this.ctx.db, accountId, (p) => renamed(p, fromPath, res.to, delimiter));
       // Moves out of a folder that is not here any more remember its path on the server.
       const now = (p: string | undefined) => p !== undefined && renamed(p, fromPath, res.to, delimiter);
       for (const o of this.queue.forAccount(accountId)) {

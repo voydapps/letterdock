@@ -482,6 +482,36 @@ function tellChanges(ctx: EngineContext, folder: FolderRow, { added, updated, re
   }
 }
 
+interface UidList {
+  uidValidity: string;
+  uidNext: number;
+  exists: number;
+  to: number;
+  uids: number[];
+}
+/** The lists of the folders where the user loads older mail page by page (in a big folder each is hundreds of KB). */
+const uidLists = new WeakMap<EngineContext, Map<FolderId, UidList>>();
+const MAX_UID_LISTS = 5;
+
+/**
+ * The UIDs in the folder, up to `to`. Kept for the next page, for as long as the folder that was just opened is the
+ * same: new mail always raises UIDNEXT, and without new mail a deleted one lowers the count.
+ */
+async function uidsUpTo(ctx: EngineContext, client: ImapFlow, folderId: FolderId, mb: Mailbox, to: number): Promise<number[]> {
+  if (to < 1 || mb.exists === 0) return [];
+  const lists = uidLists.get(ctx) ?? new Map<FolderId, UidList>();
+  uidLists.set(ctx, lists);
+  const uidValidity = String(mb.uidValidity);
+  const { uidNext, exists } = mb; // (before the question: it may change while the server answers)
+  const kept = lists.get(folderId);
+  if (kept && kept.uidValidity === uidValidity && kept.uidNext === uidNext && kept.exists === exists && kept.to >= to) return kept.uids;
+  const uids = answered(await client.search({ uid: `1:${to}` }, { uid: true }));
+  lists.delete(folderId);
+  if (uidNext && client.usable) lists.set(folderId, { uidValidity, uidNext, exists, to, uids });
+  for (const id of [...lists.keys()].slice(0, -MAX_UID_LISTS)) lists.delete(id);
+  return uids;
+}
+
 /**
  * Fetch the next page of older messages (sync.loadOlder). Mostly they have lower UIDs than what is here. But mail that
  * was copied or imported into the folder has a high UID and an old date, so the first sync left it out: it comes first.
@@ -510,7 +540,7 @@ export async function loadOlder(
   // (Asked before the server answers: mail that is moved or deleted here meanwhile is not missing.)
   const left = leftForAge(ctx, folder, oldest);
   const to = left ? folder.uidnext! - 1 : oldest - 1;
-  const server = to >= 1 && mb.exists > 0 ? answered(await client.search({ uid: `1:${to}` }, { uid: true })) : [];
+  const server = await uidsUpTo(ctx, client, folderId, mb, to);
   const older = [...server.filter((u) => u < oldest), ...(left?.(server) ?? [])];
   const picks = pickInitialUids(older, OLDER_PAGE);
   let fetched = 0;
@@ -534,6 +564,7 @@ export async function loadOlder(
   emitIdle(ctx, folder);
   tries.clear();
   const reachedStart = picks.length >= older.length;
+  if (reachedStart) uidLists.get(ctx)?.delete(folderId);
   ctx.folders.saveSyncState(folderId, {
     oldestSyncedUid: picks.length > 0 ? Math.min(oldest, ...picks) : 1,
     historyComplete: reachedStart,

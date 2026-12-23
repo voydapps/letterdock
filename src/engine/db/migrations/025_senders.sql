@@ -5,6 +5,10 @@
 --   Row ids are not used for that: SQLite gives them to other mail later.
 ALTER TABLE message ADD COLUMN has_list INTEGER;  -- 1 = came with a List-Unsubscribe header
 
+-- 0.7 wrote the UIDVALIDITY of folders that are never synced (All Mail of Gmail) only in kv; moves out of them need it.
+UPDATE folder SET uidvalidity = (SELECT CAST(v AS INTEGER) FROM kv WHERE k = 'rows_checked:' || folder.id)
+ WHERE uidvalidity IS NULL AND EXISTS (SELECT 1 FROM kv WHERE k = 'rows_checked:' || folder.id);
+
 -- Everything needed to count and pick the mail of a sender, so 50,000 messages need no look into the table.
 CREATE INDEX idx_msg_from ON message(from_addr COLLATE NOCASE, account_id, folder_id, flag_deleted, flag_draft,
   flag_flagged, pinned_at, snoozed_until, message_id, date_ms, internal_ms, size);

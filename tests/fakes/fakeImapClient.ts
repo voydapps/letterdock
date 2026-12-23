@@ -17,8 +17,21 @@ export class FakeImap {
   uidValidity = 100n;
   condstore = false;
   usable = true;
+  /** What the server says about UIDNEXT, given the right number. */
+  tellUidNext: (right: number) => number | undefined = (right) => right;
+  /** Mail that cannot be read: the whole FETCH is answered with NO, or this mail is left out of the answer. */
+  refuses = new Set<number>();
+  silent = new Set<number>();
+  /** SEARCH HEADER works, or is refused together with the slow way (reading the list). */
+  byMessageId: boolean | 'refused' = false;
+  /** More about the refusal. */
+  refusal: object = {};
+  /** Mails with this subject all have the same Message-ID. */
+  sameId = new Set<string>();
   /** Every question that was asked, with the UIDs it named. */
   asked: string[] = [];
+  /** The range of every FETCH. */
+  fetched: string[] = [];
   modseq = 1n;
   calls: string[] = [];
   failFetchAfter: number | null = null;
@@ -77,7 +90,7 @@ export class FakeImap {
     const mailbox = {
       path: 'INBOX',
       uidValidity: this.uidValidity,
-      uidNext: this.top + 1,
+      uidNext: this.tellUidNext(this.top + 1) as number,
       exists: this.msgs.length,
       highestModseq: this.condstore ? this.modseq : undefined,
     };
@@ -97,12 +110,23 @@ export class FakeImap {
     return out;
   }
 
-  async search(q: { since?: Date; uid?: string }) {
+  private idOf(m: FakeMsg): string {
+    return this.sameId.has(m.subject) ? `<${m.subject}@x>` : `<${m.subject.replace('msg ', '')}@x>`;
+  }
+
+  // eslint-disable-next-line require-yield
+  async *fetch(): AsyncGenerator<never> {
+    throw Object.assign(new Error('Command failed'), { responseStatus: 'NO', ...this.refusal });
+  }
+
+  async search(q: { since?: Date; before?: Date; uid?: string; header?: Record<string, string> }): Promise<number[]> {
+    if (q.header && this.byMessageId === 'refused') return false as never;
     this.asked.push(`search ${q.uid ?? ''}${q.since ? ' since' : ''}`.replace('  ', ' '));
     return this.answer('search', () => {
       let list = this.msgs;
       // (A whole day, as on a real server.)
       if (q.since) list = list.filter((m) => m.internalDate.getTime() >= Math.floor(q.since!.getTime() / 86_400_000) * 86_400_000);
+      if (q.header) list = list.filter((m) => this.idOf(m) === q.header!['message-id']);
       if (q.uid) {
         const set = this.expand(q.uid);
         list = list.filter((m) => set.has(m.uid));
@@ -116,6 +140,10 @@ export class FakeImap {
     if (this.failFetchAfter !== null && this.fetches > this.failFetchAfter) {
       throw new Error('connection lost');
     }
+    this.fetched.push(range);
+    if (query.envelope && this.msgs.some((m) => this.refuses.has(m.uid) && this.expand(range).has(m.uid))) {
+      throw Object.assign(new Error('Command failed'), { responseStatus: 'NO', responseText: 'Some messages could not be FETCHed (Failure)' });
+    }
     const call = opts.changedSince !== undefined ? 'fetch-changedsince' : query.envelope ? 'fetch' : 'fetch-flags';
     return this.answer(call, () => this.rows(range, query, opts));
   }
@@ -124,7 +152,8 @@ export class FakeImap {
     const set = this.expand(range);
     const found = this.msgs
       .filter((m) => set.has(m.uid))
-      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince);
+      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince)
+      .filter((m) => !query.envelope || !this.silent.has(m.uid));
     for (const m of found) {
       const mb = this.mailbox;
       if (!mb) continue;
@@ -142,7 +171,7 @@ export class FakeImap {
         ? {
             envelope: {
               subject: m.subject,
-              messageId: `<${m.uid}@x>`,
+              messageId: this.idOf(m),
               date: m.internalDate,
               from: [{ name: 'A', address: 'a@x.com' }],
               to: [{ address: 'me@example.com' }],

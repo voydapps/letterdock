@@ -1,12 +1,13 @@
 // Where the check for missing mail (imap/gapCheck.ts), the check of stored rows (imap/rowCheck.ts) and the clean-up
 // meet: mail that is found late is new to the user, and a move that is not over is no missing mail.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { activeWaits } from '../../src/engine/imap/newMail';
 import { askGapCheck, gapStep, newGapWork, type GapAnswer } from '../../src/engine/imap/gapCheck';
 import { rowKey } from '../../src/engine/messages/identity';
 import type { AppEvent, CleanupLogRes, CleanupPreview, JobProgress, SenderChoiceValue } from '../../src/shared/ipc';
 import { KNOWN_PROVIDERS } from '../../src/shared/providers';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
-import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
+import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
 
 const DAY = 86_400_000;
 const NEWS = 'news@shop.example';
@@ -104,6 +105,116 @@ describe('mail that is found late', () => {
   });
 });
 
+/** Every FETCH of headers that covers this UID is answered with NO, until `allowCommands()`. */
+function refuse(uid: number): void {
+  const covers = (p: string) => {
+    const [a, b] = p.split(':').map((x) => (x === '*' ? Infinity : Number(x)));
+    return uid >= a! && uid <= (b ?? a!);
+  };
+  server!.rejectNext(['UID FETCH'], {
+    times: Infinity,
+    when: (c) => JSON.stringify(c.attributes).includes('ENVELOPE') && String(c.attributes?.[0]?.value).split(',').some(covers),
+  });
+}
+
+describe('new mail that the server refuses at first (imap/newMail.ts)', () => {
+  /** The server lists this mail, and answers every FETCH of it with NO until `allowCommands()`. */
+  async function refused(late: SeedMessage = mail('Late')): Promise<void> {
+    const uid = server!.mailbox('INBOX').uidnext!;
+    refuse(uid);
+    server!.deliver('INBOX', late);
+    await waitFor('refused', async () => {
+      await sync();
+      return activeWaits(h!.engine.ctx, folder('INBOX')).has(uid);
+    });
+    expect(here('INBOX')).not.toContain('Late');
+  }
+  const sync = () => call('sync.folder', { folderId: folder('INBOX') }).catch(() => undefined);
+  const comesIn = () => {
+    server!.allowCommands();
+    return waitFor('here', async () => {
+      await sync();
+      return h!.engine.ctx.db.prepare("SELECT 1 FROM message WHERE subject = 'Late'").get() !== undefined;
+    });
+  };
+  /** It was refused so much earlier for the first time. (After some hours a sync asks only once a minute.) */
+  function longer(ms: number): void {
+    const k = `new_mail:${folder('INBOX')}`;
+    const note = JSON.parse(db().prepare('SELECT v FROM kv WHERE k = ?').pluck().get(k) as string) as { waits: Record<string, { since: number; last: number }> };
+    for (const w of Object.values(note.waits)) Object.assign(w, { since: w.since - ms, last: Date.now() });
+    db().prepare('UPDATE kv SET v = ? WHERE k = ?').run(JSON.stringify(note), k);
+  }
+  const told = () => h!.eventsOfType('notify:newMail').flatMap((e) => e.messages.map((m) => m.subject));
+  const always = () => call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'trash' } });
+  /** The mail was seen in the Archive long ago, and another device moves it to the Inbox now. */
+  async function bootKnown(late: SeedMessage): Promise<void> {
+    await boot({ inbox: [mail('One')], folders: { Archive: [late] } });
+    db().prepare('UPDATE sender_mail SET added_ms = 0').run();
+    db().prepare("DELETE FROM message WHERE subject = 'Late'").run();
+    await server!.expunge('Archive', server!.mailbox('Archive').messages[0]!.uid);
+  }
+
+  it('"always to Trash" takes it when it comes in within a day, without a notification', async () => {
+    await boot({ inbox: [mail('One')] });
+    await always();
+    await refused();
+    await comesIn();
+    await waitFor('in Trash', async () => {
+      await h!.engine.actions.flush(acc);
+      return on('Trash').join() === 'Late';
+    });
+    expect(told()).toEqual([]);
+  });
+
+  it('after more than a day it is no new mail any more: the choice leaves it alone', async () => {
+    await boot({ inbox: [mail('One')] });
+    await always();
+    await refused();
+    longer(DAY + 60_000);
+    server!.allowCommands();
+    expect(await check()).toBe(1);
+    await sync();
+    await passAll();
+    expect([here('INBOX'), told()]).toEqual([['Late', 'One'], []]);
+  });
+
+  it('mail that the user moved to the Inbox on another device stays there, also when it comes in late', async () => {
+    const late = mail('Late');
+    await bootKnown(late);
+    await always();
+    await refused(late);
+    await comesIn();
+    await passAll();
+    await sent();
+    expect(here('INBOX')).toContain('Late');
+  });
+
+  it('a clean-up that was counted before does not take it, also when it was known from another folder', async () => {
+    const late = mail('Late');
+    await bootKnown(late);
+    await refused(late);
+    const p = await call<CleanupPreview>('cleanup.preview', { addresses: [NEWS] });
+    expect(p.total).toBe(1);
+    await comesIn();
+    expect(await clean({ asOf: p.asOf })).toMatchObject({ done: 1, total: 1 });
+    expect(here('INBOX')).toEqual(['Late']);
+  });
+
+  it('found by "search on the server" of a clean-up first: it still gets its rules and its notification', async () => {
+    await boot({ inbox: [mail('One')] });
+    await refused();
+    longer(DAY / 2);
+    server!.allowCommands();
+    expect(await call('cleanup.searchServer', { jobId: 'look', addresses: [NEWS] })).toMatchObject({ found: 1 });
+    expect(here('INBOX')).toEqual(['Late', 'One']);
+    await waitFor('announced', async () => {
+      await sync();
+      return told().length > 0;
+    });
+    expect(told()).toEqual(['Late']);
+  });
+});
+
 describe('moves and the check for missing mail', () => {
   it('while a clean-up or its undo is not over, nothing is taken for missing; afterwards nothing is', async () => {
     await boot({ inbox: [mail('One'), mail('Two')] });
@@ -139,6 +250,19 @@ describe('moves and the check for missing mail', () => {
     await call('folders.delete', { folderId: folder('Projects') });
     await sent();
     expect(server!.raw.getMailbox('Projects')).toBeUndefined();
+  });
+
+  it('a folder with mail that the server does not give out is not deleted', async () => {
+    await boot({ folders: { Projects: [mail('One'), mail('Bad'), mail('Three')] } });
+    await check('Projects');
+    db().prepare("DELETE FROM message WHERE subject = 'Bad'").run();
+    askGapCheck(h!.engine.ctx, h!.engine.ctx.folders.row(folder('Projects'))!);
+    refuse(2);
+    // After some tries the check goes on without it.
+    await waitFor('left out', () => check('Projects').then(() => true, () => false));
+    expect(here('Projects')).toEqual(['One', 'Three']);
+    await expect(call('folders.delete', { folderId: folder('Projects') })).rejects.toThrow('not seen here yet');
+    expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
   });
 
   it('mail that could not be read again after a move is looked for at the next check', async () => {

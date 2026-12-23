@@ -12,8 +12,11 @@ export interface Timers {
   clear(t: TimerHandle): void;
 }
 
+/** setTimeout runs at once when it should wait longer than this (24 days), for example after the clock was set back. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
+
 export const realTimers: Timers = {
-  set: (fn, ms) => setTimeout(fn, ms),
+  set: (fn, ms) => setTimeout(fn, Math.min(ms, MAX_TIMEOUT_MS)),
   clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
 };
 

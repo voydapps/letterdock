@@ -1478,10 +1478,10 @@ export class MessageRepo {
   }
 
   /** Lowest real UID still stored in a folder, or null when it has none. */
-  minUid(folderId: FolderId): number | null {
+  minUid(folderId: FolderId, from = 1): number | null {
     const r = this.db
-      .prepare('SELECT MIN(uid) AS u FROM message WHERE folder_id = ? AND uid > 0')
-      .get(folderId) as { u: number | null };
+      .prepare('SELECT MIN(uid) AS u FROM message WHERE folder_id = ? AND uid >= ?')
+      .get(folderId, from) as { u: number | null };
     return r.u;
   }
 

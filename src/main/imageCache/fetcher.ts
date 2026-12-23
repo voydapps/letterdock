@@ -130,7 +130,7 @@ function once(
         });
       },
     );
-    const left = Math.max(1, deadline - Date.now());
+    const left = Math.min(Math.max(1, deadline - Date.now()), o.timeoutMs); // (the clock can be set back)
     req.setTimeout(left, () => req.destroy(new ImageFetchError('Timed out')));
     const timer = setTimeout(() => req.destroy(new ImageFetchError('Timed out')), left);
     req.on('close', () => clearTimeout(timer));

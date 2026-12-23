@@ -8,15 +8,18 @@
 //                     mail that is not in the folder any more loses its row.
 //   syncedRange     : later syncs also ask about the rows below the downloaded range (the ones above, and mail
 //                     found by a search on the server).
-// Without a clear answer from the server they throw, and nothing is changed: the next sync asks again.
+// Without a clear answer from the server they throw, and nothing is changed: the next sync asks again. But one
+// mail that the server never gives out must not stop the folder: after some tries its row stays, and the rest
+// goes on (badMail.ts).
 import type { ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { rowKey } from '../messages/identity';
-import { fetchedToHeader, type FetchedLike } from './parse';
+import { fetchEach, Tries } from './badMail';
+import { copyWords, fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, diffFlags, FETCH_BATCH, toSequenceSet } from './syncDiff';
-import { addSnippets, answered, fetchHeaders, noAnswer, stillConnected } from './syncFolder';
+import { addSnippets, answered, noAnswer, stillConnected } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** UIDs in one command (a very long line is refused by some servers). */
@@ -41,12 +44,14 @@ async function existing(client: ImapFlow, uids: number[]): Promise<number[]> {
   return out.filter((u) => asked.has(u));
 }
 
-async function headersOf(client: ImapFlow, folder: FolderRow, uids: number[]): Promise<Map<number, Found>> {
+/** Without the mail that the server refuses, after enough tries. */
+async function headersOf(ctx: EngineContext, client: ImapFlow, folder: FolderRow, tries: Tries, uids: number[]): Promise<Map<number, Found>> {
   const out = new Map<number, Found>();
-  for (const part of chunk(uids, FETCH_BATCH)) {
-    for (const fetched of await fetchHeaders(client, part)) {
-      out.set(fetched.uid, { fetched, header: fetchedToHeader(folder.account_id, folder.id, fetched) });
-    }
+  const { rows, refused, unasked, error } = await fetchEach(client, uids);
+  const missed = refused.length + unasked.length;
+  if (missed > 0 && !tries.goOnAfter(error, rows.length === 0 && missed > 1)) throw error;
+  for (const fetched of rows) {
+    out.set(fetched.uid, { fetched, header: fetchedToHeader(folder.account_id, folder.id, fetched) });
   }
   return out;
 }
@@ -99,18 +104,26 @@ export async function checkStoredRows(
 ): Promise<RowCheck> {
   const rows = ctx.messages.serverRows(folder.id);
   if (rows.length === 0) return { updated: [], removed: [] };
-  const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
+  const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? rowsCheckedFor(ctx, folder.id);
   const sameNumbers = known !== null && known === Number(mb.uidValidity);
 
   // 1. Ask. Nothing is changed before every answer is there.
   const there = mb.exists > 0 ? await existing(client, rows.map((r) => r.uid)) : [];
-  const at = await headersOf(client, folder, there);
-  if (there.some((u) => !at.has(u))) throw noAnswer();
+  const tries = new Tries(ctx, client, folder.id, 'rows');
+  const at = await headersOf(ctx, client, folder, tries, there);
+  /** No answer about one mail: at first the check fails. After some tries it goes on without the answer. */
+  let goesOn: boolean | null = null;
+  const orFail = (e: unknown = noAnswer()): void => {
+    stillConnected(client);
+    if (!(goesOn ??= tries.goOnWithout(e))) throw e;
+  };
+  const silent = new Set(there.filter((u) => !at.has(u)));
+  if (silent.size > 0) orFail();
   const kept = new Map<number, MessageRow>(); // UID on the server -> row
   const lost: MessageRow[] = [];
   for (const r of rows) {
     const h = at.get(r.uid)?.header;
-    if (h && sameMail(r, h, sameNumbers)) kept.set(r.uid, r);
+    if (h ? sameMail(r, h, sameNumbers) : sameNumbers && silent.has(r.uid)) kept.set(r.uid, r);
     else lost.push(r);
   }
   const moves: { row: MessageRow; to: Found }[] = [];
@@ -126,6 +139,8 @@ export async function checkStoredRows(
     ).map((r) => r.id),
   );
   const unsaved: MessageRow[] = [];
+  const blind: { row: MessageRow; uid: number }[] = []; // found by its Message-ID, but the server does not give it out
+  const unknown: MessageRow[] = []; // the server does not say where it is (see joinTwins)
   let list: Promise<Map<string, number[]>> | null = null;
   const ids = () => (list ??= readIds(client, new Set(lost.map((r) => r.message_id)), mb.exists));
   for (const row of lost) {
@@ -134,14 +149,36 @@ export async function checkStoredRows(
       continue;
     }
     let to: Found | undefined;
-    if (mb.exists > 0) {
-      for (const part of chunk(await candidates(client, row, ids), FETCH_BATCH)) {
-        const found = await headersOf(client, folder, part);
-        to = part.map((u) => found.get(u)).find((f) => f && keyOf(f.header) === rowKey(row));
-        if (to) break;
-        if (found.size === 0) throw noAnswer();
-      }
+    let taken: Found | undefined;
+    const unread: number[] = [];
+    let uids: number[] = [];
+    try {
+      if (mb.exists > 0) uids = await candidates(client, row, ids);
+    } catch (e) {
+      orFail(e);
+      unknown.push(row);
+      continue;
     }
+    for (const part of chunk(uids, FETCH_BATCH)) {
+      const found = await headersOf(ctx, client, folder, tries, part);
+      const alike = part.map((u) => found.get(u)).filter((f): f is Found => f !== undefined && keyOf(f.header) === rowKey(row));
+      // (Two mails can look the same: first one that no other row has.)
+      to = alike.find((f) => !kept.has(f.header.uid));
+      if (to) break;
+      taken ??= alike[0];
+      unread.push(...part.filter((u) => !found.has(u)));
+    }
+    if (!to && !taken && unread.length > 0) {
+      orFail();
+      const uid = row.message_id ? unread.find((u) => !kept.has(u)) : undefined;
+      if (uid === undefined) unknown.push(row);
+      else {
+        kept.set(uid, row);
+        blind.push({ row, uid });
+      }
+      continue;
+    }
+    to ??= taken;
     const twin = to ? kept.get(to.header.uid) : undefined;
     if (to && !twin) {
       kept.set(to.header.uid, row);
@@ -171,7 +208,9 @@ export async function checkStoredRows(
     res.removed.push(...goes.map((d) => d.row.id));
     const moving = moves.filter((m) => untouched(m.row));
     // Two rows can change places, and a UID is unique in its folder: first all of them leave.
-    ctx.messages.clearUids([...moving.map((m) => m.row), ...unsaved.filter(untouched)].map((r) => r.id));
+    const placed = blind.filter((b) => untouched(b.row));
+    ctx.messages.clearUids([...[...moving, ...placed].map((m) => m.row), ...[...unsaved, ...unknown].filter(untouched)].map((r) => r.id));
+    for (const { row, uid } of placed) if (ctx.messages.idAt(folder.id, uid) === null) ctx.messages.relocate(row.id, folder.id, uid);
     for (const { row, to } of moving) {
       const other = ctx.messages.idAt(folder.id, to.header.uid);
       if (other !== null) {
@@ -191,9 +230,14 @@ export async function checkStoredRows(
   })();
   if (drafts && ctx.drafts && res.updated.length > 0) {
     // The new version of a draft comes in like any draft from the server.
-    const gone = new Set(ctx.drafts.reconcile(folder.id, moves.map((m) => m.row.id).filter((id) => res.updated.includes(id))));
+    const back = moves.map((m) => m.row.id).filter((id) => res.updated.includes(id));
+    const gone = new Set(ctx.drafts.reconcile(folder.id, back, copyWords(moves.map((m) => m.to.fetched))));
     res.removed.push(...gone);
     res.updated = res.updated.filter((id) => !gone.has(id));
+  }
+  tries.clear();
+  if (blind.length + unknown.length + silent.size > 0) {
+    ctx.log.warn({ folderId: folder.id, count: blind.length + unknown.length + silent.size }, 'the server gives no answer about some mail that was here before; it stays');
   }
   tell(ctx, folder, res);
   if (res.removed.length + moves.length > 0) {
@@ -203,11 +247,50 @@ export async function checkStoredRows(
   return res;
 }
 
-/** For a folder that is not synced (All Mail of Gmail): it can hold pinned mail that a search found. */
+/**
+ * Pinned and snoozed rows that checkStoredRows could not place have no UID. When their mail was downloaded after
+ * that, it gets the pin and the snooze. Returns the rows that are gone.
+ */
+export function joinTwins(ctx: EngineContext, folderId: number): number[] {
+  const pairs = ctx.db
+    .prepare(
+      `SELECT m.id AS id, t.id AS twin FROM message m
+         JOIN message t ON t.folder_id = m.folder_id AND t.message_id = m.message_id AND t.uid > 0
+        WHERE m.folder_id = ? AND m.uid <= 0 AND (m.pinned_at IS NOT NULL OR m.snoozed_until IS NOT NULL)
+          AND m.id NOT IN (SELECT local_message_pk FROM draft_state WHERE local_message_pk IS NOT NULL)
+          AND m.id NOT IN (SELECT json_extract(payload_json, '$.msgId') FROM pending_op WHERE json_extract(payload_json, '$.msgId') IS NOT NULL)
+        GROUP BY m.id`,
+    )
+    .all(folderId) as { id: number; twin: number }[];
+  for (const p of pairs) ctx.messages.passMarks(p.id, p.twin);
+  ctx.messages.deleteMany(pairs.map((p) => p.id));
+  return pairs.map((p) => p.id);
+}
+
+// A folder that is not synced (All Mail of Gmail) can hold rows too: archived mail, and mail that a search found.
+// They are checked once (so also after a repair: table kv is not carried over), and again when the server has
+// numbered the folder again. That is noticed where the folder is opened anyway, not by asking at every connect.
+const checkedKey = (folderId: number): string => `rows_checked:${folderId}`;
+
+/** The UIDVALIDITY for which the rows of an unsynced folder were checked, or null. */
+export function rowsCheckedFor(ctx: EngineContext, folderId: number): number | null {
+  const v = ctx.db.prepare('SELECT v FROM kv WHERE k = ?').pluck().get(checkedKey(folderId)) as string | undefined;
+  return v === undefined ? null : Number(v);
+}
+/** The rows of this unsynced folder have the numbers that belong to `uidvalidity`. (Moves out of it need that too.) */
+export function setRowsChecked(ctx: EngineContext, folderId: number, uidvalidity: number): void {
+  ctx.folders.saveSyncState(folderId, { uidvalidity });
+  ctx.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(checkedKey(folderId), String(uidvalidity));
+}
+/** The rows are checked again at the next connect. */
+export function forgetRowsChecked(ctx: EngineContext, folderId: number): void {
+  ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(checkedKey(folderId));
+}
+
 export async function checkUnsyncedFolder(ctx: EngineContext, client: ImapFlow, folder: FolderRow): Promise<RowCheck> {
-  const mb = await client.mailboxOpen(folder.path, { readOnly: true });
-  const res = await checkStoredRows(ctx, client, folder, mb);
-  ctx.folders.saveSyncState(folder.id, { uidvalidity: Number(mb.uidValidity) }); // the numbers of the rows belong to it
+  const { exists, uidValidity } = await client.mailboxOpen(folder.path, { readOnly: true });
+  const res = await checkStoredRows(ctx, client, folder, { exists, uidValidity });
+  setRowsChecked(ctx, folder.id, Number(uidValidity));
   return res;
 }
 

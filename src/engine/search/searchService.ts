@@ -347,12 +347,8 @@ export class SearchService {
     criteria: Record<string, unknown>,
   ): Promise<{ ids: number[]; added: number[] }> {
     const mb = await c.mailboxOpen(folder.path, { readOnly: true });
-    // Rows of a folder that is never synced (Gmail's All Mail) need its UIDVALIDITY, or a later move could not
-    // notice that the folder was rebuilt.
-    const valid = await openUids(this.ctx, c, folder, mb);
-    // A folder that was rebuilt on the server: its numbers belong to other mail until the next sync. (Before its
-    // first sync there is nothing here that could be mixed up.)
-    if (!valid && this.ctx.folders.syncState(folder.id)?.uidvalidity != null) return { ids: [], added: [] };
+    // A synced folder that was rebuilt on the server: its numbers belong to other mail until the next sync.
+    if (!(await openUids(this.ctx, c, folder, mb))) return { ids: [], added: [] };
     const hits = ((await c.search(criteria as never, { uid: true })) || [])
       .slice()
       .sort((x, y) => y - x)

@@ -37,8 +37,8 @@ const roleId = (role: string) => h.folderByRole(acc, role).id;
 const rows = (role = 'drafts'): MessageHeader[] => h.folderMessages(roleId(role));
 const bodies = (name = 'Drafts') => imap!.mailbox(name).messages.map((m) => /TEXT-[A-Z0-9]+/.exec(String(m.raw))?.[0]).sort();
 const uidOf = (box: string, subject: string) => imap!.mailbox(box).messages.find((m) => String(m.raw).includes(`Subject: ${subject}\r\n`))!.uid;
-const real = (folderId: number) =>
-  db().prepare('SELECT COUNT(*) AS total, COALESCE(SUM(flag_seen = 0), 0) AS unread FROM message WHERE folder_id = ? AND snoozed_until IS NULL').get(folderId);
+const real = (folderId: number): { total: number; unread: number } =>
+  db().prepare('SELECT COUNT(*) AS total, COALESCE(SUM(flag_seen = 0), 0) AS unread FROM message WHERE folder_id = ? AND snoozed_until IS NULL').get(folderId) as { total: number; unread: number };
 const counted = (folderId: number) => db().prepare('SELECT total_count AS total, unread_count AS unread FROM folder WHERE id = ?').get(folderId);
 
 /** Every folder has finished a sync since the start. */
@@ -381,6 +381,76 @@ describe('pinned and snoozed mail after a repair', () => {
     await waitFor('checked', () => pinnedOf('all').length === 1);
     expect(pinnedOf('all').map((m) => m.subject)).toEqual(['Older']);
     expect(counted(all.id)).toEqual({ total: 1, unread: 0 });
+  });
+});
+
+describe('All Mail of Gmail: not synced, but it holds the archived mail', () => {
+  const arch = (i: number) => ({ raw: rawMessage({ subject: `Arch${i}`, messageId: `<arch${i}@x>` }) });
+  /** Commands that open All Mail, from now on. */
+  let opened = 0;
+  const hold = { on: false };
+  const watch = () => {
+    opened = 0;
+    return imap!.holdCommands(['EXAMINE', 'SELECT'], (p) => {
+      if (!String(p.attributes?.[0]?.value).endsWith('All Mail')) return false;
+      opened++;
+      return hold.on;
+    });
+  };
+  async function archived(): Promise<number> {
+    hold.on = false;
+    KNOWN_PROVIDERS.push({ ...KNOWN_PROVIDERS[0]!, imap: { host: '127.0.0.1', port: 1, security: 'ssl' }, domains: [], skipSyncRoles: ['all'] });
+    await boot({ gmailLayout: true, inbox: [1, 2, 3].map(arch) });
+    const all = await waitFor('All Mail', () => h.engine.ctx.folders.rowByRole(acc, 'all'));
+    await waitFor('mail', () => rows('inbox').length === 3);
+    await call('messages.apply', { messageIds: rows('inbox').map((m) => m.id), action: { type: 'archive' } });
+    await h.engine.actions.drain();
+    await waitFor('archived', () => real(all.id).total === 3 && h.engine.ctx.messages.serverRows(all.id).length === 3);
+    expect(h.engine.ctx.folders.syncState(all.id)!.uidnext).toBeNull();
+    return all.id;
+  }
+  const again = async () => {
+    await h.engine.shutdown();
+    await start({ gapCheckDelayMs: 50 });
+    h.engine.start();
+    await waitFor('online', () => h.engine.sessions.statuses()[0]?.state === 'online');
+    // The check for missing mail comes after everything else a connection does.
+    await waitFor('Inbox checked', () => db().prepare('SELECT 1 FROM kv WHERE k = ?').get(`gap_check:${roleId('inbox')}`));
+    await quiet();
+  };
+
+  it('its rows are checked once, not at every connect', async () => {
+    const all = await archived();
+    watch();
+    await again();
+    expect(opened).toBe(1);
+    await again();
+    await again();
+    expect(opened).toBe(1);
+    expect(h.engine.ctx.messages.serverRows(all)).toHaveLength(3);
+  });
+
+  it('the check does not hold up the rest', async () => {
+    await archived();
+    db().prepare('DELETE FROM kv').run();
+    hold.on = true;
+    const held = watch();
+    await again(); // it waits for the Inbox to be compared
+    expect(held.held()).toBe(1);
+    hold.on = false;
+    held.release();
+  });
+
+  it('new numbers: a search on the server notices it before it lists anything', async () => {
+    const all = await archived();
+    await again();
+    const id = h.engine.ctx.messages.serverRows(all).find((r) => r.subject === 'Arch1')!.id;
+    await pin(id);
+    imap!.resetMailbox('All Mail', [arch(9), arch(3), arch(2), arch(1)]);
+    await call('search.server', { query: 'Arch9' });
+    const now = h.engine.ctx.messages.serverRows(all);
+    expect(now.map((r) => [r.uid, r.subject])).toEqual([[1, 'Arch9'], [2, 'Arch3'], [3, 'Arch2'], [4, 'Arch1']]);
+    expect(now.find((r) => r.pinned_at !== null)).toMatchObject({ id, subject: 'Arch1' });
   });
 });
 

@@ -8,6 +8,8 @@ import type { SyncResult } from './imap/syncFolder';
 
 /** Mail older than this when we notice it is not announced (e.g. the app was closed all day). */
 export const NOTIFY_MAX_AGE_MS = 60 * 60_000;
+/** Mail that we could not get, or could not announce, for longer than this is not announced any more. */
+const LATE_MAX_MS = 24 * 60 * 60_000;
 const RECENT_MOVE_MS = 2 * 60_000;
 
 function getKv(ctx: EngineContext, key: string): string | null {
@@ -25,6 +27,8 @@ export function newMailToAnnounce(
   ctx: EngineContext,
   folder: FolderRow,
   res: Pick<SyncResult, 'kind' | 'newUnread'>,
+  /** When we noticed each mail first (see imap/newMail.ts). Default: now. */
+  seenAt: ReadonlyMap<number, number> = new Map(),
 ): MessageHeader[] {
   if (folder.role !== 'inbox') return [];
   const key = `notify_since:${folder.account_id}`;
@@ -42,7 +46,6 @@ export function newMailToAnnounce(
   const now = ctx.now();
   // Compare with the clock, not with the first sync: servers set INTERNALDATE to the second and
   // their clocks can differ from ours by a little.
-  const floor = now - NOTIFY_MAX_AGE_MS;
   // Forget old entries while we are here.
   for (const [k, t] of ctx.recentMoves) if (now - t > RECENT_MOVE_MS) ctx.recentMoves.delete(k);
 
@@ -53,7 +56,8 @@ export function newMailToAnnounce(
     if (!row || row.flag_seen === 1 || row.flag_deleted === 1 || row.folder_id !== folder.id) continue;
     // Muted conversations never notify (DESIGN-SPEC 3.13.6); a snoozed message is hidden.
     if (row.muted === 1 || row.snoozed_until !== null) continue;
-    if (row.internal_ms < floor) continue;
+    const seen = Math.min(seenAt.get(id) ?? now, now);
+    if (now - seen > LATE_MAX_MS || row.internal_ms < seen - NOTIFY_MAX_AGE_MS) continue;
     if (row.message_id && ctx.recentMoves.has(`${row.account_id}|${row.message_id}`)) continue;
     const [h] = ctx.messages.headers([id]);
     if (h) out.push(h);

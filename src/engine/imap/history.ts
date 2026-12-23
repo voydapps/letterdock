@@ -9,8 +9,9 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { attachmentDir } from '../messages/bodyCache';
 import type { FetchedLike } from './parse';
+import { Tries } from './badMail';
 import { chunk, FETCH_BATCH } from './syncDiff';
-import { addSnippets, answered, fetchHeaders, learnContacts, upsertFetched } from './syncFolder';
+import { addSnippets, answered, learnContacts, upsertFetched } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** Most messages one widening fetches per folder (a very large window continues with "load older"). */
@@ -47,9 +48,10 @@ export async function pruneToWindow(
   for (const [folderId, ids] of byFolder) {
     total += ids.length;
     all.push(...ids);
-    // The next "load older" starts below what is left.
-    const min = ctx.messages.minUid(folderId);
+    // The next "load older" starts below what is left of the downloaded range. (Older mail that a search on the
+    // server listed does not make that range longer: what is between was never downloaded.)
     const st = ctx.folders.syncState(folderId);
+    const min = ctx.messages.minUid(folderId, st?.oldestSyncedUid ?? 1);
     if (st) {
       ctx.folders.saveSyncState(folderId, {
         oldestSyncedUid: min ?? st.uidnext ?? st.oldestSyncedUid,
@@ -93,9 +95,10 @@ export async function widenFolder(
   const found = answered(await client.search({ since }, { uid: true })).filter((u) => u < oldest);
   const picks = [...found].sort((a, b) => b - a).slice(0, WIDEN_MAX_PER_FOLDER);
   let fetched = 0;
+  const tries = new Tries(ctx, client, folder.id, 'widen');
   for (const batch of chunk(picks, FETCH_BATCH)) {
     if (cancelled()) return fetched;
-    const rows: FetchedLike[] = await fetchHeaders(client, batch);
+    const rows: FetchedLike[] = await tries.fetch(batch);
     const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     fetched += added.length;
     learnContacts(ctx, added);
@@ -113,6 +116,7 @@ export async function widenFolder(
     });
   }
   if (cancelled()) return fetched;
+  tries.clear();
   if (picks.length > 0) {
     // Mail older than the window may still be on the server: "load older" continues from here.
     ctx.folders.saveSyncState(folder.id, { oldestSyncedUid: Math.min(...picks), historyComplete: false });

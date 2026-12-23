@@ -23,6 +23,7 @@ import { findMails, openBox } from '../imap/moveMails';
 import { rowKey } from './identity';
 import { clearCommandFailure, takeCommandFailure, type Priority } from '../imap/connectionPool';
 import { mapNetworkError } from '../imap/errors';
+import { forgetRowsChecked } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
@@ -292,10 +293,15 @@ export class MessageService {
         mv = cur.uid <= 0 ? pending?.findMove?.(cur.account_id, cur.id) : undefined;
       }
       if (cur.uid <= 0) {
-        if (!mv?.path) {
+        if (mv?.path) {
+          return { path: mv.path, uid: mv.uid, uv: mv.uv, ...(!mv.sure && mv.destPath ? { else: mv.destPath } : {}) };
+        }
+        const own = this.ctx.folders.row(cur.folder_id);
+        if (mv || !own || this.ctx.drafts?.isLocalDraft(cur.id)) {
           throw new AppException('NOT_FOUND', 'This message is being moved. Try again in a moment.', { retryable: true });
         }
-        return { path: mv.path, uid: mv.uid, uv: mv.uv, ...(!mv.sure && mv.destPath ? { else: mv.destPath } : {}) };
+        // It has no UID because the server did not tell its place (rowCheck.ts, or a move without an answer about it).
+        return { path: pending?.serverPath?.(own) ?? own.path, uid: null, uv: null };
       }
     }
     const folder = this.ctx.folders.row(cur.folder_id);
@@ -323,6 +329,7 @@ export class MessageService {
         const mb = await openBox(c, path, true);
         if (!mb) continue;
         const same = path === loc.path && loc.uid !== null && (loc.uv === null || Number(mb.uidValidity) === loc.uv);
+        if (path === loc.path && loc.uv !== null && !same) forgetRowsChecked(this.ctx, row.folder_id);
         // The next sync of a folder that was rebuilt on the server rebuilds its rows: nothing to do now.
         if (!same && lane === 'background') throw new AppException('NOT_FOUND', 'The folder changed on the server.');
         if (same && !loc.else) uid = loc.uid;

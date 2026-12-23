@@ -20,6 +20,7 @@ import { fold } from '../contacts/text';
 import type { EngineContext, SendersApi } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
+import { waitedSince } from '../imap/newMail';
 import type { SessionManager } from '../imap/sessionManager';
 import { breathe, inParts, pacer, PartSize, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove, type MovedMail } from '../messages/actionService';
 import type { JobControl, JobEnd, Jobs } from '../messages/jobs';
@@ -168,29 +169,35 @@ export class SendersService implements SendersApi, ChangeWatcher {
    */
   private movedInElsewhere(rows: { id: number; h: HeaderInput }[]): void {
     const inbox = new Map<number, number | null>();
+    const waited = new Map<number, Map<number, number>>();
     const hits: MessageRow[] = [];
     for (const { id, h } of rows) {
       if (!inbox.has(h.folderId)) {
         const isInbox = this.ctx.folders.row(h.folderId)?.role === 'inbox';
         inbox.set(h.folderId, isInbox ? (this.ctx.folders.syncState(h.folderId)?.uidnext ?? null) : null);
+        waited.set(h.folderId, isInbox ? waitedSince(this.ctx, h.folderId) : new Map());
       }
       const next = inbox.get(h.folderId)!;
-      if (next === null || h.uid < next || h.flags.draft) continue;
+      const since = waited.get(h.folderId)!.get(h.uid); // (the server refused it at first)
+      if (next === null || (h.uid < next && since === undefined) || h.flags.draft) continue;
       const row = this.ctx.messages.row(id);
       if (!row) continue;
       const known = this.mail.knownSince(row);
-      if ((known !== null && known < this.ctx.now() - HAND_MOVE_MS) || this.inTrashOrSpam(row)) hits.push(row);
+      if ((known !== null && known < (since ?? this.ctx.now()) - HAND_MOVE_MS) || this.inTrashOrSpam(row)) hits.push(row);
     }
     if (hits.length > 0) this.choices.exempt(hits, true);
   }
 
-  /** Mail that was missing here and was found later is not moved by the choices, now or on another day. */
-  foundLate(folder: FolderRow, ids: readonly number[]): void {
+  /**
+   * Mail that was missing here and was found later: a clean-up that was counted before does not take it. The choices
+   * leave it alone, now and on another day, unless it is still new mail.
+   */
+  foundLate(folder: FolderRow, ids: readonly number[], isNew: boolean): void {
     const rows = ids.map((id) => this.ctx.messages.row(id)).filter((r): r is MessageRow => r !== null);
     if (rows.length === 0) return;
     this.ctx.db.transaction(() => {
       this.mail.foundLate(rows);
-      if (folder.role === 'inbox') this.choices.exempt(rows, true);
+      if (!isNew && folder.role === 'inbox') this.choices.exempt(rows, true);
     })();
     this.tell();
   }

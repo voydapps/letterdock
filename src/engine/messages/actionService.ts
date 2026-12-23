@@ -32,7 +32,7 @@ import type { SessionManager } from '../imap/sessionManager';
 import { HeldOps, type OpPlaces } from './heldOps';
 import { remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
-import { fetchMails, isNeverSynced, uidsAreValid } from '../imap/findByMessageId';
+import { fetchMails, isNeverSynced } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
 import { askGapCheck } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
@@ -648,7 +648,11 @@ export class ActionService implements PendingOpsApi {
    */
   private placeAt(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[]): void {
     const known = this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
-    const valid = known === uv || (uv !== null && isNeverSynced(this.ctx, folder) ? uidsAreValid(this.ctx, folder, uv) : known === null);
+    const valid = known === uv || known === null;
+    // The first mail in a folder that is never synced: from now on the numbers of its rows are known.
+    if (known === null && uv !== null && isNeverSynced(this.ctx, folder) && this.ctx.messages.minUid(folder.id) === null) {
+      this.ctx.folders.saveSyncState(folder.id, { uidvalidity: uv });
+    }
     const at = uid !== null && valid ? uid : this.sameMailIn(folder.id, row);
     if (at === null) {
       this.ctx.messages.deleteById(row.id);

@@ -5,12 +5,12 @@ import type { AccountId, CleanupServerRes, FolderId } from '../../shared/ipc';
 import { toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
+import { fetchEach } from '../imap/badMail';
 import { openUids, searchUids } from '../imap/findByMessageId';
-import { withoutLeaving } from '../imap/leaving';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from '../imap/parse';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, FETCH_BATCH, toSequenceSet } from '../imap/syncDiff';
-import { fetchHeaders, learnContacts } from '../imap/syncFolder';
+import { learnContacts, upsertFetched } from '../imap/syncFolder';
 import type { JobControl, JobEnd } from '../messages/jobs';
 import { senderAddress } from './senderMail';
 
@@ -83,10 +83,10 @@ export class ServerSearch {
     let found = 0;
     for (const part of chunk(missing.slice(0, Math.max(0, max)), FETCH_BATCH)) {
       if (ctl.cancelled) break;
-      const rows = (await fetchHeaders(c, part))
-        .map((m) => fetchedToHeader(folder.account_id, folder.id, m))
-        .filter((h) => wanted.has(senderAddress(h.from?.address)));
-      const { added } = this.ctx.messages.upsertHeaders(withoutLeaving(this.ctx, folder, Number(mb.uidValidity), rows));
+      const { rows, error } = await fetchEach(c, part);
+      if (rows.length === 0 && error) throw error;
+      const hits = rows.filter((m) => wanted.has(senderAddress(fetchedToHeader(folder.account_id, folder.id, m).from?.address)));
+      const { added } = upsertFetched(this.ctx, folder, Number(mb.uidValidity), hits);
       found += added.length;
       learnContacts(this.ctx, added);
       this.tell(folder.id, added);

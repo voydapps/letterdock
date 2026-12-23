@@ -191,7 +191,7 @@ export interface DraftsApi {
    * A sync added these rows to a Drafts folder. Removes the ones that are only a second copy of a
    * draft we show already. Returns the ids it removed.
    */
-  reconcile(folderId: number, addedIds: number[]): number[];
+  reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */
@@ -208,7 +208,7 @@ export interface DraftsApi {
    * A sync added these rows to a Drafts folder. Removes the ones that are only a second copy of a
    * draft we show already. Returns the ids it removed.
    */
-  reconcile(folderId: number, addedIds: number[]): number[];
+  reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */
@@ -262,12 +262,15 @@ export interface LightApi {
 
 /** The senders part, as the sync and message code sees it (DESIGN-SPEC 0.8). */
 export interface SendersApi {
-  /** A folder was synced: the choices for senders, after the rules and BEFORE the notification is decided. */
+  /** A folder was synced, or has new mail: the choices for senders, after the rules and BEFORE the notification is decided. */
   afterSync(folder: FolderRow, res: { added: number[] }): Promise<void>;
   /** The user opened this message. */
   opened(row: MessageRow): void;
-  /** Mail that was missing here was just stored (imap/gapCheck.ts). Call it in the same step. */
-  foundLate(folder: FolderRow, ids: readonly number[]): void;
+  /**
+   * Mail that was missing here was just stored. Call it in the same step. `isNew`: the server refused it as new mail
+   * less than a day ago (imap/newMail.ts), so for the choices it is new mail.
+   */
+  foundLate(folder: FolderRow, ids: readonly number[], isNew: boolean): void;
 }
 
 export interface EngineContext {

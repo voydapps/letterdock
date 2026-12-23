@@ -573,7 +573,7 @@ export function createEngine(opts: EngineOptions): Engine {
       ctx.contacts.stop();
       if (limitMs !== undefined) {
         const end = Date.now() + limitMs;
-        const left = (max = Infinity) => Math.max(0, Math.min(max, end - Date.now()));
+        const left = (max = limitMs) => Math.max(0, Math.min(max, end - Date.now()));
         // Little patience for work that goes on at the next start anyway, then cut the connections.
         await within(housekeeping.stop(), left(1000));
         await within(jobs.drain(), left(1000));

@@ -3,6 +3,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ImapFlow } from 'imapflow';
 import { gapCheckDue, gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
+import { GapRunner } from '../../src/engine/imap/gapRunner';
+import { pruneToWindow } from '../../src/engine/imap/history';
+import { fetchedToHeader } from '../../src/engine/imap/parse';
 import { setupSync } from '../fakes/fakeImapClient';
 
 const MIN = 60_000;
@@ -157,7 +160,7 @@ describe('it never says "nothing is missing" without knowing it', () => {
     expect(s.uids()).toHaveLength(60); // the newest first
     expect(s.uids()[0]).toBe(61);
     expect(s.due()).toBe(true);
-    expect(await s.check()).toMatchObject({ how: 'done', fetched: 60 }); // as after a restart
+    expect(await s.check()).toMatchObject({ how: 'done', fetched: 110 }); // as after a restart: the whole sum
     expect(s.uids()).toHaveLength(120);
   });
 
@@ -274,7 +277,6 @@ describe('the permanent comparison', () => {
     s.fake.add(1, 300);
     s.fake.add(10, 5);
     await s.run();
-    const { fetchedToHeader } = await import('../../src/engine/imap/parse');
     const [old] = await s.fake.fetchAll('1:1', { envelope: true }, {});
     s.fake.after.search = () =>
       s.ctx.messages.upsertHeaders([fetchedToHeader('acc-1', s.folder().id, old as never)]);
@@ -289,7 +291,6 @@ describe('the permanent comparison', () => {
     for (let u = 1; u <= 3000; u++) s.fake.add(u, 300);
     s.fake.add(3001, 5);
     await s.run();
-    const { fetchedToHeader } = await import('../../src/engine/imap/parse');
     const old = (await s.fake.fetchAll('1:3000', { envelope: true }, {})).filter((m) => m.uid % 3 === 0);
     s.ctx.messages.upsertHeaders(old.map((m) => fetchedToHeader('acc-1', s.folder().id, m as never)));
     await s.check();
@@ -309,7 +310,6 @@ describe('the permanent comparison', () => {
       await s.run();
       expect(s.uids()).toEqual([10, 11, 12]);
       // Found by a search on the server.
-      const { fetchedToHeader } = await import('../../src/engine/imap/parse');
       const old = await s.fake.fetchAll('1:2', { envelope: true }, {});
       s.ctx.messages.upsertHeaders(old.map((m) => fetchedToHeader('acc-1', s.folder().id, m as never)));
       await s.check();
@@ -325,4 +325,240 @@ describe('the permanent comparison', () => {
       expect(s.due()).toBe(false);
     });
   }
+});
+
+describe('very much is missing', () => {
+  /** Mail that a search on the server found, below the downloaded range. */
+  async function list(s: ReturnType<typeof setup>, range: string): Promise<void> {
+    const got = await s.fake.fetchAll(range, { envelope: true }, {});
+    s.ctx.messages.upsertHeaders(got.map((m) => fetchedToHeader('acc-1', s.folder().id, m as never)));
+  }
+
+  it('a smaller window does not count mail as missing that was never downloaded', async () => {
+    const s = setup();
+    s.fake.add(1, 200);
+    for (let u = 2; u <= 700; u++) s.fake.add(u, 5);
+    await s.run();
+    expect(s.folder().oldest_synced_uid).toBe(201);
+    await list(s, '1,10');
+    await pruneToWindow(s.ctx, 'acc-1', 90);
+    expect(s.folder().oldest_synced_uid).toBe(201);
+    expect(await s.check()).toMatchObject({ how: 'done', fetched: 0 });
+    expect(s.uids()).toHaveLength(501);
+  });
+
+  it('the start moves up when the oldest mail goes, and to the end when nothing is left', async () => {
+    const s = setup();
+    for (let u = 1; u <= 5; u++) s.fake.add(u, 80 - u * 10);
+    await s.run();
+    await pruneToWindow(s.ctx, 'acc-1', 45);
+    expect(s.folder()).toMatchObject({ oldest_synced_uid: 4, history_complete: 0 });
+    await pruneToWindow(s.ctx, 'acc-1', 1);
+    expect(s.folder().oldest_synced_uid).toBe(6);
+  });
+
+  it('the server is asked a few times, not once per step', async () => {
+    const s = setup();
+    for (let u = 1; u <= 400; u++) s.fake.add(u, u % 2 ? 5 : 200);
+    await s.run();
+    s.lose(...Array.from({ length: 199 }, (_, i) => i * 2 + 1));
+    s.ctx.folders.saveSyncState(s.folder().id, { oldestSyncedUid: 1, historyComplete: false });
+    s.fake.asked.length = 0;
+    expect(await s.check()).toMatchObject({ how: 'done', fetched: 199 });
+    expect(s.fake.asked).toEqual(['search 1:400', 'search 1:400 since', 'search 1:400']);
+  });
+
+  /** A runner whose times are short: 1 = 15 seconds. */
+  function runner(s: ReturnType<typeof setup>, step = (fn: () => Promise<GapAnswer>) => fn()) {
+    s.ctx.gapCheckDelayMs = 1;
+    s.ctx.gapPauseMs = 0;
+    s.ctx.now = () => Date.now();
+    const runs: number[] = [];
+    const r = new GapRunner(s.ctx, {
+      folders: () => [s.folder()],
+      days: () => 100_000,
+      ready: () => true,
+      step: (_id, fn) => {
+        runs.push(Date.now());
+        return step(() => fn(s.fake as unknown as ImapFlow));
+      },
+    });
+    return { r, runs };
+  }
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  async function untilTrue(f: () => boolean): Promise<void> {
+    for (let i = 0; !f(); i++) {
+      if (i > 1000) throw new Error('took too long');
+      await wait(5);
+    }
+  }
+
+  it('one check downloads at most 500 mails and goes on later; the app does not call that "missing"', async () => {
+    const s = setup();
+    for (let u = 1; u <= 1130; u++) s.fake.add(u);
+    await s.run();
+    s.ctx.folders.saveSyncState(s.folder().id, { oldestSyncedUid: 1, historyComplete: true });
+    const { r, runs } = runner(s);
+    s.ctx.gapCheckDelayMs = 20;
+    r.start();
+    await untilTrue(() => !s.due());
+    r.stop();
+    expect(s.uids()).toHaveLength(1130);
+    // 630 were missing: ten steps, a long pause, and the rest.
+    expect(runs[10]! - runs[9]!).toBeGreaterThan(100);
+    await wait(60);
+    expect(s.events.filter((e) => e.type === 'mail:found')).toEqual([]);
+  });
+
+  /** All lines "found N mails", after it was quiet for a while. */
+  const lines = (s: ReturnType<typeof setup>) => s.events.flatMap((e) => (e.type === 'mail:found' ? [e.count] : []));
+
+  it('put off in the middle, also with a restart: one line with the whole sum, and the whole sum in the log', async () => {
+    const s = setup();
+    for (let u = 1; u <= 64; u++) s.fake.add(u);
+    await s.run();
+    s.lose(...Array.from({ length: 63 }, (_, i) => i + 1));
+    const logged: unknown[] = [];
+    s.ctx.log.info = ((o: { fetched?: number }, msg: string) => {
+      if (msg === 'checked a folder for missing mail') logged.push(o.fetched);
+    }) as never;
+    let steps = 0;
+    const step = async (fn: () => Promise<GapAnswer>) => (++steps === 2 ? 'later' : fn()); // new mail comes in: a sync has the folder
+    const first = runner(s, step);
+    s.ctx.gapCheckDelayMs = 20;
+    first.r.start();
+    await untilTrue(() => steps === 2);
+    await wait(5);
+    expect(s.uids()).toHaveLength(51);
+    expect(lines(s)).toEqual([]);
+    first.r.stop();
+    const second = runner(s, step);
+    second.r.start();
+    await untilTrue(() => !s.due());
+    await wait(40);
+    second.r.synced(s.folder().id);
+    await wait(20);
+    second.r.stop();
+    expect(lines(s)).toEqual([63]);
+    expect(logged).toEqual([63]);
+  });
+
+  it('a check that is put off again and again holds back the line for an hour at most', async () => {
+    const s = setup();
+    for (let u = 1; u <= 64; u++) s.fake.add(u);
+    await s.run();
+    s.lose(...Array.from({ length: 63 }, (_, i) => i + 1));
+    let steps = 0;
+    const { r, runs } = runner(s, async (fn) => (++steps > 1 ? 'later' : fn()));
+    r.start();
+    await untilTrue(() => lines(s).length > 0);
+    r.stop();
+    expect(lines(s)).toEqual([50]);
+    expect(runs.at(-1)! - runs[0]!).toBeGreaterThanOrEqual(230);
+  });
+
+  it('a check that fails does not hold back the line about what was found', async () => {
+    const s = setup();
+    for (let u = 1; u <= 64; u++) s.fake.add(u);
+    await s.run();
+    s.lose(...Array.from({ length: 63 }, (_, i) => i + 1));
+    let steps = 0;
+    const { r } = runner(s, async (fn) => {
+      if (++steps === 2) throw new Error('refused');
+      return fn();
+    });
+    r.start();
+    await untilTrue(() => lines(s).length > 0);
+    expect(lines(s)).toEqual([50]);
+    await untilTrue(() => lines(s).length > 1);
+    r.stop();
+    expect(lines(s)).toEqual([50, 13]);
+  });
+
+  it('the clock is set back by months: no check runs again and again, and none waits for months', async () => {
+    const s = setup();
+    s.fake.add(1);
+    await s.run();
+    s.lose(1);
+    let back = 0;
+    let looks = 0;
+    const row = s.ctx.folders.row.bind(s.ctx.folders);
+    const { r, runs } = runner(s, async () => {
+      throw new Error('refused');
+    });
+    s.ctx.folders.row = (id) => {
+      looks++;
+      return row(id);
+    };
+    s.ctx.now = () => Date.now() - back;
+    r.start();
+    await untilTrue(() => runs.length === 1);
+    back = 60 * DAY;
+    r.synced(s.folder().id);
+    await wait(400); // (longer than the first pause)
+    r.stop();
+    expect(looks).toBeLessThan(20);
+    expect(runs.length).toBeGreaterThan(1);
+    expect(runs.length).toBeLessThan(4);
+  });
+
+  it('after many breaks the pause is long; it ends when the connection was good for a while', async () => {
+    const s = setup();
+    s.fake.add(1);
+    await s.run();
+    s.lose(1);
+    let bad = true;
+    const { r, runs } = runner(s, async (fn) => {
+      if (bad) {
+        s.fake.usable = false;
+        await fn().catch(() => undefined);
+        throw new Error('connection lost');
+      }
+      return fn();
+    });
+    let skip = 0;
+    s.ctx.now = () => Date.now() + skip;
+    for (let i = 0; i < 9; i++) {
+      r.start();
+      const n = runs.length;
+      await untilTrue(() => runs.length > n);
+      await wait(2);
+      r.stop();
+      skip += 24 * 240; // (the pause is over)
+    }
+    skip -= 24 * 240 - 10; // the last pause is not
+    bad = false;
+    s.fake.usable = true;
+    r.start();
+    const n = runs.length;
+    await wait(60);
+    expect(runs).toHaveLength(n);
+    skip += 2 * 240;
+    r.synced(s.folder().id);
+    await wait(150);
+    r.stop();
+    expect(s.due()).toBe(false);
+    expect(s.uids()).toEqual([1]);
+  });
+
+  it('a connection that comes and goes does not repeat a failed check; the tries slow down', async () => {
+    const s = setup();
+    s.fake.add(1);
+    await s.run();
+    s.lose(1);
+    const { r, runs } = runner(s, async () => {
+      throw new Error('refused');
+    });
+    for (let i = 0; i < 10; i++) {
+      r.start();
+      await wait(8);
+      r.stop();
+    }
+    expect(runs).toHaveLength(1);
+    r.start();
+    await untilTrue(() => runs.length === 3);
+    r.stop();
+    expect(runs[1]! - runs[0]!).toBeGreaterThanOrEqual(235);
+    expect(runs[2]! - runs[1]!).toBeGreaterThanOrEqual(470);
+  });
 });

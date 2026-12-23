@@ -142,6 +142,20 @@ describe('incremental sync without CONDSTORE', () => {
     expect(s.folder().unread_count).toBe(2); // uid 3 and 4 unread
   });
 
+  it.each([[true, 1, 5], [false, 2, 4]])('commands per sync (CONDSTORE: %s): %i when nothing is new, %i for one new mail', async (condstore, none, one) => {
+    const s = setup();
+    s.fake.condstore = condstore;
+    s.fake.add(1);
+    await s.run();
+    s.fake.calls.length = 0;
+    await s.run();
+    expect(s.fake.calls).toHaveLength(none);
+    s.fake.add(2, 0);
+    s.fake.calls.length = 0;
+    await s.run();
+    expect(s.fake.calls).toHaveLength(one);
+  });
+
   it('does not duplicate when run twice with nothing new', async () => {
     const s = setup();
     s.fake.add(1);
@@ -240,17 +254,15 @@ describe('the mailbox changes while a sync runs', () => {
       return s;
     };
 
-    it(`mail that arrives after the new mail was fetched comes with the next sync (${how})`, async () => {
+    it(`mail that arrives after the new mail was fetched comes in, once (${how})`, async () => {
       const s = await synced();
       s.fake.add(3);
       // Number 4 arrives before the question about changed flags: its answer tells about 4 as well.
       s.fake.before[flags] = () => s.fake.add(4);
-      await s.run();
+      const first = await s.run();
       s.fake.before = {};
-      expect(s.uids()).toEqual([1, 2, 3]);
-      const res = await s.run();
-      expect(s.uids()).toEqual([1, 2, 3, 4]);
-      expect(res.newUnread).toHaveLength(1);
+      expect(s.uids()).toEqual([1, 2, 3, 4]); // the list of all mail had it
+      expect(first.newUnread).toHaveLength(2);
       expect((await s.run()).added).toEqual([]);
     });
 
@@ -316,4 +328,40 @@ describe('UIDVALIDITY change', () => {
       .flatMap((e) => (e.type === 'messages:changed' ? e.removed : []));
     expect(removed.sort()).toEqual([...oldIds].sort());
   });
+});
+
+describe('a server that is wrong about UIDNEXT', () => {
+  for (const condstore of [true, false]) {
+    const mode = condstore ? 'with CONDSTORE' : 'without CONDSTORE';
+    it(`does not tell it, and nothing is in the window: old mail is not downloaded as new (${mode})`, async () => {
+      const s = setup();
+      s.fake.condstore = condstore;
+      s.fake.tellUidNext = () => undefined;
+      for (let u = 1; u <= 30; u++) s.fake.add(u, 400);
+      await s.run();
+      expect(s.uids()).toEqual([]);
+      expect((await s.run()).newUnread).toEqual([]);
+      expect(s.uids()).toEqual([]);
+      s.fake.add(31);
+      expect((await s.run()).newUnread).toHaveLength(1);
+      expect(s.uids()).toEqual([31]);
+    });
+
+    it(`tells a number that is too low: new mail comes in all the same, once (${mode})`, async () => {
+      const s = setup();
+      s.fake.condstore = condstore;
+      s.fake.add(1);
+      s.fake.add(2);
+      s.fake.tellUidNext = () => 3;
+      await s.run();
+      s.fake.add(3);
+      s.fake.add(4);
+      expect((await s.run()).newUnread).toHaveLength(2);
+      expect(s.uids()).toEqual([1, 2, 3, 4]);
+      s.fake.add(5);
+      expect((await s.run()).newUnread).toHaveLength(1);
+      expect((await s.run()).added).toEqual([]);
+      expect(s.uids()).toEqual([1, 2, 3, 4, 5]);
+    });
+  }
 });

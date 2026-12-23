@@ -328,6 +328,21 @@ describe('what a repair must not lose or bring back', () => {
       expect(r.mid).toMatch(/^<.{36}@example\.com>$/);
     }
     expect(new Set(rows.map((r) => r.mid)).size).toBe(3);
+    // Another repair from the same backup gives the same text the same Message-ID, and other text another one.
+    db.close();
+    writeFileSync(file(dir), 'garbage garbage');
+    const again = mail(dir, { recovery: 'repair' }).db;
+    // (Now nothing of the live file is left, so only the Sent folder can tell about "sentSince".)
+    const read = (from: Db) => from.prepare("SELECT draft_id AS id, message_id AS mid, check_mid AS was FROM draft_state WHERE draft_id <> 'sentSince' ORDER BY draft_id").all() as typeof rows;
+    expect(read(again).map((r) => r.mid)).toEqual(rows.map((r) => r.mid));
+    // A backup of a repaired database: the Message-ID of before the first repair is still the one to look for.
+    again.prepare("UPDATE draft_state SET content_json = '{\"x\":2}' WHERE draft_id = 'undone'").run();
+    backupNow(again, { dataDir: dir, now: NOW + 1000 });
+    again.close();
+    writeFileSync(file(dir), 'garbage garbage');
+    const third = read(mail(dir, { recovery: 'repair' }).db);
+    expect(third.map((r) => r.was)).toEqual(['<changed@x>', '<d1@x>', '<undone@x>']);
+    expect(third.map((r, i) => r.mid === rows[i]!.mid)).toEqual([true, true, false]);
   });
 
   it('drafts of the live database are left as they are', () => {

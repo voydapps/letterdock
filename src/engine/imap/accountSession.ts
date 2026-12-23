@@ -25,6 +25,7 @@ import { LoginBudget, type HostBudgets } from './loginBudget';
 import { DEFAULT_TIMINGS, stepOf, type ConnTimings, type TimerHandle } from './connTimings';
 import { dedupeRoles, mapRole, syncPriority } from './mailboxRoles';
 import { backfillSnippetBatch, BACKFILL_BATCH } from './snippets';
+import { checkUnsyncedFolder } from './rowCheck';
 import { loadOlder, syncFolder } from './syncFolder';
 import { isWidenPending, pruneToWindow, setWidenPending, widenFolder } from './history';
 import { newMailToAnnounce } from '../notify';
@@ -1079,6 +1080,8 @@ export class AccountSession {
         });
       }
       if (stale()) return;
+      await this.checkUnsynced();
+      if (stale()) return;
       this.needBootstrap = !complete;
       if (!complete) this.scheduleRecheck();
     } catch (e) {
@@ -1091,6 +1094,18 @@ export class AccountSession {
     void this.backfillSnippets();
     void this.backfillThreadIds();
     this.prefetcher.start();
+  }
+
+  /** Folders that are never synced can hold rows too (mail found by a search, pinned): are they still there? */
+  private async checkUnsynced(): Promise<void> {
+    const synced = new Set(this.syncableFolders().map((f) => f.id));
+    for (const f of this.ctx.folders.rowsForAccount(this.account.id)) {
+      if (synced.has(f.id) || f.selectable !== 1 || f.uidnext !== null) continue;
+      if (this.ctx.pendingOps?.isFolderPending?.(this.account.id, f.id) || this.ctx.messages.minUid(f.id) === null) continue;
+      await this.withFolderLock(f.id, () => this.run('background', (c) => checkUnsyncedFolder(this.ctx, c, f))).catch((e) =>
+        this.syncFailed(f.path, e),
+      );
+    }
   }
 
   private threadIdsRunning = false;

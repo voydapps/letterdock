@@ -5,6 +5,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { fillSnippets } from './snippets';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
+import { checkOlderRows, checkStoredRows } from './rowCheck';
 import {
   checkUidValidity,
   chunk,
@@ -108,10 +109,10 @@ export function answered(found: number[] | false | undefined): number[] {
   if (Array.isArray(found)) return found;
   throw noAnswer();
 }
-const noAnswer = () => Object.assign(new Error('the server did not answer'), { code: 'NoConnection' });
+export const noAnswer = () => Object.assign(new Error('the server did not answer'), { code: 'NoConnection' });
 
 /** The same for FETCH: on a connection that is gone it ends without a row and without an error. */
-function stillConnected(client: ImapFlow): void {
+export function stillConnected(client: ImapFlow): void {
   if (client.usable === false || client.mailbox === false) throw noAnswer();
 }
 
@@ -142,7 +143,8 @@ export async function syncFolder(
 
   async function runSync(): Promise<SyncResult> {
   let result: SyncResult;
-  if (decision === 'reset') {
+  // (No cursors: the first sync after a repair, or one that was interrupted. It checks the rows itself.)
+  if (decision === 'reset' && state.uidnext !== null) {
     ctx.log.warn({ folderId: folder.id }, 'UIDVALIDITY changed; purging folder');
     const removed = ctx.messages.purgeFolder(folder.id);
     ctx.folders.resetSyncState(folder.id);
@@ -179,6 +181,9 @@ async function initialSync(
   syncDays: number,
 ): Promise<SyncResult> {
   const res = emptyResult('initial');
+  const checked = await checkStoredRows(ctx, client, folder, mb);
+  res.updated.push(...checked.updated);
+  res.removed.push(...checked.removed);
   const since = new Date(ctx.now() - syncDays * 86_400_000);
   const found = mb.exists > 0 ? answered(await client.search({ since }, { uid: true })) : [];
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
@@ -332,6 +337,9 @@ async function incrementalSync(
     const gone = findExpunged(localUids, serverUids, oldest);
     if (gone.length > 0) res.removed.push(...ctx.messages.deleteByUids(folder.id, gone));
   }
+  const older = await checkOlderRows(ctx, client, folder, oldest);
+  res.updated.push(...older.updated);
+  res.removed.push(...older.removed);
 
   ctx.folders.saveSyncState(folder.id, {
     uidnext: Math.max(mb.uidNext, fromUid),

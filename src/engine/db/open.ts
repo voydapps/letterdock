@@ -7,13 +7,13 @@
 //   3. The old files move to <data>/damaged/ and the new one becomes mail.db.
 // If the app stops in step 3, the next start sees mail.db.ready and finishes the swap. The old file is
 // never deleted. Passwords (secrets.bin) and settings (settings.json) are other files and stay as they are.
+import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { DbRecovery, DbRepairSummary } from '../../shared/internal';
 import { longTask } from '../longTask';
 import type { Logger } from '../logger';
-import { generateMessageId } from '../smtp/mime';
 import { backupNow, isGoodBackup, listBackups, removedAccounts, stamp } from './backup';
 import { openDatabase, type Db } from './connection';
 import { isCorrupt, MissingDatabaseError } from './dbErrors';
@@ -177,18 +177,27 @@ function calmOutgoing(db: Db, from: OutgoingSource): void {
   }
 }
 
+/** The same draft with the same text always gets the same Message-ID. */
+function restoredMessageId(email: string, draftId: string, text: string): string {
+  const h = createHash('sha256').update(`${draftId}\n${text}`).digest('hex');
+  const domain = email.split('@')[1]?.trim() || 'letterdock.local';
+  return `<${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20, 32)}@${domain}>`;
+}
+
 /**
  * Drafts from a backup are older than what the server may have by now, and uploading one replaces every
  * copy with its Message-ID. So:
  *   - what the server had already at the time of the backup is dropped: it is listed again from there;
- *   - text that was not uploaded yet stays, as a draft of its own with a new Message-ID;
+ *   - text that was not uploaded yet stays, as a draft of its own. Its new Message-ID is made from the text,
+ *     so another repair from the same backup finds the copy that the first one uploaded (`check_mid` set:
+ *     the server is asked for both IDs before the upload, see ComposeService.stillUnsent);
  *   - a draft that is known to be sent, scheduled or thrown away since then is dropped. (When the live
  *     tables are gone too, the Sent folder tells: `check_mid`.)
  */
 function calmDrafts(db: Db, ids: Set<string>): void {
   const drop = db.prepare('DELETE FROM draft_state WHERE draft_id = ?');
   const keep = db.prepare(
-    `UPDATE draft_state SET message_id = ?, check_mid = message_id, server_dirty = 1, server_folder_id = NULL,
+    `UPDATE draft_state SET message_id = ?, check_mid = COALESCE(check_mid, message_id), server_dirty = 1, server_folder_id = NULL,
        local_message_pk = NULL, server_mark = NULL, lost = 0 WHERE draft_id = ?`,
   );
   const inUse = new Set<string>();
@@ -203,15 +212,17 @@ function calmDrafts(db: Db, ids: Set<string>): void {
   );
   const rows = db
     .prepare(
-      `SELECT d.draft_id AS id, d.account_id AS a, d.message_id AS m, d.content_json IS NOT NULL AS text,
+      `SELECT d.draft_id AS id, d.account_id AS a, d.message_id AS m, d.check_mid AS was, d.content_json AS text,
               d.server_dirty = 0 AND d.server_folder_id IS NOT NULL AND d.rev > 0 AS uploaded, a.email AS email
          FROM draft_state d LEFT JOIN account a ON a.id = d.account_id`,
     )
-    .all() as { id: string; a: string; m: string; text: number; uploaded: number; email: string | null }[];
+    .all() as { id: string; a: string; m: string; was: string | null; text: string | null; uploaded: number; email: string | null }[];
   for (const r of rows) {
     if (!ids.has(r.id)) continue;
-    if (!r.text || r.uploaded || inUse.has(r.id) || finished.get({ a: r.a, m: r.m })) drop.run(r.id);
-    else keep.run(generateMessageId(r.email ?? ''), r.id);
+    const mid = restoredMessageId(r.email ?? '', r.id, r.text ?? '');
+    const over = [r.m, r.was, mid].some((m) => m !== null && finished.get({ a: r.a, m }));
+    if (!r.text || r.uploaded || inUse.has(r.id) || over) drop.run(r.id);
+    else keep.run(mid, r.id);
   }
 }
 

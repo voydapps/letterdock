@@ -86,6 +86,7 @@ export class PinMuteService {
     const upd = this.ctx.db.prepare('UPDATE message SET pinned_at = ? WHERE id = ?');
     this.ctx.db.transaction(() => {
       for (const i of items) upd.run(i.pinned, i.id);
+      this.actions.marksChanged(items.map((i) => i.id), 'pinnedAt');
     })();
     this.ctx.hub.changed({ folderIds: foldersOf(rows), updated: items.map((i) => i.id) });
   }

@@ -257,12 +257,17 @@ interface Spot<O> {
   uv: number | null;
 }
 
-/** What tells this mail from another one on the server. */
 const marksOf = (folderId: FolderId): string => `marks_wait:${folderId}`;
 const marksAt = (accountId: string, path: string): string => `${MARKS_AT}${accountId}:${path}`;
 /** Mail that did not come back in this time does not come back. */
 const KEEP_MARKS_MS = 30 * 86_400_000;
+/** The pin and the snooze of a mail that comes back from a move. `was`: what it had before the move. */
+const marksNow = (row: MessageRow, was: MovePayload['marks']): [pinnedAt: number | null, snoozedUntil: number | null] => [
+  row.pinned_at ?? was?.pinnedAt ?? null,
+  row.snoozed_until ?? was?.snoozedUntil ?? null,
+];
 
+/** What tells this mail from another one on the server. */
 function mailId(row: MessageRow): MailId {
   return { accountId: row.account_id, ...remember(row), subject: row.subject };
 }
@@ -792,12 +797,27 @@ export class ActionService implements PendingOpsApi {
     return op.inFlight || op.p.sent !== undefined || op.p.srcPath !== undefined;
   }
 
-  /** This mail is in its old folder again, and that is not what the user asked for: it is as it was before. */
+  /**
+   * This mail is in its old folder again, and that is not what the user asked for: it is as it was before, but for what
+   * he did with it since. `row`: how it was in the other folder.
+   */
   private markAgain(row: MessageRow, { srcFolderId, marks }: MovePayload): void {
-    if (!marks || this.ctx.messages.row(row.id)?.folder_id !== srcFolderId) return;
-    const until = marks.snoozedUntil !== null && marks.snoozedUntil > this.ctx.now() ? marks.snoozedUntil : null;
-    this.ctx.messages.setMarks(row.id, marks.pinnedAt, until);
+    if (this.ctx.messages.row(row.id)?.folder_id !== srcFolderId) return;
+    const [pinnedAt, snoozed] = marksNow(row, marks);
+    if (pinnedAt === null && snoozed === null) return;
+    const until = snoozed !== null && snoozed > this.ctx.now() ? snoozed : null;
+    this.ctx.messages.setMarks(row.id, pinnedAt, until);
     if (until !== null) setImmediate(() => !this.stopped && this.onSnoozeRestored?.());
+  }
+
+  /** The user changed the pin or the snooze of these: what they had before their move does not come back. */
+  marksChanged(ids: readonly MessageId[], mark: keyof NonNullable<MovePayload['marks']>): void {
+    const set = new Set(ids);
+    for (const o of this.queue.moveOps()) {
+      if (!o.p.marks || !set.has(o.p.msgId)) continue;
+      o.p = { ...o.p, marks: { ...o.p.marks, [mark]: null } };
+      this.queue.persistPayload(o);
+    }
   }
 
   /** The wish is the place where the server has the mail anyway: forget the move that waits. */
@@ -886,7 +906,7 @@ export class ActionService implements PendingOpsApi {
     const changes = this.queue.flagChanges(row.account_id, row.id, mail);
     this.queue.removeMany(changes.filter((o) => !o.inFlight));
     const out = changes.map((o): WaitingMark => (o.kind === 'flag' ? { mail, col: o.p.col, value: o.p.value } : { mail, flag: o.p.flag }));
-    const [pinnedAt, snoozedUntil] = [row.pinned_at ?? was?.pinnedAt ?? null, row.snoozed_until ?? was?.snoozedUntil ?? null];
+    const [pinnedAt, snoozedUntil] = marksNow(row, was);
     if (pinnedAt !== null || snoozedUntil !== null) out.push({ mail, pinnedAt, snoozedUntil });
     return out;
   }

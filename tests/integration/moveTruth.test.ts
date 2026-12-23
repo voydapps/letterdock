@@ -2037,6 +2037,40 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     await waitFor('counted', async () => (await call<{ total: number }>('snooze.count')).total === 1);
   });
 
+  const DAY = 86_400_000;
+  type Marks = [pinned: boolean, snoozedDays: number | null];
+  type Mine = [string, Marks, (id: number) => Promise<unknown>, Marks];
+  const pin = (pinned: boolean) => (id: number) => call('pin.set', { messageIds: [id], pinned });
+  const snooze = (days: number) => (id: number) => call('snooze.set', { messageIds: [id], until: now + days * DAY });
+  const now = Date.now();
+  const marksCases: Mine[] = [
+    ['a pin', [false, null], pin(true), [true, null]],
+    ['a snooze', [false, null], snooze(2), [false, 2]],
+    ['another snooze', [false, 1], snooze(2), [false, 2]],
+    ['a pin, and the snooze from before stays', [false, 1], pin(true), [true, 1]],
+    ['no pin any more', [true, null], async (id) => (await pin(true)(id), await pin(false)(id)), [false, null]],
+    ['no snooze any more', [true, 1], async (id) => (await snooze(2)(id), await call('snooze.clear', { messageIds: [id] })), [true, null]],
+  ];
+  for (const when of ['while the move waits', 'while it is sent']) {
+    it.each(marksCases)(`what the user puts on the mail in its new folder counts, when the move is refused: %s (${when})`, async (_what, [pinned, days], change, expected) => {
+      await boot({ inbox: [mail('One')], folders: { P: [] } });
+      const id = idOf('INBOX', 'One');
+      if (pinned) await pin(true)(id);
+      if (days !== null) await snooze(days)(id);
+      await offline();
+      await move([id], folder('P'));
+      if (when === 'while the move waits') await change(id);
+      let after = Promise.resolve<unknown>(null);
+      server!.rejectNext(['UID MOVE'], { code: 'NOPERM', before: () => (when === 'while it is sent' ? (after = change(id)) : null) });
+      await online();
+      await sent();
+      await after;
+      expect([on('INBOX'), h!.engine.ctx.messages.row(id)?.folder_id]).toEqual([['One'], folder('INBOX')]);
+      const row = h!.engine.ctx.messages.row(id)!;
+      expect([row.pinned_at !== null, row.snoozed_until]).toEqual([expected[0], expected[1] === null ? null : now + expected[1] * DAY]);
+    });
+  }
+
   // ----- no MOVE command, and the server never lets us delete the first one -----
   const refuse = () => server!.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6, when: (c) => JSON.stringify(c.attributes).includes('\\\\Deleted') });
   const failed = () => h!.eventsOfType('action:failed');

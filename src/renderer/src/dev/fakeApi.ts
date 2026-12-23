@@ -1464,6 +1464,7 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
           conversations: q.grouped ? new Set(list.map((m) => m.threadId ?? m.id)).size : list.length,
           perAccount,
           flaggedPinned: perAccount.reduce((n, a) => n + a.flaggedPinned, 0),
+          flaggedPinnedIds: list.filter((m) => m.flagged || m.pinned).map((m) => m.id),
           maxId: Math.max(0, ...messages.map((m) => m.id)),
         },
         200,
@@ -1473,6 +1474,8 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
       void runFakeSelection(r as unknown as SelectionApplyReq);
       return delay({ started: true }, 30);
     }
+    case 'selection.cutOff':
+      return delay(null, 10);
     case 'job.cancel':
       cancelledJobs.add((r as { jobId: string }).jobId);
       senders.cancel((r as { jobId: string }).jobId);

@@ -13,11 +13,13 @@ import type {
   MessageAction,
   MessageId,
   SelectionApplyReq,
+  SelectionCut,
   SelectionCreateReq,
   SelectionSnapshot,
 } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
+import { readNote, writeNote } from '../db/folderNotes';
 import { excludedFromUnified } from '../db/repos/accountRepo';
 import { MARKED_SQL, scopeFilter, type MessageRow } from '../db/repos/messageRepo';
 import { chunk } from '../imap/syncDiff';
@@ -29,6 +31,8 @@ import type { JobControl, JobEnd, Jobs } from './jobs';
 export const SELECTION_KEEP_MS = 10 * 60_000;
 /** Selections kept at the same time (one per window is normal). */
 const MAX_SELECTIONS = 5;
+/** The job that runs now, in the table kv. Still there at the next start: Letterdock was closed in the middle of it. */
+const RUNNING = 'select_all';
 const LEAVING = new Set<MessageAction['type']>(['move', 'archive', 'delete', 'deletePermanent', 'spam', 'notSpam']);
 
 interface Item {
@@ -56,6 +60,9 @@ const threadKey = (accountId: string, threadId: string | null, id: number): stri
 export class SelectionService {
   private kept = new Map<string, Selection>();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private closing = false;
+  /** A job runs that moves or deletes. */
+  private moving = false;
 
   constructor(
     private readonly ctx: EngineContext,
@@ -88,6 +95,7 @@ export class SelectionService {
 
     const items: Item[] = [];
     const threads = new Set<string>();
+    const flaggedPinnedIds: MessageId[] = [];
     const per = new Map<string, { messages: number; flaggedPinned: number }>();
     const marks = this.markedOnGmail(new Set(rows.map((r) => r[1])));
     for (const [id, accountId, folderId, mid, threadId, dateMs, size, marked] of rows) {
@@ -99,6 +107,7 @@ export class SelectionService {
       a.messages++;
       if (marked === 1 || (marks.size > 0 && mid !== null && marks.has(copyKey({ account_id: accountId, message_id: mid, date_ms: dateMs, size })))) {
         a.flaggedPinned++;
+        flaggedPinnedIds.push(id);
       }
     }
     let threadOf: Selection['threadOf'] = null;
@@ -117,7 +126,8 @@ export class SelectionService {
       messages: items.length,
       conversations: req.grouped ? threads.size : items.length,
       perAccount: [...per].map(([accountId, n]) => ({ accountId, ...n })),
-      flaggedPinned: [...per.values()].reduce((n, a) => n + a.flaggedPinned, 0),
+      flaggedPinned: flaggedPinnedIds.length,
+      flaggedPinnedIds,
       maxId: (db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM message').get() as { n: number }).n,
     };
   }
@@ -151,7 +161,9 @@ export class SelectionService {
     this.timer.unref?.();
   }
 
+  /** The engine closes. (The jobs are stopped before this.) */
   stop(): void {
+    this.closing = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.kept.clear();
@@ -160,6 +172,14 @@ export class SelectionService {
   apply(req: SelectionApplyReq): { started: true } {
     void this.jobs.start(req.jobId, (ctl) => this.run(req, ctl));
     return { started: true };
+  }
+
+  /** The job that was cut off when Letterdock was closed. Told once. */
+  cutOff(): SelectionCut | null {
+    if (this.moving) return null; // (the note is of the job that runs now)
+    const n = readNote<SelectionCut>(this.ctx.db, RUNNING);
+    writeNote(this.ctx.db, RUNNING, null);
+    return n && n.moved + n.gone > 0 && n.stayed > 0 ? n : null;
   }
 
   private async run(req: SelectionApplyReq, ctl: JobControl): Promise<JobEnd> {
@@ -191,30 +211,45 @@ export class SelectionService {
     let failed = 0;
     let error: JobEnd['error'];
     ctl.progress({ done, total, failed });
+    /** Of `done`: deleted for good. */
+    let goneBefore = 0;
+    this.moving = LEAVING.has(action.type);
     const size = new PartSize();
-    for (const part of inParts(todo, size)) {
-      if (ctl.cancelled) break;
-      try {
-        const r = await this.actions.applyPart(part.map((i) => i.id), action, {
-          by: 'user',
-          accept,
-          trashOnly: req.confirm !== true,
-        });
-        size.took(r.ms, part.length);
-        moved.push(...r.moved);
-        done += r.res.succeeded.length;
-        failed += r.res.failed.length;
-        total -= r.skipped;
-        error ??= r.res.failed[0]?.error;
-      } catch (e) {
-        // Nothing of this part was changed. The rest would most likely fail the same way.
-        error = toAppError(e);
-        this.ctx.log.warn({ err: error.details ?? error.message }, 'a part of a big change failed');
-        failed = total - done;
-        break;
+    try {
+      for (const part of inParts(todo, size)) {
+        if (ctl.cancelled) break;
+        try {
+          const r = await this.actions.applyPart(part.map((i) => i.id), action, {
+            by: 'user',
+            accept,
+            trashOnly: req.confirm !== true,
+            // In the transaction of the part, so it is true after a crash as well.
+            inTx: (now, back, goneNow) => {
+              const gone = goneBefore + goneNow;
+              const moved = done - goneBefore + now.length + back.length;
+              writeNote(this.ctx.db, RUNNING, { action: action.type, moved, gone, stayed: total - moved - gone } satisfies SelectionCut);
+              goneBefore = gone;
+            },
+          });
+          size.took(r.ms, part.length);
+          moved.push(...r.moved);
+          done += r.res.succeeded.length;
+          failed += r.res.failed.length;
+          total -= r.skipped;
+          error ??= r.res.failed[0]?.error;
+        } catch (e) {
+          // Nothing of this part was changed. The rest would most likely fail the same way.
+          error = toAppError(e);
+          this.ctx.log.warn({ err: error.details ?? error.message }, 'a part of a big change failed');
+          failed = total - done;
+          break;
+        }
+        ctl.progress({ done, total, failed });
+        await breathe();
       }
-      ctl.progress({ done, total, failed });
-      await breathe();
+    } finally {
+      if (this.moving && (!this.closing || done >= total)) writeNote(this.ctx.db, RUNNING, null);
+      this.moving = false;
     }
     this.actions.watcher?.userActionDone();
     sel.usedAt = this.ctx.now();

@@ -616,8 +616,20 @@ export interface SelectionSnapshot {
   perAccount: { accountId: AccountId; messages: number; flaggedPinned: number }[];
   /** Messages that are flagged, pinned or snoozed (on Gmail: in any folder that shows them). */
   flaggedPinned: number;
+  /** Which ones these are: what the user unticks must not be counted as kept as well. */
+  flaggedPinnedIds: MessageId[];
   /** The highest message row id on this PC at that moment. Rows above it arrived later and are not part of it. */
   maxId: MessageId;
+}
+/** Letterdock was closed in the middle of a `selection.apply` that moves or deletes. */
+export interface SelectionCut {
+  action: MessageAction['type'];
+  /** Messages that are in the new folder. */
+  moved: number;
+  /** Messages that were deleted for good (accounts without a Trash folder, or `deletePermanent`). */
+  gone: number;
+  /** The rest: nothing was done to them. */
+  stayed: number;
 }
 export interface SelectionApplyReq {
   /** Made by the caller, so no progress event can arrive before it is known. */
@@ -1617,6 +1629,8 @@ export interface IpcMethods {
    * again (with the same or a new `jobId`): it takes what is still there.
    */
   'selection.apply': { req: SelectionApplyReq; res: { started: true } };
+  /** Asked once after the start: the job that the end of Letterdock cut off, if there is one. Tell the user; it is told only once. */
+  'selection.cutOff': { req: void; res: SelectionCut | null };
   /** Stops a job between two batches of 500. What is done stays done and can be undone. */
   'job.cancel': { req: { jobId: string }; res: void };
   'messages.markAllRead': { req: MarkAllReadReq; res: { count: number } };

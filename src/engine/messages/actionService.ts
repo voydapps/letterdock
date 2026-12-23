@@ -217,9 +217,9 @@ export interface PartOptions {
   undoOf?: number;
   /**
    * Inside the transaction. `moved`: new moves. `back`: messages whose waiting move was cancelled, so they
-   * are in the wanted folder without a new move.
+   * are in the wanted folder without a new move. `gone`: how many were deleted for good.
    */
-  inTx?: (moved: MoveEntry[], back: MessageId[]) => void;
+  inTx?: (moved: MoveEntry[], back: MessageId[], gone: number) => void;
 }
 
 export interface PartResult {
@@ -1170,7 +1170,8 @@ export class ActionService implements PendingOpsApi {
     const entries: MoveEntry[] = [];
     const succeeded: MessageId[] = [];
     const failed: ApplyActionRes['failed'] = [];
-    let forGood = false;
+    /** Deleted for good: no undo token for these. */
+    let forGood = 0;
 
     this.queue.atomic(() => {
       const permanent = new Map<FolderId, { src: FolderRow; rows: MessageRow[] }>();
@@ -1307,16 +1308,16 @@ export class ActionService implements PendingOpsApi {
         touched.add(g.src.id);
         removed.push(...ids);
         succeeded.push(...ids);
-        forGood = true; // no undo token for these
+        forGood += ids.length;
       }
       if (moves.length > 0) this.watcher?.moved(moves, opts.by, opts.few === true);
-      opts.inTx?.(entries, back);
+      opts.inTx?.(entries, back, forGood);
       for (const f of touched) this.ctx.folders.recomputeCounts(f);
     });
 
     result.succeeded.push(...succeeded);
     result.failed.push(...failed);
-    if (forGood) result.permanent = true;
+    if (forGood > 0) result.permanent = true;
     if (touched.size > 0) {
       const gone = new Set(removed);
       this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !gone.has(id)), removed });

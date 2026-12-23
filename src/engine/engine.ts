@@ -260,6 +260,7 @@ export function createEngine(opts: EngineOptions): Engine {
     'folders.empty': (r) => actions.emptyFolder(r.folderId),
     'selection.create': (r) => selection.create(r),
     'selection.apply': (r) => selection.apply(r),
+    'selection.cutOff': () => selection.cutOff(),
     'job.cancel': (r) => jobs.cancel(r.jobId),
     'messages.undo': (r) =>
       lightUndo.has(r.undoToken)

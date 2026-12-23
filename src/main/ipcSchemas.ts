@@ -268,6 +268,7 @@ export const schemas: Schemas = {
     keepFlaggedPinned: z.boolean().optional(),
     confirm: z.boolean().optional(),
   }),
+  'selection.cutOff': none,
   'job.cancel': z.object({ jobId }),
   'senders.list': z.object({
     period,

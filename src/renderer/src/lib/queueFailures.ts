@@ -1,6 +1,6 @@
 // Errors from the offline action queue (DESIGN-SPEC 4.4.1). The engine undoes a change that the server
 // refuses for good and sends `action:failed`. Several at once become one toast with a Details list.
-import type { AppEvent, MessageId } from '../../../shared/ipc';
+import type { AppEvent, MessageId, SelectionCut } from '../../../shared/ipc';
 import { call } from './api';
 import { useApp } from '../store/app';
 import { toast, toastError } from '../store/toasts';
@@ -111,6 +111,28 @@ export function reportDroppedChanges(e: Dropped): void {
 /** The line after the check for mail that was missing on this PC. */
 export const foundMailText = (n: number): string =>
   `Letterdock found ${n} ${n === 1 ? 'message that was' : 'messages that were'} missing.`;
+
+let started = false;
+/** At the start, and when the engine started again: was a "Select all" cut off? The line stays until the user closes it. */
+export async function tellCutOff(): Promise<void> {
+  const cut = await call('selection.cutOff').catch(() => undefined);
+  if (cut === undefined) return; // (the engine is not ready: `engine:restarted` comes)
+  const first = !started;
+  started = true;
+  if (cut) toast(cutOffText(cut, first ? 'Letterdock was closed' : 'The mail engine stopped'), { duration: 0 });
+}
+
+export function cutOffText({ action, moved, gone, stayed }: SelectionCut, what = 'Letterdock was closed'): string {
+  const n = (x: number, one: string, more: string) => `${x.toLocaleString('en-US')} ${x === 1 ? one : more}`;
+  const parts: string[] = [];
+  if (moved > 0) {
+    if (action === 'delete') parts.push(n(moved, 'is in Trash', 'are in Trash'));
+    else if (action === 'spam') parts.push(n(moved, 'is in Spam', 'are in Spam'));
+    else parts.push(n(moved, 'was moved', 'were moved'));
+  }
+  if (gone > 0) parts.push(n(gone, 'was deleted for good', 'were deleted for good'));
+  return `${what} while it ${moved > 0 ? 'moved' : 'deleted'} messages: ${[...parts, `${stayed.toLocaleString('en-US')} stayed`].join(', ')}.`;
+}
 
 /** After an undo that said "restored": the server did not have these where the undo took them from. */
 export const notBackText = (n: number): string =>

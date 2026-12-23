@@ -16,7 +16,7 @@ import { showOffer, useCleanup, withdrawOffer } from '../store/cleanup';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
-import { backOnlineText, foundMailText, notBackText, reportDroppedChanges, reportFolderConflict, reportQueueFailure } from './queueFailures';
+import { backOnlineText, foundMailText, notBackText, reportDroppedChanges, reportFolderConflict, reportQueueFailure, tellCutOff } from './queueFailures';
 
 // ---------- theme ----------
 export const useThemeState = create<{ dark: boolean }>(() => ({ dark: false }));
@@ -83,6 +83,7 @@ export function useAppEvents(): void {
     void useScheduled.getState().refetch();
     void useSnooze.getState().refetch();
     void useRules.getState().refetchRules();
+    void tellCutOff();
     // "12 cleaned today" in the status bar. After the start, so it delays nothing.
     const todayTimer = setTimeout(() => {
       call('cleanupLog.list', { limit: 1 })
@@ -175,6 +176,7 @@ export function useAppEvents(): void {
         } else toast('Marked as read');
         scheduleRefresh();
       } else if (e.type === 'engine:restarted') {
+        void tellCutOff();
         void useSnooze.getState().refetch();
         void useScheduled.getState().refetch();
         void useRules.getState().refetchRules();

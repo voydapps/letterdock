@@ -1,7 +1,11 @@
 // "Select all" over a whole folder or search: the job changes exactly the selected messages, and one undo
 // brings back exactly those (DESIGN-SPEC 0.8 C6).
-import { afterEach, describe, expect, it } from 'vitest';
-import { MAX_PINS_PER_FOLDER, type JobProgress, type ListScope, type SelectionSnapshot, type UndoRes } from '../../src/shared/ipc';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MAX_PINS_PER_FOLDER, type JobProgress, type ListScope, type SelectionCut, type SelectionSnapshot, type UndoRes } from '../../src/shared/ipc';
+import { openDatabase } from '../../src/engine/db/connection';
 import { PART } from '../../src/engine/messages/actionService';
 import { changedIds, FOLDERS, mulberry32, offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
 
@@ -97,6 +101,7 @@ describe('the changed messages are exactly the selected ones', () => {
     expect(snap.messages).toBe(member.length);
     expect(snap.conversations).toBe(grouped ? new Set(member.map(thread)).size : member.length);
     expect(snap.flaggedPinned).toBe(member.filter((r) => r.flag_flagged || r.pinned_at !== null).length);
+    expect(snap.flaggedPinnedIds.length).toBe(snap.flaggedPinned);
     expect(snap.perAccount.reduce((n, a) => n + a.messages, 0)).toBe(member.length);
     if (member.length === 0) return;
 
@@ -328,6 +333,82 @@ describe('selection.apply', () => {
     expect(rows().find((r) => r.id === x)!.pinned_at).not.toBeNull();
     expect(rows().find((r) => r.id === y)!.snoozed_until).toBe(until);
     expect(scope.kind).toBe('folder');
+  });
+});
+
+describe('Letterdock is closed in the middle of a big move', () => {
+  const cut = () => box!.call<SelectionCut | null>('selection.cutOff');
+  const inTrash = () => rows().filter((r) => r.role === 'trash').length;
+  let dir = '';
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'letterdock-cut-'));
+    box = offlineMailbox({ db: openDatabase(join(dir, 'mail.db')) });
+    box.addAccount('a');
+    box.addAll('a', Array.from({ length: 1200 }, (_, i) => ({ path: 'INBOX', h: { messageId: `<a${i}@x>` } })));
+  });
+  afterEach(async () => {
+    await box?.close();
+    box = null;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const start = async (action: object = { type: 'delete' }, more: object = {}) => apply(await create({ scope: { kind: 'unifiedInbox' } }), action, more);
+  const again = (file = 'mail.db') => (box = offlineMailbox({ db: openDatabase(join(dir, file)) }));
+
+  it('the PC goes off: the next start says how many moved and how many stayed, once', async () => {
+    // (Everything that is in the database at this moment, as after a crash.)
+    box!.afterFirstPart(() => void box!.db.prepare('VACUUM INTO ?').run(join(dir, 'then.db')));
+    expect(await start()).toMatchObject({ done: 1200 });
+    expect(await cut()).toBeNull(); // it ended
+    await box!.close();
+    again('then.db');
+    const told = (await cut())!;
+    expect(told).toEqual({ action: 'delete', moved: inTrash(), gone: 0, stayed: 1200 - inTrash() });
+    expect(told.moved).toBeGreaterThan(0);
+    expect(told.stayed).toBeGreaterThan(0);
+    expect(await cut()).toBeNull();
+  });
+
+  it('the same after a normal quit; not after Stop, a mistake or a job that was done; not while a job runs', async () => {
+    let during: Promise<SelectionCut | null> | null = null;
+    box!.afterFirstPart(() => (during = cut()));
+    const s = await create({ scope: { kind: 'unifiedInbox' } });
+    const { undoToken } = await apply(s, { type: 'delete' });
+    expect(await during).toBeNull();
+    expect(await cut()).toBeNull();
+    await undo(undoToken!);
+    box!.afterFirstPart(() => void box!.call('job.cancel', { jobId: 'stop' }));
+    const stopped = await box!.job('selection.apply', { jobId: 'stop', selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] });
+    expect(stopped.stopped).toBe(true);
+    expect(await cut()).toBeNull();
+    await undo(stopped.undoToken!);
+
+    let closed: Promise<void> | null = null;
+    box!.afterFirstPart(() => (closed = box!.engine.shutdown()));
+    const last = await start({ type: 'archive' });
+    await closed;
+    expect(last.done).toBeLessThan(1200);
+    again();
+    expect(await cut()).toEqual({ action: 'archive', moved: last.done, gone: 0, stayed: 1200 - last.done });
+    // What waited in the queue is still there.
+    expect(box!.engine.actions.count('a')).toBe(last.done);
+  });
+
+  it('counts what is deleted for good apart from what is in Trash', async () => {
+    box!.addAccount('n', { noTrash: true });
+    box!.addAll('n', Array.from({ length: 900 }, (_, i) => ({ path: 'INBOX', h: { messageId: `<n${i}@x>` } })));
+    let closed: Promise<void> | null = null;
+    const real = box!.engine.actions.applyPart;
+    let done = 0;
+    box!.engine.actions.applyPart = async (...a) => {
+      const r = await real.apply(box!.engine.actions, a);
+      done += r.res.succeeded.length;
+      if (done > 1200) closed ??= box!.engine.shutdown();
+      return r;
+    };
+    const last = await start({ type: 'delete' }, { confirm: true });
+    await closed;
+    again();
+    expect(await cut()).toEqual({ action: 'delete', moved: 1200, gone: last.done - 1200, stayed: 2100 - last.done });
   });
 });
 

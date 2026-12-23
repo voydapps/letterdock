@@ -119,14 +119,16 @@ export function allOf(ids: MessageId[]): AllSelected | null {
 
 export const allCount = (all: AllSelected) => Math.max(0, all.snap.messages - all.excludedMessages);
 
-/** Of them: flagged or pinned (what the user unticked is not kept a second time). */
-const allKept = (all: AllSelected): number =>
-  useList
-    .getState()
-    .items.reduce(
-      (n, m) => (all.excluded.has(m.id) && (m.flagged || !!m.pinned) ? Math.max(0, n - 1) : n),
-      all.snap.flaggedPinned,
-    );
+/** Of them: flagged or pinned. (What the user unticked stays anyway: it is not in `allCount` either.) */
+function allKept(all: AllSelected): number {
+  const off = new Set(
+    useList
+      .getState()
+      .items.filter((m) => all.excluded.has(m.id))
+      .flatMap((m) => m.conv?.folderMessageIds ?? [m.id]),
+  );
+  return all.snap.flaggedPinnedIds.filter((id) => !off.has(id)).length;
+}
 
 function rowsOf(ids: MessageId[]): ListItem[] {
   const set = new Set(ids);

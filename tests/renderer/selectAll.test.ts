@@ -41,7 +41,8 @@ const snapshot = (messages: number, over: Partial<SelectionSnapshot> = {}): Sele
   messages,
   conversations: messages,
   perAccount: [{ accountId: 'a1', messages, flaggedPinned: 0 }],
-  flaggedPinned: 0,
+  flaggedPinned: over.flaggedPinned ?? 0,
+  flaggedPinnedIds: Array.from({ length: over.flaggedPinned ?? 0 }, (_, i) => 2 * i + 1),
   maxId: 100_000,
   ...over,
 });
@@ -357,11 +358,8 @@ describe('select all past the loaded rows', () => {
   });
 
   it('a flagged message that was unticked is not taken off the number twice', async () => {
-    const s = await screen({
-      more: true,
-      snap: snapshot(2340, { flaggedPinned: 12 }),
-      extra: (i) => (i <= 2 ? { flagged: true } : {}),
-    });
+    // Flagged: 1, 3, 5, ... 23.
+    const s = await screen({ more: true, snap: snapshot(2340, { flaggedPinned: 12 }) });
     await s.click(s.head());
     await s.click(s.button('Select all 2,340'));
     await s.click(s.box(2));
@@ -373,6 +371,23 @@ describe('select all past the loaded rows', () => {
     );
     await s.click(s.button('Move to Trash'));
     expect(s.useBulk.getState().progress).toMatchObject({ total: 2327 });
+  });
+
+  it('the same for a conversation with several messages', async () => {
+    const s = await screen({
+      more: true,
+      snap: snapshot(2340, { flaggedPinned: 12, flaggedPinnedIds: [901, 902, ...Array.from({ length: 10 }, (_, i) => 100 + i)] }),
+      extra: (i) =>
+        i === 2 ? ({ conv: { folderMessageIds: [2, 901, 902, 903] } } as Partial<MessageHeader>) : {},
+    });
+    await s.click(s.head());
+    await s.click(s.button('Select all 2,340'));
+    await s.click(s.box(2));
+    await s.click(s.button('Delete'));
+    // 2,340 less the 4 of the conversation, less the 10 other flagged ones.
+    expect(document.querySelector('.modal')!.textContent).toContain(
+      'Move 2,326 messages to Trash?',
+    );
   });
 
   it('runs as one job with progress and Stop, and one Undo step', async () => {

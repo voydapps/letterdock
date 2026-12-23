@@ -222,7 +222,7 @@ export function HistoryTab() {
 function when(ms: number): string {
   const start = new Date().setHours(0, 0, 0, 0);
   if (ms >= start)
-    return `Today ${new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+    return `Today ${new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
   if (ms >= start - 86_400_000) return 'Yesterday';
   return day(ms, false);
 }

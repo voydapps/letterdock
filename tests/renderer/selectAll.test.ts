@@ -356,6 +356,25 @@ describe('select all past the loaded rows', () => {
     );
   });
 
+  it('a flagged message that was unticked is not taken off the number twice', async () => {
+    const s = await screen({
+      more: true,
+      snap: snapshot(2340, { flaggedPinned: 12 }),
+      extra: (i) => (i <= 2 ? { flagged: true } : {}),
+    });
+    await s.click(s.head());
+    await s.click(s.button('Select all 2,340'));
+    await s.click(s.box(2));
+    await s.click(s.box(3));
+    await s.click(s.button('Delete'));
+    // 2,340 less the two that were unticked, less the 11 other flagged ones.
+    expect(document.querySelector('.modal')!.textContent).toContain(
+      'Move 2,327 messages to Trash?',
+    );
+    await s.click(s.button('Move to Trash'));
+    expect(s.useBulk.getState().progress).toMatchObject({ total: 2327 });
+  });
+
   it('runs as one job with progress and Stop, and one Undo step', async () => {
     const s = await screen({ more: true, snap: snapshot(2340, { flaggedPinned: 12 }) });
     await s.click(s.head());

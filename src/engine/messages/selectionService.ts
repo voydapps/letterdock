@@ -173,7 +173,7 @@ export class SelectionService {
     }
     const { items, left } = this.withoutExcluded(sel, req.excludeIds);
     if (action.type === 'move') this.checkDestination(action.destFolderId, items);
-    const todo = await this.stillToDo(sel.grouped ? this.pickPerConversation(items, action) : items, action);
+    const todo = await this.stillToDo(sel.grouped ? this.pickPerConversation(items, action) : items, action, req.keepFlaggedPinned === true);
 
     const byId = new Map(todo.map((i) => [i.id, i]));
     const accept = (row: MessageRow): boolean => {
@@ -316,13 +316,22 @@ export class SelectionService {
     return [...best.values()];
   }
 
-  /** Leave out what is not in its folder any more, so the total is right from the start. */
-  private async stillToDo(items: Item[], action: MessageAction): Promise<Item[]> {
-    if (!LEAVING.has(action.type)) return items;
-    const where = this.ctx.db.prepare('SELECT folder_id FROM message WHERE id = ? AND flag_deleted = 0').pluck();
+  /**
+   * Leave out what is not in its folder any more, and what is to be kept (`keep`: with a mark), so that the total is
+   * from the start what will really be changed. (What changes later is seen when its part is done.)
+   */
+  private async stillToDo(items: Item[], action: MessageAction, keep: boolean): Promise<Item[]> {
+    if (!LEAVING.has(action.type) && !keep) return items;
+    const now = this.ctx.db.prepare(`SELECT folder_id, ${MARKED_SQL} FROM message WHERE id = ? AND flag_deleted = 0`).raw();
+    const onGmail = keep ? this.markedOnGmail(new Set(items.map((i) => i.accountId))) : new Set<string>();
+    const kept = (i: Item, marked: number): boolean =>
+      marked === 1 || (onGmail.size > 0 && i.mid !== null && onGmail.has(copyKey({ account_id: i.accountId, message_id: i.mid, date_ms: i.dateMs, size: i.size })));
     const out: Item[] = [];
     for (const part of chunk(items, 5000)) {
-      for (const i of part) if (where.get(i.id) === i.folderId) out.push(i);
+      for (const i of part) {
+        const [folderId, marked] = (now.get(i.id) ?? []) as [number?, number?];
+        if (folderId === i.folderId && !(keep && kept(i, marked!))) out.push(i);
+      }
       if (items.length > part.length) await breathe();
     }
     return out;

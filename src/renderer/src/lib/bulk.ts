@@ -119,6 +119,15 @@ export function allOf(ids: MessageId[]): AllSelected | null {
 
 export const allCount = (all: AllSelected) => Math.max(0, all.snap.messages - all.excludedMessages);
 
+/** Of them: flagged or pinned (what the user unticked is not kept a second time). */
+const allKept = (all: AllSelected): number =>
+  useList
+    .getState()
+    .items.reduce(
+      (n, m) => (all.excluded.has(m.id) && (m.flagged || !!m.pinned) ? Math.max(0, n - 1) : n),
+      all.snap.flaggedPinned,
+    );
+
 function rowsOf(ids: MessageId[]): ListItem[] {
   const set = new Set(ids);
   return useList.getState().items.filter((m) => set.has(m.id));
@@ -191,7 +200,7 @@ export function askFirst(
       counts.set(a.accountId, a.messages);
       kept.set(a.accountId, a.flaggedPinned);
     }
-    flaggedPinned = all.snap.flaggedPinned;
+    flaggedPinned = allKept(all);
   } else {
     rows = rowsOf(ids);
     for (const m of rows) {
@@ -458,7 +467,7 @@ export async function runSelection(
   const jobId = crypto.randomUUID();
   const leaving = LEAVING.includes(action.type);
   const { snap, excluded } = all;
-  const total = Math.max(0, allCount(all) - (opts.keepFlaggedPinned ? snap.flaggedPinned : 0));
+  const total = Math.max(0, allCount(all) - (opts.keepFlaggedPinned ? allKept(all) : 0));
   const req = {
     jobId,
     selectionId: snap.selectionId,

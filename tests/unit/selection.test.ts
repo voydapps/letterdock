@@ -242,6 +242,32 @@ describe('selection.apply', () => {
     expect(await apply(s, { type: 'delete' })).toMatchObject({ done: 1200 - done, total: 1200 - done, failed: 0 });
   });
 
+  it.each([false, true])('one number from the start: flagged and pinned mail that stays is in no total and has not "failed" (Gmail: %s)', async (gmail) => {
+    box = offlineMailbox();
+    box.addAccount('a', { gmail });
+    const flagged = { seen: false, flagged: true, answered: false, draft: false, deleted: false, keywords: [] };
+    // (The oldest ones are in the last part.)
+    box.addAll('a', Array.from({ length: 1200 }, (_, i) => ({ path: 'INBOX', h: { messageId: `<a${i}@x>`, dateMs: 1_700_000_000_000 - i * 1000, ...(i === 1190 ? { flags: flagged } : {}) } })));
+    const pinned = rows().find((r) => r.folder_id === box!.folder('a', 'INBOX') && r.flag_flagged === 0)!.id;
+    await box.call('pin.set', { messageIds: [pinned], pinned: true });
+    const s = await create({ scope: { kind: 'folder', folderId: box.folder('a', 'INBOX') } });
+    expect(s).toMatchObject({ messages: 1200, flaggedPinned: 2 });
+    const relocate = box.engine.ctx.messages.relocate.bind(box.engine.ctx.messages);
+    let n = 0;
+    box.engine.ctx.messages.relocate = (...a) => {
+      if (++n === 700) throw new Error('disk I/O error');
+      relocate(...a);
+    };
+    const first = await apply(s, { type: 'delete' }, { keepFlaggedPinned: true });
+    expect(first.done).toBeGreaterThan(0);
+    expect(first).toMatchObject({ total: 1198, failed: 1198 - first.done });
+    box.engine.ctx.messages.relocate = relocate;
+    const rest = await apply(s, { type: 'delete' }, { keepFlaggedPinned: true });
+    expect(rest).toMatchObject({ total: 1198 - first.done, done: 1198 - first.done, failed: 0 });
+    const totals = (id: string) => [...new Set(box!.events.flatMap((e) => (e.type === 'job:progress' && e.jobId === id ? [e.total] : [])))];
+    expect([totals(first.jobId), totals(rest.jobId)]).toEqual([[1198], [1198 - first.done]]);
+  });
+
   it('leaves mail alone that was moved, or whose id belongs to another mail by now', async () => {
     const scope = await few(3);
     const s = await create({ scope });

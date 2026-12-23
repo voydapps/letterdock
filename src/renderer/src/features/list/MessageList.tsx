@@ -827,7 +827,8 @@ function listMenu(
         return null;
     }
   };
-  const ms = markScope();
+  // Not in Sent and Drafts: nothing looks unread there, and on Gmail it would mark the Inbox copies too.
+  const ms = folder && (folder.role === 'sent' || folder.role === 'drafts') ? null : markScope();
   if (ms) out.push({ label: 'Mark all as read', icon: 'check', onSelect: () => void markAllRead(ms[0], ms[1]) });
   if (view.kind === 'folder' && folder?.selectable) {
     out.push({

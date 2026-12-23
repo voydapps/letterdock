@@ -10,6 +10,8 @@ import type { MessageHeader } from '../../src/shared/ipc';
 type Req = Record<string, unknown>;
 let roots: Root[] = [];
 const marked: number[] = [];
+/** The `read` of every markRead call. */
+const applied: boolean[] = [];
 const windows: number[] = [];
 const gets: Req[] = [];
 
@@ -37,6 +39,7 @@ const header = (id: number): MessageHeader => ({
 async function screen(afterRemove: 'stay' | 'next') {
   vi.resetModules();
   marked.length = 0;
+  applied.length = 0;
   windows.length = 0;
   gets.length = 0;
   (window as unknown as { api: unknown }).api = {
@@ -56,6 +59,7 @@ async function screen(afterRemove: 'stay' | 'next') {
         });
       }
       if (channel === 'messages.apply') {
+        if ((req.action as { type: string }).type === 'markRead') applied.push((req.action as { read: boolean }).read);
         if ((req.action as { type: string }).type === 'markRead')
           marked.push(...(req.messageIds as number[]));
         return Promise.resolve({ succeeded: req.messageIds, failed: [], undoToken: 't' });
@@ -113,7 +117,7 @@ async function screen(afterRemove: 'stay' | 'next') {
     await act(async () => void el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await wait(10);
   };
-  return { useApp, list, openIdOf: () => openIdOf(list.getState()), press, open, wait, del, click };
+  return { applied, useApp, list, openIdOf: () => openIdOf(list.getState()), press, open, wait, del, click };
 }
 
 afterEach(async () => {
@@ -208,7 +212,13 @@ describe('Sent and Drafts never look unread', () => {
     await s.wait(40);
     const menu = [...document.querySelectorAll('[role=menu] .mi')].map((e) => e.textContent ?? '');
     await act(async () => useMenu.getState().close());
-    return { ...s, row, menu };
+    const menuOfList = () => {
+      act(() => void document.querySelector('.lhead [aria-label="More list actions"]')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+      const items = [...document.querySelectorAll('[role=menu] .mi')].map((e) => e.textContent ?? '');
+      act(() => useMenu.getState().close());
+      return items;
+    };
+    return { ...s, row, menu, menuOfList };
   }
 
   it.each(['sent', 'drafts'])('%s: no bold, dot, word, "Mark as" action or unread count', async (role) => {
@@ -222,14 +232,35 @@ describe('Sent and Drafts never look unread', () => {
     const { unreadOfFolder, canMarkRead } = await import('../../src/renderer/src/store/app');
     expect(unreadOfFolder(null, folder(role))).toBe(0);
     expect(canMarkRead(s.list.getState().items, [3])).toBe(false);
+    expect(s.menuOfList()).not.toContain('Mark all as read');
+    expect(document.querySelector<HTMLButtonElement>('.lhead [title="Filter messages"]')!.disabled).toBe(true);
+    // A conversation row: no bold name, no dot, no "unread" for a screen reader.
+    const conv = { count: 2, unreadCount: 2, participants: [{ name: 'Ada', address: 'a@x', isMe: false, hasUnread: true }], latest: { fromMe: true } };
+    await act(async () => s.list.setState({ items: s.list.getState().items.map((m) => (m.id === 4 ? ({ ...m, conv } as never) : m)) }));
+    const c = document.querySelector('#msg-4')!;
+    expect(c.getAttribute('aria-label')).not.toMatch(/unread/i);
+    expect(c.querySelector('.cparts .u, .ud')).toBeNull();
+    // Ctrl+U has nothing to mark there.
+    const before = s.applied.length;
+    await act(async () => void document.querySelector('[role=listbox]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', ctrlKey: true, bubbles: true, cancelable: true })));
+    expect(s.applied.slice(before)).not.toContain(false);
     // Display only: opening it marks it as read, as before.
     await s.wait(80);
     if (role === 'sent') expect(marked).toContain(3);
   });
 
-  it('other folders stay as they were', async () => {
-    const s = await folderScreen('inbox');
+  it.each(['inbox', 'all'])('%s stays as it was', async (role) => {
+    const s = await folderScreen(role);
     expect(document.querySelector('.row.unread .ud')).not.toBeNull();
+    // (The same selector as for Sent, so an empty toolbar cannot pass there.)
+    expect(document.querySelector('.rtool [aria-label^="Mark as"]')).not.toBeNull();
+    expect(document.querySelector<HTMLButtonElement>('.lhead [title="Filter messages"]')!.disabled).toBe(false);
+    expect(s.menuOfList()).toContain('Mark all as read');
+    // Ctrl+U does work outside Sent and Drafts.
+    await s.wait(80);
+    await act(async () => void document.querySelector('[role=listbox]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', ctrlKey: true, bubbles: true, cancelable: true })));
+    await s.wait();
+    expect(s.applied).toContain(false);
     expect(s.menu.some((m) => m.startsWith('Mark as'))).toBe(true);
   });
 });

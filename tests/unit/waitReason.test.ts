@@ -18,6 +18,13 @@ describe('waitReasonText', () => {
     ['The server did not accept the move. It said: no such thing', 'did not accept the change'],
     ['Something went wrong while talking to the mail server.', 'Something went wrong'],
     ["TypeError: Cannot read properties of undefined (reading 'uid')", 'Something went wrong'],
+    // Folder changes and the other sentences of the engine.
+    ['The server did not accept the folder. It said: [INUSE] the folder is in use', 'did not accept the change'],
+    ['The server rejected the request.', 'did not accept the change'],
+    ['The server did not do the move.', 'did not accept the change'],
+    ['The server did not accept the search.', 'did not accept the change'],
+    ['This account is not connected.', 'cannot reach'],
+    ['Microsoft did not accept the sign-in. Sign in again.', 'sign-in'],
   ])('%s', (raw, words) => {
     expect(waitReasonText(raw)).toContain(words);
   });

@@ -604,12 +604,16 @@ function AccountBlock({
     const label = folderLabel(f);
     const canEdit = f.role === null;
     const folderMenu = (): MenuEntry[] => [
-      {
-        label: 'Mark all as read',
-        icon: 'check',
-        disabled: !f.selectable,
-        onSelect: () => void markAllRead({ kind: 'folder', folderId: f.id }, label),
-      },
+      ...(f.role === 'sent' || f.role === 'drafts'
+        ? []
+        : ([
+            {
+              label: 'Mark all as read',
+              icon: 'check',
+              disabled: !f.selectable,
+              onSelect: () => void markAllRead({ kind: 'folder', folderId: f.id }, label),
+            },
+          ] as MenuEntry[])),
       ...(f.role === 'trash' || f.role === 'junk'
         ? ([
             {

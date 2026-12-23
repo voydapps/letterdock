@@ -37,11 +37,13 @@ interface UndoState {
   /** The steps the visible toast covers ("Undo all"). Empty when no toast is on screen. */
   shown: number[];
   result: UndoResult | null;
+  /** Replaces the counted words until the next action ("1,500 messages moved to Trash. Stopped."). */
+  note: string | null;
   /** Said to screen readers (the toast itself is not a live region, so 20 deletes are read once). */
   announce: string;
   /** Changes with every new action: the toast restarts its 10 seconds. */
   stamp: number;
-  push: (step: { tokens: string[]; count: number; kind: StepKind }) => void;
+  push: (step: { tokens: string[]; count: number; kind: StepKind; note?: string }) => void;
   /** The "x" of the toast, or its time ran out. Nothing is undone. */
   hide: () => void;
 }
@@ -51,9 +53,10 @@ export const useUndo = create<UndoState>((set) => ({
   seq: 0,
   shown: [],
   result: null,
+  note: null,
   announce: '',
   stamp: 0,
-  push: ({ tokens, count, kind }) => {
+  push: ({ tokens, count, kind, note }) => {
     if (tokens.length === 0 || count <= 0) return;
     set((s) => {
       const seq = s.seq + 1;
@@ -67,8 +70,9 @@ export const useUndo = create<UndoState>((set) => ({
         seq,
         shown,
         result: null,
+        note: note ?? null,
         stamp: s.stamp + 1,
-        announce: summaryText(steps, shown),
+        announce: note ?? summaryText(steps, shown),
       };
     });
   },
@@ -237,7 +241,7 @@ function undoStep(step: UndoStep): Promise<void> {
   const before = useUndo.getState();
   const wasShown = before.shown.includes(step.seq);
   const shown = before.shown.filter((x) => x !== step.seq);
-  useUndo.setState({ steps: before.steps.filter((x) => x.seq !== step.seq), shown });
+  useUndo.setState({ steps: before.steps.filter((x) => x.seq !== step.seq), shown, note: null });
   return queued(async () => {
     const result = resultOf(await takeBack([step]));
     if (result) {

@@ -1,11 +1,13 @@
 import { useMemo, useState, type KeyboardEvent as RKE } from 'react';
 import type { Folder } from '../../../../shared/ipc';
 import { Icon, type IconName } from '../../components/Icon';
-import { Button, Dialog } from '../../components/ui';
+import { Button, Checkbox, Dialog } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useList } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { applyToMessages, emptyFolder, folderTitle, moveMessages } from '../../lib/actions';
+import { takesLong, useBulk, type BulkQuestion } from '../../lib/bulk';
+import { countMessages } from '../../store/undo';
 import { orderFolders } from '../sidebar/Sidebar';
 
 const ROLE_ICON: Record<string, IconName> = {
@@ -24,6 +26,7 @@ export function MailDialogsHost() {
     <>
       <MoveDialogHost />
       <ConfirmPermanentHost />
+      <BulkQuestionHost />
       <EmptyFolderHost />
     </>
   );
@@ -155,6 +158,42 @@ function MoveDialog({ ids, onClose }: { ids: number[]; onClose: () => void }) {
   );
 }
 
+// ---------- before a big action (DESIGN-SPEC 0.8 C6) ----------
+function BulkQuestionHost() {
+  const q = useBulk((s) => s.question);
+  return q ? <BulkQuestionDialog q={q} /> : null;
+}
+
+function BulkQuestionDialog({ q }: { q: BulkQuestion }) {
+  const [keep, setKeep] = useState(true);
+  const close = () => useBulk.getState().ask(null);
+  const count = q.total - (keep ? q.flaggedPinned : 0);
+  return (
+    <Dialog title={q.title(count)} size="sm" onClose={close} initialFocus=".foot .btn:not(.primary)">
+      {q.perAccount.length > 1 ? (
+        <p className="dlg-p">{q.perAccount.map((a) => `${a.name} ${a.count.toLocaleString('en-US')}`).join(', ')}.</p>
+      ) : null}
+      {takesLong(count) ? <p className="dlg-p">This can take a few minutes. You can undo it.</p> : null}
+      {q.flaggedPinned > 0 ? (
+        <Checkbox checked={keep} onChange={setKeep} label={`Keep the ${q.flaggedPinned.toLocaleString('en-US')} flagged or pinned`} />
+      ) : null}
+      <div className="foot">
+        <Button onClick={close}>Cancel</Button>
+        <Button
+          variant="primary"
+          disabled={count <= 0}
+          onClick={() => {
+            close();
+            q.onYes(keep && q.flaggedPinned > 0);
+          }}
+        >
+          {q.button}
+        </Button>
+      </div>
+    </Dialog>
+  );
+}
+
 // ---------- delete permanently ----------
 function ConfirmPermanentHost() {
   const req = useUi((s) => s.confirmPermanent);
@@ -163,7 +202,7 @@ function ConfirmPermanentHost() {
   const { ids, count: n } = req;
   return (
     <Dialog title="Delete permanently?" size="sm" onClose={close} initialFocus=".foot .btn:not(.danger)">
-      <p>Delete {n === 1 ? '1 message' : `${n} messages`} permanently? This can&apos;t be undone.</p>
+      <p>Delete {countMessages(n)} permanently? This can&apos;t be undone.</p>
       <div className="foot">
         <Button onClick={close}>Cancel</Button>
         <Button

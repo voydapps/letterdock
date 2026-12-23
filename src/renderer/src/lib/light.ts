@@ -4,6 +4,7 @@ import type { LightTargets, MessageHeader, MessageId, MuteSetReq } from '../../.
 import { MAX_PINS_PER_FOLDER } from '../../../shared/ipc';
 import { asAppError, call } from './api';
 import { keepPlace, nextToSelect } from './actions';
+import { allOf } from './bulk';
 import { snoozeOptions, snoozeUntilText } from './snooze';
 import { useApp } from '../store/app';
 import type { MenuEntry } from '../components/ui';
@@ -50,6 +51,7 @@ function targetsOf(ids: MessageId[]): LightTargets {
 /** Pin or unpin. Over the limit nothing changes and a toast says so. No toast on success (the row moves). */
 export async function setPinned(ids: MessageId[], pinned: boolean): Promise<void> {
   if (ids.length === 0) return;
+  if (onlyLoaded(ids)) return;
   try {
     const res = await call('pin.set', { ...targetsOf(ids), pinned });
     if (!res.ok) {
@@ -70,6 +72,13 @@ export function allPinned(ids: MessageId[]): boolean {
   return rows.length > 0 && rows.every((r) => r.pinned);
 }
 
+/** Snooze, Pin and Mute take the rows they are given: not for "Select all" past the loaded rows. */
+function onlyLoaded(ids: MessageId[]): boolean {
+  if (!allOf(ids)) return false;
+  toast("Snooze, Pin and Mute don't work with Select all.");
+  return true;
+}
+
 // ---------- mute ----------
 
 export function canMute(m: Pick<MessageHeader, 'threadId'> & { conv?: unknown }): boolean {
@@ -78,6 +87,7 @@ export function canMute(m: Pick<MessageHeader, 'threadId'> & { conv?: unknown })
 
 export async function setMuted(ids: MessageId[], muted: boolean): Promise<void> {
   if (ids.length === 0) return;
+  if (onlyLoaded(ids)) return;
   const st = useList.getState();
   const rows = rowsOf(ids);
   const req: MuteSetReq =
@@ -189,6 +199,7 @@ export function snoozeMenuEntries(ids: MessageId[], change = false): MenuEntry[]
 /** Open the Snooze menu for these rows. The menu code loads now, the first time. */
 export function openSnoozeMenu(ids: MessageId[], x: number, y: number, change = false): void {
   if (ids.length === 0) return;
+  if (onlyLoaded(ids)) return;
   useUi.getState().set({ snooze: { ids, x, y, step: 'menu', ...(change ? { change } : {}) } });
 }
 

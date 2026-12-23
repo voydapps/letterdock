@@ -3,6 +3,9 @@
 // It mimics the M2/M3 backend behaviour: moved messages keep their id and arrive in
 // `messages:changed.updated`, sends always queue, undo tokens, search, OAuth waiting, outbox.
 import type {
+  ApplyActionRes,
+  SelectionApplyReq,
+  SelectionCreateReq,
   EmlMessage,
   EmlOpenRes,
   Account,
@@ -1012,6 +1015,45 @@ function fakeTargets(req: { messageIds?: number[]; threadIds?: string[] }, inclu
   return [...out].filter((id) => includeSnoozed || messages.find((m) => m.id === id));
 }
 
+const fakeSelections = new Map<string, number[]>();
+const cancelledJobs = new Set<string>();
+
+/** The job behind `selection.apply`: batches of 500 with progress, one undo token at the end. */
+async function runFakeSelection(req: SelectionApplyReq): Promise<void> {
+  const excluded = new Set(req.excludeIds);
+  const ids = (fakeSelections.get(req.selectionId) ?? []).filter((id) => {
+    const m = messages.find((x) => x.id === id);
+    return m && !excluded.has(id) && !(req.keepFlaggedPinned && (m.flagged || m.pinned));
+  });
+  const moved: { id: number; folderId: number }[] = [];
+  let done = 0;
+  let stopped = false;
+  for (let i = 0; i < ids.length; i += 500) {
+    if (cancelledJobs.has(req.jobId)) {
+      stopped = true;
+      break;
+    }
+    const res = (await handle('messages.apply', {
+      messageIds: ids.slice(i, i + 500),
+      action: req.action,
+      confirm: req.confirm,
+    })) as ApplyActionRes;
+    done += res.succeeded.length;
+    if (res.undoToken) moved.push(...(undoStore.take(res.undoToken) ?? []));
+    emitLocal({ type: 'job:progress', jobId: req.jobId, done, total: ids.length, failed: 0, finished: false });
+  }
+  emitLocal({
+    type: 'job:progress',
+    jobId: req.jobId,
+    done,
+    total: ids.length,
+    failed: 0,
+    finished: true,
+    ...(stopped ? { stopped } : {}),
+    ...(moved.length > 0 ? { undoToken: undoStore.add(moved) } : {}),
+  });
+}
+
 function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
   const r = req as Record<string, unknown> | undefined;
   switch (channel) {
@@ -1367,6 +1409,39 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
       setTimeout(() => changed({ updated: moved.map((x) => x.id), folderIds: [...touched] }), 60);
       return delay({ restored: moved.map((x) => x.id) }, 150);
     }
+    // "Select all" past the loaded rows (preview only: the engine part is not built yet).
+    case 'selection.create': {
+      const q = r as unknown as SelectionCreateReq;
+      const words = q.search?.query.toLowerCase() ?? '';
+      const list = messages.filter(
+        (m) =>
+          (q.scope ? scopeFilter(q.scope)(m) : m.subject.toLowerCase().includes(words)) && (!q.unreadOnly || !m.seen),
+      );
+      const selectionId = `sel-${list.length}-${fakeSelections.size + 1}`;
+      fakeSelections.set(selectionId, list.map((m) => m.id));
+      const perAccount = [...new Set(list.map((m) => m.accountId))].map((accountId) => {
+        const own = list.filter((m) => m.accountId === accountId);
+        return { accountId, messages: own.length, flaggedPinned: own.filter((m) => m.flagged || m.pinned).length };
+      });
+      return delay(
+        {
+          selectionId,
+          messages: list.length,
+          conversations: q.grouped ? new Set(list.map((m) => m.threadId ?? m.id)).size : list.length,
+          perAccount,
+          flaggedPinned: perAccount.reduce((n, a) => n + a.flaggedPinned, 0),
+          maxId: Math.max(0, ...list.map((m) => m.id)),
+        },
+        200,
+      );
+    }
+    case 'selection.apply': {
+      void runFakeSelection(r as unknown as SelectionApplyReq);
+      return delay({ started: true }, 30);
+    }
+    case 'job.cancel':
+      cancelledJobs.add((r as { jobId: string }).jobId);
+      return delay(undefined, 10);
     case 'messages.markAllRead': {
       const scope = (r as { scope: { kind: string; folderId?: number; accountId?: string } }).scope;
       const list =

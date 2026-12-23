@@ -2,6 +2,7 @@
 // above the status bar in a narrow window.
 import { useEffect, useRef, useState } from 'react';
 import { IconButton, ToastHost } from '../../components/ui';
+import { useBulk } from '../../lib/bulk';
 import { useUi } from '../../store/ui';
 import { countMessages, registerUndoHost, summarize, undoShown, useUndo } from '../../store/undo';
 
@@ -12,7 +13,36 @@ const ANNOUNCE_AFTER_MS = 1000;
 
 /** True while the toast has something to show. */
 export function useUndoToastOpen(): boolean {
-  return useUndo((s) => s.shown.length > 0 || s.result !== null);
+  const undo = useUndo((s) => s.shown.length > 0 || s.result !== null);
+  const bulk = useBulk((s) => s.progress !== null);
+  return undo || bulk;
+}
+
+/** A big action that is running: how far it is, and Stop. */
+function BulkToast() {
+  const p = useBulk((s) => s.progress);
+  const stopping = useBulk((s) => s.stopping);
+  const stop = useBulk((s) => s.stop);
+  if (!p) return null;
+  const text = `${p.verb}... ${p.done.toLocaleString('en-US')} of ${p.total.toLocaleString('en-US')}`;
+  return (
+    <div className="toast info undo">
+      <span className="tx">{text}</span>
+      <button type="button" className="link" disabled={stopping} onClick={stop}>
+        {stopping ? 'Stopping...' : 'Stop'}
+      </button>
+      <div
+        className="tbar"
+        role="progressbar"
+        aria-label={p.verb}
+        aria-valuemin={0}
+        aria-valuemax={p.total}
+        aria-valuenow={p.done}
+      >
+        <i style={{ width: `${p.total > 0 ? Math.min(100, (p.done / p.total) * 100) : 0}%` }} />
+      </div>
+    </div>
+  );
 }
 
 export function UndoToast() {
@@ -20,6 +50,7 @@ export function UndoToast() {
   const shown = useUndo((s) => s.shown);
   const result = useUndo((s) => s.result);
   const stamp = useUndo((s) => s.stamp);
+  const note = useUndo((s) => s.note);
   const hide = useUndo((s) => s.hide);
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
@@ -49,8 +80,8 @@ export function UndoToast() {
       }}
     >
       <span className="tx">
-        {result ? result.text : sum!.title}
-        {sum?.detail ? <small>{sum.detail}</small> : null}
+        {result ? result.text : (note ?? sum!.title)}
+        {!note && sum?.detail ? <small>{sum.detail}</small> : null}
       </span>
       {sum ? (
         <button
@@ -122,7 +153,12 @@ export function ToastStack() {
   return (
     <>
       <ToastHost corner aboveDock={narrow && open} ref={ref}>
-        {narrow ? null : <UndoToast />}
+        {narrow ? null : (
+          <>
+            <BulkToast />
+            <UndoToast />
+          </>
+        )}
       </ToastHost>
       <UndoAnnouncer />
     </>
@@ -136,6 +172,7 @@ export function UndoDock() {
   if (!narrow || !open) return null;
   return (
     <div className="undo-dock">
+      <BulkToast />
       <UndoToast />
     </div>
   );

@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import type { AppEvent, AppSettings, ComposeMode, IpcReq, IpcRes } from '../shared/ipc';
 import type { EngineChannel } from '../shared/channels';
+import { AppException } from '../shared/errors';
 import type { MainToEngineMethods } from '../shared/internal';
 import { makeNetworkDeps, type DiscoverDeps } from './accounts/autodiscover';
 import { AccountService } from './accounts/accountService';
@@ -70,6 +71,10 @@ export interface EngineOptions {
   online?: boolean;
   /** Test-only: other waits, or another clock, for the connection logic. */
   connTimings?: Partial<ConnTimings>;
+}
+
+function notBuilt(): never {
+  throw new AppException('UNSUPPORTED', 'This is not available yet.');
 }
 
 type Handlers = { [C in EngineChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C> };
@@ -198,6 +203,10 @@ export function createEngine(opts: EngineOptions): Engine {
     'eml.compose': (r) => eml.composeFrom(r.token, r.mode),
 
     'folders.empty': (r) => actions.emptyFolder(r.folderId),
+    // Select all over rows that are not loaded: the contract is in shared/ipc.ts, not built yet.
+    'selection.create': () => notBuilt(),
+    'selection.apply': () => notBuilt(),
+    'job.cancel': () => notBuilt(),
     'messages.undo': (r) => (lightUndo.has(r.undoToken) ? lightUndo.undo(r.undoToken) : actions.undo(r.undoToken)),
     'messages.countFromSender': (r) => unsubscribe.countFromSender(r.accountId, r.address),
     'messages.trashFromSender': (r) => unsubscribe.trashFromSender(r.accountId, r.address),

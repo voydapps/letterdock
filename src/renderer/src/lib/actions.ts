@@ -20,6 +20,17 @@ import { openIdOf, useList, type ListItem } from '../store/list';
 import { useUi } from '../store/ui';
 import { countMessages, useUndo } from '../store/undo';
 import { LIST_KEEP_PLACE_EVENT } from './shortcuts';
+import {
+  CHUNK,
+  LEAVING,
+  allCount,
+  allOf,
+  askFirst,
+  messageCountOf,
+  needsQuestion,
+  runInParts,
+  runSelection,
+} from './bulk';
 import { toast, toastError } from '../store/toasts';
 
 /**
@@ -40,8 +51,6 @@ export function setLeaveHandler(fn: (info: LeaveInfo) => void): () => void {
     if (leaveHandler === fn) leaveHandler = null;
   };
 }
-
-const LEAVING: MessageAction['type'][] = ['move', 'archive', 'delete', 'deletePermanent', 'spam', 'notSpam'];
 
 function folderById(id: FolderId): Folder | undefined {
   return useApp.getState().folders.find((f) => f.id === id);
@@ -159,6 +168,9 @@ export function keepPlace(ids: MessageId[]): () => void {
 export interface ApplyOptions {
   /** `deletePermanent` only: the user said yes in the confirm dialog. */
   confirm?: boolean;
+  /** The user said yes to the question about a big action. */
+  agreed?: boolean;
+  keepFlaggedPinned?: boolean;
 }
 
 export async function applyToRealMessages(ids: MessageId[], action: MessageAction, opts: ApplyOptions = {}): Promise<boolean> {
@@ -225,13 +237,55 @@ export async function applyToRealMessages(ids: MessageId[], action: MessageActio
 /**
  * Run an action on the selected rows. With conversations on, the ids are rows of the list and the
  * action changes the messages of each conversation that are in the folder being viewed (3.10.3).
- * Otherwise they are message ids.
+ * Otherwise they are message ids. Many rows are asked about first and sent in parts (0.8 C6).
  */
 export async function applyToMessages(ids: MessageId[], action: MessageAction, opts: ApplyOptions = {}): Promise<boolean> {
+  if (action.type === 'deletePermanent' && !opts.confirm) return askPermanent(ids, conversationRows(ids));
+  const all = allOf(ids);
+  const permanent = action.type === 'deletePermanent' || (action.type === 'delete' && ids.length > 0 && allInTrash(ids));
+  if (!permanent && !opts.agreed && LEAVING.includes(action.type) && needsQuestion(action, messageCountOf(ids))) {
+    const dest = action.type === 'move' ? folderTitle(folderById(action.destFolderId)) : '';
+    askFirst(ids, action, dest, (rest, keepFlaggedPinned) => {
+      void applyToMessages(rest, action, { agreed: true, keepFlaggedPinned });
+    });
+    return false;
+  }
+  if (action.type === 'move' && (all || ids.length > CHUNK)) rememberDestination(action.destFolderId);
+  if (all) {
+    return runSelection(all, action, {
+      permanent,
+      ...(opts.confirm ? { confirm: true } : {}),
+      ...(opts.keepFlaggedPinned ? { keepFlaggedPinned: true } : {}),
+    });
+  }
+  if (ids.length > CHUNK) {
+    return runInParts(ids, action, {
+      permanent,
+      ...(opts.confirm ? { confirm: true } : {}),
+      retry: (again) => {
+        const listed = new Set(useList.getState().items.map((m) => m.id));
+        void applyToMessages(again.filter((id) => listed.has(id)), action, { ...opts, agreed: true });
+      },
+    });
+  }
   const rows = conversationRows(ids);
-  if (action.type === 'deletePermanent' && !opts.confirm) return askPermanent(ids, rows);
   if (rows) return applyToConversations(rows, action, opts);
   return applyToRealMessages(ids, action, opts);
+}
+
+function rememberDestination(id: FolderId): void {
+  const dest = folderById(id);
+  if (dest) useUi.getState().rememberFolder(dest.accountId, dest.id);
+}
+
+/** True when a delete of these rows is for good: they are all in Trash. */
+function allInTrash(ids: MessageId[]): boolean {
+  if (allOf(ids)) {
+    const scope = useList.getState().scope;
+    return scope?.kind === 'folder' && folderById(scope.folderId)?.role === 'trash';
+  }
+  const msgs = messagesOf(ids);
+  return msgs.length > 0 && msgs.every((m) => folderById(m.folderId)?.role === 'trash');
 }
 
 /**
@@ -244,7 +298,12 @@ async function askPermanent(ids: MessageId[], rows: ListItem[] | null): Promise<
   try {
     let requires: boolean | undefined;
     let count = ids.length;
-    if (rows) {
+    const all = allOf(ids);
+    if (all || ids.length > CHUNK) {
+      // Too many for a dry run: the number is already known.
+      requires = true;
+      count = all ? allCount(all) : messageCountOf(ids);
+    } else if (rows) {
       const scope = useList.getState().scope;
       if (!scope) return false;
       const res = await call('conversations.act', { threadIds: rows.map((r) => r.conv!.threadId), scope, action });
@@ -272,8 +331,7 @@ async function askPermanent(ids: MessageId[], rows: ListItem[] | null): Promise<
 
 /** How many messages a delete-for-good of these list rows removes (a conversation counts its messages in this folder). */
 export function permanentCount(ids: MessageId[]): number {
-  const rows = useList.getState().items.filter((m) => ids.includes(m.id));
-  return rows.some((m) => m.conv) ? rows.reduce((sum, m) => sum + (m.conv ? m.conv.folderMessageIds.length : 1), 0) : ids.length;
+  return messageCountOf(ids);
 }
 
 
@@ -368,9 +426,7 @@ export function noteThreadRead(threadId: string): void {
 /** Delete: asks first when the messages are already in Trash (that is final). */
 export function deleteMessages(ids: MessageId[]): void {
   if (ids.length === 0) return;
-  const msgs = messagesOf(ids);
-  const final = msgs.length > 0 && msgs.every((m) => folderById(m.folderId)?.role === 'trash');
-  if (final) useUi.getState().set({ confirmPermanent: { ids, count: permanentCount(ids) } });
+  if (allInTrash(ids)) useUi.getState().set({ confirmPermanent: { ids, count: permanentCount(ids) } });
   else void applyToMessages(ids, { type: 'delete' });
 }
 

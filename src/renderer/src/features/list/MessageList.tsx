@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type MouseEvent as RME } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type MouseEvent as RME, type PointerEvent as RPE } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Account, Address, ConversationSort, DraftSyncState, Folder } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
@@ -41,6 +41,9 @@ import { reportActionError, toastError } from '../../store/toasts';
 import { folderLabel } from '../sidebar/Sidebar';
 import { SidebarToggle } from '../sidebar/SidebarToggle';
 import { SearchEmpty, SearchHeader, SearchNotes } from './SearchBits';
+import { HeaderCheck, SelectAllBanner } from './SelectAll';
+import { strip, useStripPaint } from './useStripPaint';
+import { countMessages } from '../../store/undo';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { ConversationParticipants, participantText } from './ConversationBits';
 import { copyText } from '../../lib/clipboard';
@@ -304,7 +307,7 @@ export function MessageList({ className }: { className?: string }) {
         moveFocus(-page, e.shiftKey);
         break;
       case ' ':
-        if (useList.getState().selectMode && useList.getState().focusId !== null) {
+        if (useList.getState().focusId !== null) {
           e.preventDefault();
           useList.getState().tick(useList.getState().focusId!);
         }
@@ -368,7 +371,11 @@ export function MessageList({ className }: { className?: string }) {
     if (st.boxMode && st.selectedIds.length > 0) {
       const ids = st.selectedIds;
       const row = ids.includes(m.id) ? m : (st.items.find((x) => ids.includes(x.id)) ?? m);
-      const count: MenuEntry = { label: `${ids.length} selected`, disabled: true, onSelect: () => undefined };
+      const count: MenuEntry = {
+        label: st.all ? `${countMessages(st.all.snap.messages - st.all.excludedMessages)} selected` : `${ids.length} selected`,
+        disabled: true,
+        onSelect: () => undefined,
+      };
       useMenu.getState().open(x, y, [count, 'sep', ...messageMenu(row, ids)]);
       return;
     }
@@ -379,6 +386,8 @@ export function MessageList({ className }: { className?: string }) {
     if (!st.selectedIds.includes(m.id)) st.selectOnly(m.id);
     useMenu.getState().open(x, y, messageMenu(m, useList.getState().selectedIds));
   }, []);
+
+  const painting = useStripPaint(scrollRef);
 
   const onRowOpen = useCallback((m: ListItem) => {
     // A double click while ticking is two ticks, not "open".
@@ -404,7 +413,10 @@ export function MessageList({ className }: { className?: string }) {
     return view.kind !== 'folder' || p.folderId === view.folderId || p.phase === 'folders';
   });
 
-  const showSelectionBar = selectedIds.length >= 2 || (boxMode && selectedIds.length > 0);
+  const ticking = useList((s) => s.all !== null);
+  const showSelectionBar = ticking || selectedIds.length >= 2 || (boxMode && selectedIds.length > 0);
+  // A set: with thousands of ticked rows, `includes` per row would be slow.
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   return (
     <section className={`list ${className ?? ''} ${useUiInactive() ? 'list-inactive' : ''}`} aria-label="Messages" id="pane-list">
@@ -415,14 +427,8 @@ export function MessageList({ className }: { className?: string }) {
       ) : (
         <div className="lhead">
           {mode === 'narrow' ? <SidebarToggle className="lhead-toggle" /> : null}
+          <HeaderCheck />
           <h2>{headerTitle}</h2>
-          <IconButton
-            icon="check-sq"
-            label="Select messages"
-            size="sm"
-            pressed={selectMode}
-            onClick={() => useList.getState().setSelectMode(!selectMode)}
-          />
           <SortButton />
           <FilterButton />
           <IconButton
@@ -434,6 +440,7 @@ export function MessageList({ className }: { className?: string }) {
           />
         </div>
       )}
+      {showSelectionBar ? <SelectAllBanner where={headerTitle} /> : null}
       {viewFolder && (viewFolder.role === 'trash' || viewFolder.role === 'junk') && items.length > 0 ? (
         <div className="empty-bar">
           <span>
@@ -483,7 +490,7 @@ export function MessageList({ className }: { className?: string }) {
       ) : (
         <div
           ref={scrollRef}
-          className={`msg-scroll scroll ${selectMode ? 'select-mode' : ''}`}
+          className={`msg-scroll scroll ${selectMode || boxMode ? 'select-mode' : ''}`}
           role="listbox"
           aria-label="Messages"
           aria-multiselectable="true"
@@ -556,9 +563,9 @@ export function MessageList({ className }: { className?: string }) {
                       account={accountMap.get(f.msg.accountId)}
                       color={colorOf(f.msg.accountId)}
                       folder={folderMap.get(f.msg.folderId)}
-                      selected={selectedIds.includes(f.msg.id)}
-                      checked={selectedIds.includes(f.msg.id) && (boxMode || selectedIds.length > 1)}
-                      openOnly={boxMode && heldId === f.msg.id && !selectedIds.includes(f.msg.id)}
+                      selected={selectedSet.has(f.msg.id)}
+                      checked={selectedSet.has(f.msg.id) && (boxMode || selectedIds.length > 1)}
+                      openOnly={boxMode && heldId === f.msg.id && !selectedSet.has(f.msg.id)}
                       focused={focusId === f.msg.id}
                       showBadge={showBadge}
                       density={density}
@@ -567,6 +574,8 @@ export function MessageList({ className }: { className?: string }) {
                       onClick={onRowClick}
                       onMenu={onRowMenu}
                       onOpen={onRowOpen}
+                      onStripDown={painting.onDown}
+                      onStripClick={painting.onClick}
                     />
                   )}
                 </div>
@@ -660,42 +669,54 @@ function SortButton() {
 }
 
 function SelectionBar({ count, ids, items }: { count: number; ids: number[]; items: ListItem[] }) {
-  const sel = items.filter((m) => ids.includes(m.id));
-  const sameAccount = new Set(sel.map((m) => m.accountId)).size <= 1;
+  const all = useList((s) => s.all);
+  const grouped = useList((s) => s.grouped);
+  const set = useMemo(() => new Set(ids), [ids]);
+  const sel = useMemo(() => items.filter((m) => set.has(m.id)), [items, set]);
+  const total = all ? (grouped ? all.snap.conversations - all.excluded.size : all.snap.messages - all.excludedMessages) : count;
+  const sameAccount = all ? all.snap.perAccount.length <= 1 : new Set(sel.map((m) => m.accountId)).size <= 1;
   const allRead = sel.every((m) => m.seen);
   const allFlagged = sel.every((m) => m.flagged);
   const inJunk = sel.length > 0 && sel.every((m) => roleOf(m) === 'junk');
+  const spam = {
+    icon: 'spam' as const,
+    label: inJunk ? 'Not spam' : 'Report spam',
+    run: () => void applyToMessages(ids, { type: inJunk ? 'notSpam' : 'spam' }),
+  };
+  const read = {
+    icon: allRead ? ('unread' as const) : ('mail-open' as const),
+    label: allRead ? 'Mark as unread' : 'Mark as read',
+    run: () => void applyToMessages(ids, { type: 'markRead', read: !allRead }),
+  };
+  const flag = {
+    icon: 'flag' as const,
+    label: allFlagged ? 'Unflag' : 'Flag',
+    run: () => void applyToMessages(ids, { type: 'flag', flagged: !allFlagged }),
+  };
+  const extra = [spam, read, flag];
   return (
     <div className="sel-bar" role="toolbar" aria-label="Actions for selected messages">
-      <IconButton icon="x" label="Clear selection" size="sm" onClick={() => useList.getState().setSelectMode(false)} />
-      <span className="cntl" role="status">{count} selected</span>
-      <IconButton icon="trash" label="Delete" size="sm" onClick={() => deleteMessages(ids)} />
-      <IconButton icon="archive" label="Archive" size="sm" onClick={() => void applyToMessages(ids, { type: 'archive' })} />
+      <HeaderCheck />
+      <span className="cntl" role="status">{total.toLocaleString('en-US')} selected</span>
+      <IconButton icon="trash" label="Delete" onClick={() => deleteMessages(ids)} />
+      <IconButton icon="archive" label="Archive" onClick={() => void applyToMessages(ids, { type: 'archive' })} />
       <IconButton
         icon="folder"
         label={sameAccount ? 'Move to...' : 'Messages are in different accounts'}
-        size="sm"
         disabled={!sameAccount}
         onClick={() => useUi.getState().set({ moveDialog: ids })}
       />
+      {extra.map((a) => (
+        <IconButton key={a.icon} className="sel-extra" icon={a.icon} label={a.label} onClick={a.run} />
+      ))}
       <IconButton
-        icon="spam"
-        label={inJunk ? 'Not spam' : 'Report spam'}
-        size="sm"
-        onClick={() => void applyToMessages(ids, { type: inJunk ? 'notSpam' : 'spam' })}
+        className="sel-more"
+        icon="more"
+        label="More actions"
+        aria-haspopup="menu"
+        onClick={(e) => openMenuAt(e.currentTarget, extra.map((a) => ({ label: a.label, icon: a.icon, onSelect: a.run })))}
       />
-      <IconButton
-        icon={allRead ? 'unread' : 'mail-open'}
-        label={allRead ? 'Mark as unread' : 'Mark as read'}
-        size="sm"
-        onClick={() => void applyToMessages(ids, { type: 'markRead', read: !allRead })}
-      />
-      <IconButton
-        icon="flag"
-        label={allFlagged ? 'Unflag' : 'Flag'}
-        size="sm"
-        onClick={() => void applyToMessages(ids, { type: 'flag', flagged: !allFlagged })}
-      />
+      <IconButton className="sel-x" icon="x" label="Clear selection" onClick={() => useList.getState().setSelectMode(false)} />
     </div>
   );
 }
@@ -911,6 +932,8 @@ interface RowProps {
   onClick: (e: RME, m: ListItem) => void;
   onMenu: (x: number, y: number, m: ListItem) => void;
   onOpen: (m: ListItem) => void;
+  onStripDown: (e: RPE, m: ListItem, checked: boolean) => void;
+  onStripClick: (e: RME, m: ListItem) => void;
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -931,6 +954,8 @@ export const MessageRow = memo(function MessageRow({
   onClick,
   onMenu,
   onOpen,
+  onStripDown,
+  onStripClick,
 }: RowProps) {
   // A conversation with 2 or more messages (DESIGN-SPEC 3.10.2). With one message it is a normal row.
   const conv = m.conv && m.conv.count > 1 ? m.conv : null;
@@ -978,6 +1003,11 @@ export const MessageRow = memo(function MessageRow({
       onDoubleClick={() => onOpen(m)}
       draggable
       onDragStart={(e) => {
+        // Press-and-drag on the tick strip ticks rows; it never drags mail to a folder.
+        if (strip.pressed()) {
+          e.preventDefault();
+          return;
+        }
         const st = useList.getState();
         const own = st.selectedIds.includes(m.id);
         // Dragging an unticked row while others are ticked moves that row, and changes no selection.
@@ -1000,13 +1030,16 @@ export const MessageRow = memo(function MessageRow({
           className={`cb ${checked ? 'checked' : ''}`}
           tabIndex={-1}
           aria-label={checked ? 'Deselect message' : 'Select message'}
+          draggable={false}
+          onPointerDown={(e) => onStripDown(e, m, checked)}
+          onMouseDown={(e) => e.preventDefault()}
           onDoubleClick={(e) => e.stopPropagation()}
           onClick={(e) => {
             e.stopPropagation();
-            useList.getState().tick(m.id);
+            onStripClick(e, m);
           }}
         >
-          {checked ? <Icon name="check" /> : null}
+          <span className="box">{checked ? <Icon name="check" /> : null}</span>
         </button>
       </span>
       <div className="l1">
@@ -1255,7 +1288,8 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
   const sameAccount = new Set(sel.map((x) => x.accountId)).size <= 1;
   const inJunk = sel.length > 0 && sel.every((x) => roleOf(x) === 'junk');
   const isDraft = m.draft || roleOf(m) === 'drafts';
-  const light = isDraft ? [] : lightEntries(m, ids, sel);
+  // Snooze, Pin and Mute take the rows they are given: not offered for "Select all" past the loaded rows.
+  const light = isDraft || st.all ? [] : lightEntries(m, ids, sel);
   const folders = useApp.getState().folders;
   const recent = (useUi.getState().recentFolders[m.accountId] ?? [])
     .map((id) => folders.find((f) => f.id === id))

@@ -986,40 +986,118 @@ svg.i.fill {
   border-radius: 50%;
   background: var(--accent);
 }
+/* The tick strip: the whole left 44px of a row ticks; the box is drawn where it always was. */
 .row .slot {
   position: absolute;
-  left: 24px;
-  top: 14px;
-  width: 16px;
-  height: 16px;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 44px;
 }
 .row .slot .cb {
   position: absolute;
   inset: 0;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  touch-action: none;
+}
+.row .slot .cb .box,
+.hcheck .box {
+  width: 16px;
+  height: 16px;
   border: 1.5px solid var(--ctrl);
   border-radius: 3px;
-  opacity: 0;
-  transition: opacity 0.1s;
   background: var(--bg-surface);
   display: grid;
   place-items: center;
   color: var(--on-accent);
-  padding: 0;
 }
-.row .slot .cb.checked {
+.row .slot .cb .box {
+  position: absolute;
+  left: 24px;
+  top: 14px;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+.row .slot .cb.checked .box,
+.hcheck.on .box {
   background: var(--accent);
   border-color: var(--accent);
-  /* A ticked box stays visible without hover: it says what the actions will apply to. */
+}
+/* A ticked box stays visible without hover: it says what the actions will apply to. */
+.row .slot .cb.checked .box,
+.row:hover .slot .cb .box,
+.select-mode .row .slot .cb .box {
   opacity: 1;
 }
-.row .slot .cb svg.i {
+.row .slot .cb:hover .box {
+  border-color: var(--accent);
+}
+.row .slot .cb svg.i,
+.hcheck svg.i {
   width: 12px;
   height: 12px;
   stroke-width: 2.4;
 }
-.row:hover .slot .cb,
-.select-mode .row .slot .cb {
-  opacity: 1;
+/* Header check box: same x as the row boxes, the title starts where the row text does. */
+.hcheck {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 4px;
+}
+.hcheck:hover:not(:disabled) .box {
+  border-color: var(--accent);
+}
+.hcheck:disabled {
+  opacity: 0.4;
+}
+.hcheck[aria-checked='mixed'] .box::after {
+  content: '';
+  width: 8px;
+  height: 2px;
+  background: var(--on-accent);
+}
+.lhead .hcheck {
+  margin-right: -12px;
+}
+.lhead-toggle + .hcheck {
+  margin-left: -4px;
+}
+.sel-banner {
+  flex: none;
+  padding: 6px 12px 6px 16px;
+  font-size: 12px;
+  line-height: 18px;
+  background: var(--accent-sub);
+  border-bottom: 1px solid var(--border);
+}
+.sel-banner .link {
+  white-space: normal;
+  text-align: left;
+}
+.sel-banner .counting .spin {
+  margin-right: 6px;
+}
+@media (forced-colors: active) {
+  .sel-banner {
+    border: 1px solid CanvasText;
+  }
+  .row .slot .cb.checked .box,
+  .hcheck.on .box {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  .hcheck[aria-checked='mixed'] .box::after {
+    background: HighlightText;
+  }
 }
 .row .l1 {
   display: flex;
@@ -1071,9 +1149,6 @@ svg.i.fill {
 }
 .row.d-compact .ud {
   top: 16px;
-}
-.row.d-compact .slot {
-  top: 14px;
 }
 .row .snp {
   align-items: center;
@@ -1190,14 +1265,40 @@ mark {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 0 8px 0 12px;
+  padding: 0 8px 0 16px;
   border-bottom: 1px solid var(--border);
   background: var(--accent-sub);
+  container-type: inline-size;
+}
+.sel-bar .hcheck {
+  margin-right: -4px;
 }
 .sel-bar .cntl {
   font-weight: 600;
   margin-right: 4px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sel-bar .ib {
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+.sel-bar .sel-x {
+  margin-left: auto;
+}
+.sel-bar .sel-more {
+  display: none;
+}
+@container (max-width: 359px) {
+  .sel-bar .sel-extra {
+    display: none;
+  }
+  .sel-bar .sel-more {
+    display: inline-grid;
+  }
 }
 .skel {
   background: var(--hover);

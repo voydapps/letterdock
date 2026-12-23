@@ -1,0 +1,428 @@
+// Big actions on many ticked rows (DESIGN-SPEC 0.8 C6): the confirm question, sending in parts with
+// a progress line and Stop, and "Select all" over rows that are not loaded (a job in the engine).
+import { create } from 'zustand';
+import type {
+  ApplyActionRes,
+  ConversationActRes,
+  JobProgress,
+  MessageAction,
+  MessageId,
+  UndoKind,
+} from '../../../shared/ipc';
+import { asAppError, call } from './api';
+import { LIST_KEEP_PLACE_EVENT } from './shortcuts';
+import { useApp } from '../store/app';
+import { hideRows, useList, type AllSelected, type ListItem } from '../store/list';
+import { useUi } from '../store/ui';
+import { countMessages, useUndo } from '../store/undo';
+import { toast, toastError } from '../store/toasts';
+
+/** Rows sent in one call. The engine takes 1,000 at most. */
+export const CHUNK = 500;
+/** A delete of more messages than this asks first. */
+export const ASK_DELETE_OVER = 100;
+/** Archive, spam and move of more messages than this ask first. */
+export const ASK_MOVE_OVER = 500;
+/** More messages than this show a progress line with Stop. */
+const PROGRESS_OVER = 500;
+/** More messages than this: the question warns that it takes time. */
+const SLOW_OVER = 1000;
+
+export const LEAVING: MessageAction['type'][] = [
+  'move',
+  'archive',
+  'delete',
+  'deletePermanent',
+  'spam',
+  'notSpam',
+];
+
+const messagesInRow = (m: ListItem) => m.conv?.folderMessageIds.length ?? 1;
+
+export interface BulkQuestion {
+  /** Accounts and their message counts. Shown only when there is more than one. */
+  perAccount: { name: string; count: number }[];
+  total: number;
+  flaggedPinned: number;
+  title: (count: number) => string;
+  button: string;
+  onYes: (keepFlaggedPinned: boolean) => void;
+}
+
+interface BulkState {
+  question: BulkQuestion | null;
+  progress: { jobId: string; verb: string; done: number; total: number } | null;
+  stopping: boolean;
+  ask: (q: BulkQuestion | null) => void;
+  stop: () => void;
+  /** A `job:progress` event of the engine. */
+  event: (e: JobProgress) => void;
+}
+
+// The "Select all" job that is running: how its end reaches the code that started it.
+let waiting: { jobId: string; done: (e: JobProgress) => void } | null = null;
+
+export const useBulk = create<BulkState>((set, get) => ({
+  question: null,
+  progress: null,
+  stopping: false,
+  ask: (question) => set({ question }),
+  stop: () => {
+    const p = get().progress;
+    if (!p || get().stopping) return;
+    set({ stopping: true });
+    if (waiting?.jobId === p.jobId) {
+      call('job.cancel', { jobId: p.jobId }).catch((e) => toastError(asAppError(e).message));
+    }
+  },
+  event: (e) => {
+    const p = get().progress;
+    if (!p || p.jobId !== e.jobId) return;
+    if (!e.finished) set({ progress: { ...p, done: e.done, total: e.total } });
+    else if (waiting?.jobId === e.jobId) waiting.done(e);
+  },
+}));
+
+/** True when these ids are the ticked rows of a "Select all" that reaches past the loaded rows. */
+export function allOf(ids: MessageId[]): AllSelected | null {
+  const { all, selectedIds } = useList.getState();
+  if (!all) return null;
+  if (ids === selectedIds) return all;
+  if (ids.length < 2 || ids.length !== selectedIds.length) return null;
+  const ticked = new Set(selectedIds);
+  return ids.every((id) => ticked.has(id)) ? all : null;
+}
+
+export const allCount = (all: AllSelected) => Math.max(0, all.snap.messages - all.excludedMessages);
+
+function rowsOf(ids: MessageId[]): ListItem[] {
+  const set = new Set(ids);
+  return useList.getState().items.filter((m) => set.has(m.id));
+}
+
+/** How many messages these list rows (or the whole "Select all") stand for. */
+export function messageCountOf(ids: MessageId[]): number {
+  const all = allOf(ids);
+  if (all) return allCount(all);
+  const rows = rowsOf(ids);
+  return rows.reduce((n, m) => n + messagesInRow(m), 0) + (ids.length - rows.length);
+}
+
+const isFlaggedOrPinned = (m: ListItem) => m.flagged || !!m.pinned || !!m.conv?.hasFlag;
+
+export function needsQuestion(action: MessageAction, count: number): boolean {
+  if (action.type === 'delete') return count > ASK_DELETE_OVER;
+  if (
+    action.type === 'archive' ||
+    action.type === 'spam' ||
+    action.type === 'notSpam' ||
+    action.type === 'move'
+  ) {
+    return count > ASK_MOVE_OVER;
+  }
+  return false;
+}
+
+function questionWords(
+  action: MessageAction,
+  dest: string,
+): { title: (n: number) => string; button: string } {
+  const m = (n: number) => countMessages(n);
+  switch (action.type) {
+    case 'archive':
+      return { title: (n) => `Archive ${m(n)}?`, button: 'Archive' };
+    case 'spam':
+      return { title: (n) => `Move ${m(n)} to Spam?`, button: 'Move to Spam' };
+    case 'notSpam':
+      return { title: (n) => `Move ${m(n)} to Inbox?`, button: 'Move' };
+    case 'move':
+      return { title: (n) => `Move ${m(n)} to ${dest}?`, button: 'Move' };
+    default:
+      return { title: (n) => `Move ${m(n)} to Trash?`, button: 'Move to Trash' };
+  }
+}
+
+export const takesLong = (count: number) => count > SLOW_OVER;
+
+/**
+ * Show the question before a big action. `run` gets the rows to act on (without the flagged and
+ * pinned ones when the user keeps them) and whether they are kept.
+ */
+export function askFirst(
+  ids: MessageId[],
+  action: MessageAction,
+  dest: string,
+  run: (ids: MessageId[], keepFlaggedPinned: boolean) => void,
+): void {
+  const all = allOf(ids);
+  const accounts = useApp.getState().accounts;
+  const name = (id: string) => accounts.find((a) => a.id === id)?.displayName ?? 'Account';
+  const counts = new Map<string, number>();
+  let flaggedPinned = 0;
+  let rows: ListItem[] = [];
+  if (all) {
+    for (const a of all.snap.perAccount) counts.set(a.accountId, a.messages);
+    flaggedPinned = all.snap.flaggedPinned;
+  } else {
+    rows = rowsOf(ids);
+    for (const m of rows) {
+      counts.set(m.accountId, (counts.get(m.accountId) ?? 0) + messagesInRow(m));
+      if (isFlaggedOrPinned(m)) flaggedPinned += messagesInRow(m);
+    }
+  }
+  const total = messageCountOf(ids);
+  useBulk.getState().ask({
+    // Unticked rows are not taken off the account numbers of the snapshot: show them only when they add up.
+    perAccount:
+      all && all.excludedMessages > 0
+        ? []
+        : [...counts].map(([id, count]) => ({ name: name(id), count })),
+    total,
+    flaggedPinned: Math.min(flaggedPinned, total),
+    ...questionWords(action, dest),
+    onYes: (keep) => {
+      const kept = keep && !all ? new Set(rows.filter(isFlaggedOrPinned).map((m) => m.id)) : null;
+      run(kept ? ids.filter((id) => !kept.has(id)) : ids, keep);
+    },
+  });
+}
+
+function verbOf(action: MessageAction, permanent: boolean): string {
+  if (permanent) return 'Deleting';
+  switch (action.type) {
+    case 'delete':
+      return 'Moving to Trash';
+    case 'archive':
+      return 'Archiving';
+    case 'spam':
+      return 'Moving to Spam';
+    case 'markRead':
+    case 'flag':
+      return 'Marking';
+    default:
+      return 'Moving';
+  }
+}
+
+const DONE_WORDS: Record<UndoKind, string> = {
+  delete: 'moved to Trash',
+  archive: 'archived',
+  spam: 'moved to Spam',
+  move: 'moved',
+};
+
+function busy(): boolean {
+  if (!useBulk.getState().progress) return false;
+  toast('Wait until the current task is done.');
+  return true;
+}
+
+function begin(jobId: string, action: MessageAction, permanent: boolean, total: number): void {
+  if (total <= PROGRESS_OVER && !waiting) return;
+  const verb = verbOf(action, permanent);
+  useBulk.setState({ progress: { jobId, verb, done: 0, total }, stopping: false });
+  useUndo.setState({ announce: `${verb}, ${countMessages(total)}` });
+}
+
+const end = () => useBulk.setState({ progress: null, stopping: false });
+
+/** The rows leave at once; focus goes to the row that moved into the first removed place. */
+function takeAway(ids: MessageId[]): void {
+  const { items, removeLocal } = useList.getState();
+  const gone = new Set(ids);
+  const at = items.findIndex((m) => gone.has(m.id));
+  removeLocal(ids);
+  const rest = useList.getState().items;
+  const row = rest[Math.min(Math.max(0, at), rest.length - 1)];
+  if (row) {
+    useList.getState().setFocus(row.id);
+    window.dispatchEvent(new CustomEvent(LIST_KEEP_PLACE_EVENT, { detail: row.id }));
+  }
+  if (useUi.getState().mode === 'narrow' && useList.getState().heldId === null)
+    useUi.setState({ readerOpen: false });
+}
+
+interface Outcome {
+  tokens: string[];
+  done: number;
+  failed: number;
+  total: number;
+  stopped: boolean;
+  error: string | null;
+  retry: (() => void) | null;
+}
+
+function report(action: MessageAction, permanent: boolean, o: Outcome): void {
+  if (o.done > 0 && permanent) toast(`${countMessages(o.done)} deleted permanently`);
+  else if (o.done > 0 && o.tokens.length > 0) {
+    const kind: UndoKind =
+      action.type === 'delete' || action.type === 'archive' || action.type === 'spam'
+        ? action.type
+        : 'move';
+    useUndo.getState().push({
+      tokens: o.tokens,
+      count: o.done,
+      kind,
+      ...(o.stopped ? { note: `${countMessages(o.done)} ${DONE_WORDS[kind]}. Stopped.` } : {}),
+    });
+  }
+  // A long read or flag change has no toast: say that it ended.
+  if (o.total > PROGRESS_OVER && !LEAVING.includes(action.type)) {
+    useUndo.setState({ announce: `${countMessages(o.done)} changed.` });
+  }
+  if (o.failed > 0 || o.error) {
+    const moved = LEAVING.includes(action.type) ? 'moved' : 'changed';
+    const text =
+      o.failed > 0
+        ? `${o.done.toLocaleString('en-US')} ${moved}. ${o.failed.toLocaleString('en-US')} failed.`
+        : o.error!;
+    toastError(text, o.retry ? { actionLabel: 'Try again', onAction: o.retry } : {});
+  }
+}
+
+/** Ticked rows that are loaded: send them in parts, as one undo step. */
+export async function runInParts(
+  ids: MessageId[],
+  action: MessageAction,
+  opts: { confirm?: boolean; permanent: boolean; retry: (ids: MessageId[]) => void },
+): Promise<boolean> {
+  if (busy()) return false;
+  const list = useList.getState();
+  const rows = rowsOf(ids);
+  const byId = new Map(rows.map((m) => [m.id, m]));
+  const grouped =
+    list.grouped && !!list.scope && rows.length === ids.length && rows.every((m) => !!m.conv);
+  const scope = list.scope;
+  const leaving = LEAVING.includes(action.type);
+  const total = messageCountOf(ids);
+  const jobId = `parts-${Date.now()}`;
+  const out: Outcome = {
+    tokens: [],
+    done: 0,
+    failed: 0,
+    total,
+    stopped: false,
+    error: null,
+    retry: null,
+  };
+  const again: MessageId[] = [];
+
+  begin(jobId, action, opts.permanent, total);
+  if (leaving) {
+    const gone = new Set(ids);
+    hideRows((id) => gone.has(id));
+    takeAway(ids);
+  } else if (action.type === 'markRead') list.patch(ids, { seen: action.read });
+  else if (action.type === 'flag') list.patch(ids, { flagged: action.flagged });
+
+  try {
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      if (useBulk.getState().stopping) {
+        out.stopped = true;
+        break;
+      }
+      const part = ids.slice(i, i + CHUNK);
+      try {
+        const res: ApplyActionRes | ConversationActRes = grouped
+          ? await call('conversations.act', {
+              threadIds: part.map((id) => byId.get(id)!.conv!.threadId),
+              scope: scope!,
+              action,
+              ...(opts.confirm ? { confirm: true } : {}),
+            })
+          : await call('messages.apply', {
+              messageIds: part,
+              action,
+              ...(opts.confirm ? { confirm: true } : {}),
+            });
+        out.done += grouped ? (res as ConversationActRes).messageCount : res.succeeded.length;
+        if (res.undoToken) out.tokens.push(res.undoToken);
+        if (res.failed.length > 0) {
+          out.failed += res.failed.length;
+          out.error = res.failed[0]!.error.message;
+          again.push(...part);
+        }
+      } catch (e) {
+        out.failed += part.reduce(
+          (n, id) => n + (byId.has(id) ? messagesInRow(byId.get(id)!) : 1),
+          0,
+        );
+        out.error = asAppError(e).message;
+        again.push(...part);
+      }
+      const p = useBulk.getState().progress;
+      if (p?.jobId === jobId) useBulk.setState({ progress: { ...p, done: out.done } });
+    }
+  } finally {
+    hideRows(null);
+    end();
+  }
+  // What was not moved comes back.
+  if (leaving || out.failed > 0) await useList.getState().refresh();
+  if (again.length > 0) out.retry = () => opts.retry(again);
+  report(action, opts.permanent, out);
+  return out.done > 0;
+}
+
+/** "Select all" past the loaded rows: one job in the engine, followed by `job:progress` events. */
+export async function runSelection(
+  all: AllSelected,
+  action: MessageAction,
+  opts: { confirm?: boolean; permanent: boolean; keepFlaggedPinned?: boolean },
+): Promise<boolean> {
+  if (busy()) return false;
+  const jobId = crypto.randomUUID();
+  const leaving = LEAVING.includes(action.type);
+  const { snap, excluded } = all;
+  const total = Math.max(0, allCount(all) - (opts.keepFlaggedPinned ? snap.flaggedPinned : 0));
+  const req = {
+    jobId,
+    selectionId: snap.selectionId,
+    action,
+    excludeIds: [...excluded],
+    ...(opts.keepFlaggedPinned ? { keepFlaggedPinned: true } : {}),
+    ...(opts.confirm ? { confirm: true } : {}),
+  };
+
+  const run = async (): Promise<boolean> => {
+    if (busy()) return false;
+    let settle: (e: JobProgress | Error) => void = () => undefined;
+    const ended = new Promise<JobProgress | Error>((resolve) => (settle = resolve));
+    waiting = { jobId, done: settle };
+    begin(jobId, action, opts.permanent, total);
+    const list = useList.getState();
+    const ticked = list.selectedIds;
+    if (leaving) {
+      hideRows((id) => id <= snap.maxId && !excluded.has(id));
+      list.clearSelection();
+      takeAway(ticked);
+    } else if (action.type === 'markRead') list.patch(ticked, { seen: action.read });
+    else if (action.type === 'flag') list.patch(ticked, { flagged: action.flagged });
+    call('selection.apply', req).catch((e) => settle(new Error(asAppError(e).message)));
+    let end_: JobProgress | Error;
+    try {
+      end_ = await ended;
+    } finally {
+      waiting = null;
+      hideRows(null);
+      end();
+    }
+    await useList.getState().refresh();
+    if (end_ instanceof Error) {
+      toastError(end_.message);
+      return false;
+    }
+    report(action, opts.permanent, {
+      tokens: end_.undoToken ? [end_.undoToken] : [],
+      done: end_.done,
+      failed: end_.failed,
+      total,
+      stopped: !!end_.stopped,
+      error: end_.error?.message ?? null,
+      // The snapshot is kept for a while: the same job again takes what is still there.
+      retry: end_.failed > 0 ? () => void run() : null,
+    });
+    return end_.done > 0;
+  };
+  return run();
+}

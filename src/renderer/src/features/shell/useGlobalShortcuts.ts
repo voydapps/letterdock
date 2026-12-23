@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { CONV_MOVE_EVENT, LIST_MOVE_EVENT, isPlainKey, isTypingTarget, matchShortcut, startsSequence, worksWhileTyping, type ShortcutId } from '../../lib/shortcuts';
 import { useApp, accountInbox, activePreset } from '../../store/app';
 import { targetIds, useList } from '../../store/list';
+import { selectAllStep } from '../list/SelectAll';
 import { useUi } from '../../store/ui';
 import { applyToMessages, composeFrom, deleteMessages, deleteMessagesPermanently, newMessage, openCompose, pickEmlFiles, openInWindow, roleOf } from '../../lib/actions';
 import { allMuted, allPinned, canMute, canSnoozeRole, openSnoozeMenu, setMuted, setPinned, snoozeAnchor } from '../../lib/light';
@@ -225,7 +226,7 @@ export function useGlobalShortcuts(): void {
             void setMuted(ids, !allMuted(ids));
           });
         case 'selectAll':
-          return run(() => list.selectAll());
+          return run(selectAllStep);
         case 'undo':
           return run(() => void undoLast());
         // Gmail style: j and k move through the list, x checks the row, n and p move between the cards of a conversation.

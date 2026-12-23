@@ -291,7 +291,7 @@ export const SHORTCUTS: Shortcut[] = [
   {
     id: 'selectAll',
     group: 'Message list and reading',
-    label: 'Select all',
+    label: 'Select all (press again for the whole folder)',
     keys: 'Ctrl+A',
     match: [k('a', { ctrl: true })],
   },

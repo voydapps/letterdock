@@ -561,6 +561,56 @@ export interface ApplyActionRes {
   /** Messages were deleted for good (`deletePermanent`, or `delete` in Trash). They cannot be undone. */
   permanent?: boolean;
 }
+/*
+ * Select all over rows that are not loaded (DESIGN-SPEC 0.8 C6). The engine part is not built yet:
+ * `selection.create` rejects with UNSUPPORTED and the list then offers no "Select all N".
+ */
+export interface SelectionCreateReq {
+  /** The list on screen. Exactly one of `scope` and `search`. */
+  scope?: ListScope;
+  search?: { query: string; accountId?: AccountId };
+  unreadOnly: boolean;
+  /** Rows are conversations: an action changes each conversation's messages in the folder viewed. */
+  grouped: boolean;
+}
+/** A snapshot of the message ids, kept in engine memory for 10 minutes. */
+export interface SelectionSnapshot {
+  selectionId: string;
+  messages: number;
+  /** Rows of the list: conversations when grouped, else the same as `messages`. */
+  conversations: number;
+  /** Accounts with at least one message, with their message counts. */
+  perAccount: { accountId: AccountId; messages: number; flaggedPinned: number }[];
+  /** Messages that are flagged or pinned. */
+  flaggedPinned: number;
+  /** The highest message row id in the snapshot. Rows above it arrived later and are not part of it. */
+  maxId: MessageId;
+}
+export interface SelectionApplyReq {
+  /** Made by the caller, so no progress event can arrive before it is known. */
+  jobId: string;
+  selectionId: string;
+  action: MessageAction;
+  /** List row ids the user unticked (grouped: the whole conversation of that row is left out). */
+  excludeIds: MessageId[];
+  keepFlaggedPinned?: boolean;
+  /** Needed for `deletePermanent`. */
+  confirm?: boolean;
+}
+export interface JobProgress {
+  jobId: string;
+  /** Messages handled so far, of `total`. */
+  done: number;
+  total: number;
+  failed: number;
+  finished: boolean;
+  /** `job.cancel` ended it early (only with `finished`). */
+  stopped?: boolean;
+  /** With `finished`: one token that undoes everything the job moved. */
+  undoToken?: string;
+  error?: AppError;
+}
+
 /** How long an undo token stays valid in the engine. */
 export const UNDO_WINDOW_MS = 10 * 60_000;
 /** The engine keeps this many undo records; older ones are dropped. */
@@ -1270,6 +1320,12 @@ export interface IpcMethods {
   'messages.saveEml': { req: SaveEmlReq; res: SaveEmlRes };
   'messages.apply': { req: ApplyActionReq; res: ApplyActionRes };
   'messages.undo': { req: UndoReq; res: UndoRes };
+  /** Not built yet (UNSUPPORTED). See `SelectionCreateReq`. */
+  'selection.create': { req: SelectionCreateReq; res: SelectionSnapshot };
+  /** Starts the job and returns at once; `job:progress` events follow. Not built yet. */
+  'selection.apply': { req: SelectionApplyReq; res: { started: true } };
+  /** Stops a job between two batches. What is done stays done. Not built yet. */
+  'job.cancel': { req: { jobId: string }; res: void };
   'messages.markAllRead': { req: MarkAllReadReq; res: { count: number } };
   /** Messages from this sender address in the account, not counting Trash, Junk, Drafts and Sent ("Move all from this sender to Trash"). */
   'messages.countFromSender': { req: FromSenderReq; res: { count: number } };
@@ -1461,6 +1517,8 @@ export type AppEvent =
       /** The account has a folder "Archive" can go to (the notification shows the Archive button). */
       archiveAvailable?: boolean;
     }
+  /** A running job (`selection.apply`). */
+  | ({ type: 'job:progress' } & JobProgress)
   /** Snoozed messages changed (set, cleared, woke up). Refresh lists, counts and the Snoozed view. */
   | { type: 'snooze:changed'; accountId: AccountId }
   /** Snoozed mail came back by itself (not for "Unsnooze now"). Main shows the "Snoozed mail is back" notification. */

@@ -8,12 +8,45 @@ import type {
   MessageHeader,
   MessageId,
   PageCursor,
+  SelectionSnapshot,
 } from '../../../shared/ipc';
 import { asAppError, call } from '../lib/api';
 import { useApp } from './app';
 import { scopeOf, useUi, type View } from './ui';
 
 export const PAGE = 50;
+
+/** "Select all" past the loaded rows: a snapshot held by the engine, minus what the user unticked. */
+export interface AllSelected {
+  snap: SelectionSnapshot;
+  /** Row ids the user unticked. */
+  excluded: Set<MessageId>;
+  /** How many messages those rows stand for (a conversation counts its messages). */
+  excludedMessages: number;
+}
+
+// Rows a running job is moving: a reload in the middle of it must not put them back on screen.
+let hidden: ((id: MessageId) => boolean) | null = null;
+export function hideRows(test: ((id: MessageId) => boolean) | null): void {
+  hidden = test;
+}
+const visible = <T extends { id: MessageId }>(rows: T[]): T[] => (hidden ? rows.filter((m) => !hidden!(m.id)) : rows);
+
+const messagesInRow = (m: ListItem): number => m.conv?.folderMessageIds.length ?? 1;
+
+/** With "Select all" on, every loaded row of the snapshot is ticked unless it was unticked. */
+function syncAll(s: Pick<ListState, 'all' | 'items'>): Partial<ListState> {
+  const all = s.all;
+  if (!all) return {};
+  return { selectedIds: s.items.filter((m) => m.id <= all.snap.maxId && !all.excluded.has(m.id)).map((m) => m.id) };
+}
+
+/** True when every loaded row is ticked (the header check box, the "select all" banner). */
+export function allLoadedTicked(s: Pick<ListState, 'boxMode' | 'selectedIds' | 'items'>): boolean {
+  if (!s.boxMode || s.items.length === 0 || s.selectedIds.length < s.items.length) return false;
+  const ticked = new Set(s.selectedIds);
+  return s.items.every((m) => ticked.has(m.id));
+}
 
 /**
  * A row of the list. With "Group messages into conversations" on, each row is a conversation: it
@@ -113,6 +146,8 @@ interface ListState {
    * they are selected, and leave the list when the selection moves on or the view changes.
    */
   stickyIds: MessageId[];
+  /** "Select all 2,340" is on. `selectedIds` then holds the loaded rows of it. */
+  all: AllSelected | null;
 
   load: (view: View, unreadOnly: boolean, grouped?: boolean) => Promise<void>;
   loadMore: () => Promise<void>;
@@ -129,7 +164,14 @@ interface ListState {
   /** The row's check box (or x, or a tap in select mode): never opens, a mail that is only open does not join. */
   tick: (id: MessageId) => void;
   rangeTo: (id: MessageId) => void;
+  /** Ticks every loaded row. */
   selectAll: () => void;
+  /** Ticks everything the snapshot holds, loaded or not. */
+  selectEverything: (snap: SelectionSnapshot) => void;
+  /** Ticks or unticks exactly these rows on top of `base` (press-and-drag on the tick strip). */
+  paint: (base: MessageId[], ids: MessageId[], on: boolean) => void;
+  /** Shift+click on a tick strip: ticks from the last ticked (or open) row to this one. */
+  tickRange: (id: MessageId) => void;
   clearSelection: () => void;
   setSelectMode: (on: boolean) => void;
   setFocus: (id: MessageId | null) => void;
@@ -265,15 +307,32 @@ function withSticky(
   return { items: out, pinnedCount: pinned, stickyIds: kept };
 }
 
+/** The new "unticked" list after rows were ticked or unticked under "Select all". */
+function withExcluded(s: ListState, ids: MessageId[], on: boolean): AllSelected | null {
+  const all = s.all;
+  if (!all) return null;
+  const excluded = new Set(all.excluded);
+  let n = all.excludedMessages;
+  const rows = new Map(s.items.map((m) => [m.id, m]));
+  for (const id of ids) {
+    const row = rows.get(id);
+    if (!row || id > all.snap.maxId || excluded.has(id) !== on) continue;
+    if (on) excluded.delete(id);
+    else excluded.add(id);
+    n += (on ? -1 : 1) * messagesInRow(row);
+  }
+  return { snap: all.snap, excluded, excludedMessages: n };
+}
+
 /** Ticking ends: the open mail (if any) is the selection again. */
 function leaveBoxMode(s: ListState): Partial<ListState> {
   const open = s.boxMode ? s.heldId : null;
-  return { boxMode: false, heldId: null, selectedIds: open !== null ? [open] : [], anchorId: open };
+  return { boxMode: false, heldId: null, all: null, selectedIds: open !== null ? [open] : [], anchorId: open };
 }
 
 /** Outside select mode, unticking (or losing) the last ticked row ends the ticking. */
 function settle(s: ListState): Partial<ListState> {
-  return s.boxMode && !s.selectMode && s.selectedIds.length === 0 ? leaveBoxMode(s) : {};
+  return s.boxMode && !s.selectMode && !s.all && s.selectedIds.length === 0 ? leaveBoxMode(s) : {};
 }
 
 /** Drop sticky rows that are no longer selected or open (the user moved on). */
@@ -321,6 +380,7 @@ export const useList = create<ListState>((set, get) => ({
   boxMode: false,
   heldId: null,
   stickyIds: [],
+  all: null,
 
   async load(view, unreadOnly, groupedArg) {
     if (view.kind === 'search') return loadSearch(view.query, view.accountId, set, get);
@@ -365,19 +425,21 @@ export const useList = create<ListState>((set, get) => ({
             boxMode: false,
             heldId: null,
             stickyIds: [],
+            all: null,
           }),
     });
     try {
       const res = await fetchPage(scope, null, PAGE, unreadOnly, grouped);
       if (mine !== seq) return;
       const pinned = res.pinned ?? [];
-      const all = pinned.length > 0 ? [...pinned, ...res.items] : res.items;
+      const all = visible(pinned.length > 0 ? [...pinned, ...res.items] : res.items);
       const carried = carryIds.length
         ? all.find((m) => (m.conv ? m.conv.messageIds.some((i) => carryIds.includes(i)) : carryIds.includes(m.id)))
         : undefined;
       const merged = sameScope ? withSticky(get(), all, pinned.length) : { items: all, pinnedCount: pinned.length, stickyIds: [] };
       // Selected rows that are not on the reloaded page must not be counted (or acted on).
-      const onPage = (id: MessageId | null) => id !== null && merged.items.some((m) => m.id === id);
+      const pageIds = new Set(merged.items.map((m) => m.id));
+      const onPage = (id: MessageId | null) => id !== null && pageIds.has(id);
       const kept = get().selectedIds.filter(onPage);
       const held = get().heldId;
       set({
@@ -390,6 +452,7 @@ export const useList = create<ListState>((set, get) => ({
         loading: false,
         ...(carried ? { selectedIds: [carried.id], anchorId: carried.id, focusId: carried.id } : {}),
       });
+      set(syncAll(get()));
       set(settle(get()));
     } catch (e) {
       if (mine !== seq) return;
@@ -409,11 +472,12 @@ export const useList = create<ListState>((set, get) => ({
         if (mine !== seq) return;
         const have = new Set(get().items.map((m) => m.id));
         set({
-          items: [...get().items, ...res.items.filter((m) => !have.has(m.id))],
+          items: [...get().items, ...visible(res.items).filter((m) => !have.has(m.id))],
           nextCursor: res.nextCursor,
           canLoadOlder: res.canLoadOlderFromServer,
           loadingMore: false,
         });
+        set(syncAll(get()));
       } catch (e) {
         if (mine === seq) set({ loadingMore: false, error: asAppError(e) });
       }
@@ -447,7 +511,7 @@ export const useList = create<ListState>((set, get) => ({
         const res = await fetchPage(scope, cursorAfter(last), PAGE, s.unreadOnly, s.grouped);
         if (mine !== seq) return;
         const have = new Set(get().items.map((m) => m.id));
-        const fresh = res.items.filter((m) => !have.has(m.id));
+        const fresh = visible(res.items).filter((m) => !have.has(m.id));
         set({
           items: [...get().items, ...fresh],
           nextCursor: res.nextCursor,
@@ -455,6 +519,7 @@ export const useList = create<ListState>((set, get) => ({
           endReached: fresh.length === 0 && !res.nextCursor,
           loadingMore: false,
         });
+        set(syncAll(get()));
       } catch (e) {
         if (mine === seq) set({ loadingMore: false, error: asAppError(e) });
       }
@@ -471,7 +536,7 @@ export const useList = create<ListState>((set, get) => ({
         const res = await runSearch(s.search.query, s.search.accountId);
         if (mine !== seq) return;
         set((cur) => {
-          const m = withSticky(cur, orderSearch(res.items, cur.searchSort), 0);
+          const m = withSticky(cur, visible(orderSearch(res.items, cur.searchSort)), 0);
           const ids = new Set(m.items.map((x) => x.id));
           return {
             items: m.items,
@@ -482,6 +547,7 @@ export const useList = create<ListState>((set, get) => ({
             focusId: cur.focusId !== null && ids.has(cur.focusId) ? cur.focusId : null,
           };
         });
+        set(syncAll(get()));
         set(settle(get()));
       } catch {
         /* the next event retries */
@@ -530,17 +596,20 @@ export const useList = create<ListState>((set, get) => ({
       if (mine !== seq || !last) return;
       const fin: Page = last;
       if (pinned.length > 0) items = [...pinned, ...items];
+      items = visible(items);
       set((cur) => {
         // A conversation gets a new newest message (a new id): keep it selected by its thread.
+        let present = new Set<MessageId>();
         const keep = (id: number | null): number | null => {
           if (id === null) return null;
-          if (items.some((m) => m.id === id)) return id;
+          if (present.has(id)) return id;
           const old = cur.items.find((m) => m.id === id);
           const thread = old?.conv?.threadId;
           return thread ? (items.find((m) => m.conv?.threadId === thread)?.id ?? null) : null;
         };
         const m = withSticky(cur, items, pinned.length);
         items = m.items;
+        present = new Set(items.map((x) => x.id));
         const selectedIds = [...new Set(cur.selectedIds.map(keep).filter((x): x is number => x !== null))];
         return {
           items,
@@ -557,6 +626,7 @@ export const useList = create<ListState>((set, get) => ({
           anchorId: keep(cur.anchorId),
         };
       });
+      set(syncAll(get()));
       set(settle(get()));
     } catch {
       if (mine === seq) set({ refreshing: false });
@@ -571,6 +641,7 @@ export const useList = create<ListState>((set, get) => ({
   removeLocal(ids) {
     const gone = new Set(ids);
     set((cur) => ({
+      all: withExcluded(cur, ids, false),
       items: cur.items.filter((m) => !gone.has(m.id)),
       pinnedCount: cur.items.slice(0, cur.pinnedCount).filter((m) => !gone.has(m.id)).length,
       selectedIds: cur.selectedIds.filter((id) => !gone.has(id)),
@@ -608,13 +679,15 @@ export const useList = create<ListState>((set, get) => ({
 
   selectOnly: (id) => {
     // Opening a mail ends any ticking and select mode.
-    set({ selectedIds: [id], anchorId: id, focusId: id, boxMode: false, heldId: null, selectMode: false });
+    set({ selectedIds: [id], anchorId: id, focusId: id, boxMode: false, heldId: null, selectMode: false, all: null });
     set(dropSticky(get()));
   },
   toggle: (id) => {
     const cur = get().selectedIds;
+    const on = !cur.includes(id);
     set({
-      selectedIds: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
+      selectedIds: on ? [...cur, id] : cur.filter((x) => x !== id),
+      all: withExcluded(get(), [id], on),
       anchorId: id,
       focusId: id,
     });
@@ -631,15 +704,42 @@ export const useList = create<ListState>((set, get) => ({
     const b = items.findIndex((m) => m.id === id);
     if (a < 0 || b < 0) return get().selectOnly(id);
     const [lo, hi] = a < b ? [a, b] : [b, a];
-    set({ selectedIds: items.slice(lo, hi + 1).map((m) => m.id), focusId: id });
+    set({ selectedIds: items.slice(lo, hi + 1).map((m) => m.id), focusId: id, all: null });
     set(dropSticky(get()));
   },
   selectAll: () => {
-    set({ selectedIds: get().items.map((m) => m.id) });
+    if (get().items.length === 0) return;
+    enterBoxMode(set, get);
+    set({ selectedIds: get().items.map((m) => m.id), all: null });
     set(dropSticky(get()));
   },
+  selectEverything: (snap) => {
+    enterBoxMode(set, get);
+    set({ all: { snap, excluded: new Set(), excludedMessages: 0 } });
+    set(syncAll(get()));
+  },
+  paint: (base, ids, on) => {
+    enterBoxMode(set, get);
+    const next = new Set(base);
+    for (const id of ids) {
+      if (on) next.add(id);
+      else next.delete(id);
+    }
+    const s = get();
+    const before = new Set(s.selectedIds);
+    const added = [...next].filter((id) => !before.has(id));
+    const removed = s.selectedIds.filter((id) => !next.has(id));
+    const all = withExcluded({ ...s, all: withExcluded(s, added, true) }, removed, false);
+    set({ selectedIds: [...next], all, anchorId: ids[ids.length - 1] ?? s.anchorId });
+    set(settle(get()));
+    set(dropSticky(get()));
+  },
+  tickRange: (id) => {
+    enterBoxMode(set, get);
+    get().rangeTo(id);
+  },
   clearSelection: () => {
-    if (get().selectMode) set({ selectedIds: [], anchorId: null });
+    if (get().selectMode) set({ selectedIds: [], anchorId: null, all: null });
     else set(leaveBoxMode(get()));
     set(dropSticky(get()));
   },
@@ -694,7 +794,7 @@ async function loadSnoozed(
     nextCursor: null,
     canLoadOlder: false,
     endReached: true,
-    ...(same ? {} : { items: [], total: null, selectedIds: [], anchorId: null, focusId: null, selectMode: false, boxMode: false, heldId: null, stickyIds: [] }),
+    ...(same ? {} : { items: [], total: null, selectedIds: [], anchorId: null, focusId: null, selectMode: false, boxMode: false, heldId: null, stickyIds: [], all: null }),
   });
   try {
     const items = await readSnoozed(accountId);
@@ -746,6 +846,7 @@ async function loadSearch(
           boxMode: false,
           heldId: null,
           stickyIds: [],
+          all: null,
           search: { query, accountId, parsedFilters: [], totalApprox: 0, coverage: { messagesIndexed: 0, bodiesIndexed: 0 }, serverAdded: null },
         }),
   });

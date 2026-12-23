@@ -6,6 +6,7 @@ import { useUi } from '../../store/ui';
 import { useAccountColor } from '../../lib/hooks';
 import { asAppError } from '../../lib/api';
 import { toast, toastError } from '../../store/toasts';
+import { HeaderCheck } from './SelectAll';
 
 export async function runServerSearch(): Promise<void> {
   try {
@@ -29,6 +30,7 @@ export function SearchHeader({ count }: { count: number }) {
   return (
     <>
       <div className="lhead">
+        <HeaderCheck />
         <h2 title={`Results for "${search.query}"`}>Search results</h2>
         <span className="cnt-note" role="status">
           {count} {count === 1 ? 'result' : 'results'}

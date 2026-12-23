@@ -230,6 +230,23 @@ export const schemas: Schemas = {
     confirm: z.boolean().optional(),
   }),
   'messages.undo': z.object({ undoToken: str(200) }),
+  'selection.create': z
+    .object({
+      scope: scope.optional(),
+      search: z.object({ query: str(2000), accountId: accountId.optional() }).optional(),
+      unreadOnly: z.boolean(),
+      grouped: z.boolean(),
+    })
+    .refine((r) => !!r.scope !== !!r.search),
+  'selection.apply': z.object({
+    jobId: str(100).min(1),
+    selectionId: str(200).min(1),
+    action,
+    excludeIds: z.array(id).max(100000),
+    keepFlaggedPinned: z.boolean().optional(),
+    confirm: z.boolean().optional(),
+  }),
+  'job.cancel': z.object({ jobId: str(100).min(1) }),
   'messages.markAllRead': z.object({
     scope: z.union([scope, z.object({ kind: z.literal('account'), accountId })]),
   }),

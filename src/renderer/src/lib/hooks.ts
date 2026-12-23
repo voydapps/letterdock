@@ -11,6 +11,7 @@ import { toast, toastError } from '../store/toasts';
 import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
 import { useUndo } from '../store/undo';
+import { useBulk } from './bulk';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
@@ -100,6 +101,8 @@ export function useAppEvents(): void {
       } else if (e.type === 'folder:conflict') {
         // A folder change from the offline queue met a difference on the server.
         reportFolderConflict(e);
+      } else if (e.type === 'job:progress') {
+        useBulk.getState().event(e);
       } else if (e.type === 'ui:undoAvailable') {
         // A message window archived, deleted or moved a message and closed: its Undo lives here now.
         useUndo.getState().push({ tokens: [e.undoToken], count: Math.max(1, e.count), kind: e.kind ?? 'move' });

@@ -3,6 +3,7 @@
 import type { Account, Folder, MessageHeader } from '../../../../shared/ipc';
 import type { IconName } from '../../components/Icon';
 import { useApp, accountInbox } from '../../store/app';
+import { selectAllStep } from '../list/SelectAll';
 import { targetIds, useList, type ListItem } from '../../store/list';
 import { useUi, type SettingsSection, type View } from '../../store/ui';
 import { useThemeState } from '../../lib/hooks';
@@ -191,6 +192,10 @@ function goCommands(): Command[] {
       out.push({ id: `go:${r}`, label: `Go to ${label}`, icon: ROLE_ICON[r ?? ''] ?? 'folder', ...(accounts.length > 1 && cur ? { account: cur } : {}), run: go({ kind: 'folder', folderId: f.id }) });
     }
   };
+  const ui = useUi.getState();
+  if (ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled' && useList.getState().items.length > 0) {
+    out.push({ id: 'selectAll', label: 'Select all', icon: 'check-sq', hint: 'Ctrl+A', run: selectAllStep });
+  }
   out.push({ id: 'go:all', label: 'Go to All inboxes', icon: 'stack', run: go({ kind: 'all' }) });
   role('inbox', 'Inbox');
   role('drafts', 'Drafts');

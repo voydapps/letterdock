@@ -1917,7 +1917,8 @@ export class ActionService implements PendingOpsApi {
         for (const e of missing) {
           if (have.has(e)) continue;
           const target = e.unsure ? null : this.targetOf(e);
-          const back = target && this.rowsLike(target.id, mailOf(e)).some((x) => x.flag_deleted === 0 && !taken.has(x.id));
+          const back = target && this.rowsLike(target.id, mailOf(e)).find((x) => x.flag_deleted === 0 && !taken.has(x.id));
+          if (back) taken.add(back.id); // (one row stands for one message)
           (back ? inPlace : lost).push(e);
         }
 

@@ -22,6 +22,9 @@ const ENOUGH = 2;
 /** After this many refused commands the pass ends. */
 const MAX_REFUSED = 6;
 
+/** Nothing rests longer than this. A later time means that the clock was set back. */
+const REST_MAX_MS = 5 * 60_000;
+
 /** What was refused in the passes before, and when it may be tried again (Date.now()). One per account. */
 export class Resting {
   private ops = new Map<PendingOp, number>();
@@ -36,7 +39,7 @@ export class Resting {
   /** Forget what may be tried again. `all`: everything. */
   start(all: boolean): void {
     const now = Date.now();
-    for (const m of [this.ops, this.kinds] as Map<unknown, number>[]) for (const [k, until] of m) if (all || until <= now) m.delete(k);
+    for (const m of [this.ops, this.kinds] as Map<unknown, number>[]) for (const [k, until] of m) if (all || until <= now || until - now > REST_MAX_MS) m.delete(k);
   }
   get any(): boolean {
     return this.ops.size + this.kinds.size > 0;
@@ -52,7 +55,7 @@ export class Resting {
   }
   /** How long until the first of them may be tried again. */
   next(): number {
-    return Math.max(0, Math.min(...this.ops.values(), ...this.kinds.values()) - Date.now());
+    return Math.min(REST_MAX_MS, Math.max(0, Math.min(...this.ops.values(), ...this.kinds.values()) - Date.now()));
   }
 }
 

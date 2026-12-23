@@ -177,9 +177,7 @@ describe('one growing toast', () => {
     answer = async () => ({ restored: [1, 2], asked: 6, gone: 0, later: 0, unsure: 4, still: 3 });
     await t.click(t.button()!);
     await t.tick(0);
-    expect(t.text()).toBe(
-      '2 of 6 restored. 3 are still in Trash. 1 could not be checked yet.',
-    );
+    expect(t.text()).toBe('2 of 6 restored. 3 are still in Trash. 1 could not be checked yet.');
     await t.push('b-1', 'archive');
     answer = async () => ({ restored: [], asked: 2, gone: 0, later: 1, unsure: 1, still: 1 });
     await act(async () => t.undo.undoLast());

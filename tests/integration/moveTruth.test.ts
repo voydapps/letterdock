@@ -3,7 +3,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Resting } from '../../src/engine/messages/heldOps';
 import type { AppEvent, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
@@ -583,6 +584,24 @@ describe('an undo says "gone" only when that is known', () => {
     expect(await again()).not.toHaveProperty('still');
     await sent();
     expect(on('INBOX')).toEqual(['One', 'Three', 'Two']);
+  });
+});
+
+describe('Resting', () => {
+  afterEach(() => void vi.useRealTimers());
+
+  it('a clock that was set back does not make a change wait for hours', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const op = { kind: 'delete' } as never;
+    const r = new Resting(() => 5000);
+    r.add([op], 'k');
+    expect([r.has(op, ''), r.next()]).toEqual([true, 5000]);
+    r.start(false);
+    expect(r.any).toBe(true);
+    vi.setSystemTime(Date.now() - 3 * 3_600_000);
+    expect(r.next()).toBeLessThanOrEqual(5 * 60_000);
+    r.start(false);
+    expect(r.any).toBe(false);
   });
 });
 
@@ -1242,6 +1261,26 @@ describe('the server says "not now" to one change', () => {
     server!.allowCommands();
     await sent();
     expect(on('Archive')).toEqual(['One']);
+  });
+
+  it('what depends on a change that rests waits too, also in a pass that does not try it', async () => {
+    await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')], Other: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, before: () => asked++, when: to('Archive') });
+    const one = idOf('Projects', 'One');
+    await act([one], { type: 'move', destFolderId: folder('Archive') });
+    await h!.engine.actions.drain();
+    await act([one], { type: 'flag', flagged: true });
+    await call('folders.delete', { folderId: folder('Projects') }).catch(() => undefined);
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await waitFor('sent', () => on('Trash').length === 1);
+    await h!.engine.actions.drain();
+    expect([asked, on('Projects'), flagsOn('Projects', 'One')]).toEqual([1, ['One'], []]);
+    expect(h!.engine.actions.queue.forAccount(acc).map((o) => o.kind)).toEqual(['move', 'flag', 'folderDelete']);
+    server!.allowCommands();
+    await sent();
+    expect([on('Archive'), exists('Projects')]).toEqual([['One'], false]);
+    expect(flagsOn('Archive', 'One')).toContain('\\Flagged');
   });
 
   it('after some refusals the pass ends; the next one goes on behind them', async () => {

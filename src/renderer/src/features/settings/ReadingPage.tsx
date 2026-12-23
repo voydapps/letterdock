@@ -28,7 +28,7 @@ export function Reading() {
           value={String(settings.mailTextSize)}
           onChange={(e) => void set({ mailTextSize: Number(e.target.value) as MailTextSize })}
           style={{ maxWidth: 260 }}
-          help="Changes how mail looks when you read it. Ctrl and + still makes the whole app bigger."
+          help="Changes how mail looks when you read it. Wide newsletters grow only as far as they fit. Ctrl and + still makes the whole app bigger."
         >
           {MAIL_TEXT_SIZES.map((n, i) => (
             <option key={n} value={n}>
@@ -77,7 +77,7 @@ export function Reading() {
           describedBy="offer-help"
         />
         <p className="hint rad-hint" id="offer-help">
-          Asks once after you delete 3 messages you did not open.
+          Asks when you delete 3 unopened messages from one sender. At most once a day.
         </p>
       </Setting>
       <h2>SNOOZE</h2>

@@ -438,9 +438,6 @@ export function MessageList({ className }: { className?: string }) {
     return out.length ? ['sep', ...out] : out;
   };
 
-  // Search results have no "..." menu, so their headings stay reachable with Tab.
-  const headTab = search ? undefined : -1;
-
   const headerTitle = viewTitle(view, accounts, folders);
   const viewFolder = view.kind === 'folder' ? folderMap.get(view.folderId) : undefined;
   const firstSyncAccount = scopeAccountIds
@@ -470,7 +467,7 @@ export function MessageList({ className }: { className?: string }) {
       {showSelectionBar ? (
         <SelectionBar count={selectedIds.length} ids={selectedIds} items={items} />
       ) : search ? (
-        <SearchHeader count={items.length} />
+        <SearchHeader count={items.length} dates={dateMenu().slice(1)} />
       ) : (
         <div className="lhead">
           {mode === 'narrow' ? <SidebarToggle className="lhead-toggle" /> : null}
@@ -573,7 +570,7 @@ export function MessageList({ className }: { className?: string }) {
               <button
                 type="button"
                 className="ghead"
-                tabIndex={headTab}
+                tabIndex={-1}
                 style={{ borderBottom: '1px solid var(--border)' }}
                 onClick={() => {
                   setCollapsed((c) => ({ ...c, [sticky]: true }));
@@ -612,7 +609,7 @@ export function MessageList({ className }: { className?: string }) {
                       <button
                         type="button"
                         className="ghead"
-                        tabIndex={headTab}
+                        tabIndex={-1}
                         aria-expanded={!f.collapsed}
                         onClick={() => setCollapsed((c) => ({ ...c, [f.label]: !c[f.label] }))}
                       >

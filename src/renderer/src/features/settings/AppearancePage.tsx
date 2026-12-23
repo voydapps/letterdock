@@ -29,12 +29,12 @@ export function Appearance() {
       <Setting id="accent">
         <Checkbox
           checked={settings.useWindowsAccent}
-          label="Use Windows accent colour"
+          label="Use Windows accent color"
           onChange={(v) => void set({ useWindowsAccent: v })}
         />
         {settings.useWindowsAccent && settings.windowsAccent && !accentVars(settings.windowsAccent, dark) ? (
           <p className="hint indent" role="status">
-            Your Windows colour is hard to read in this theme, so Letterdock keeps its blue.
+            Your Windows color is hard to read in this theme, so Letterdock keeps its blue.
           </p>
         ) : null}
       </Setting>

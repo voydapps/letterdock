@@ -23,7 +23,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   s('general', 'default-app', 'Default email app', 'mailto links open program'),
   s('general', 'updates', 'Check for updates', 'upgrade new version automatic'),
   s('appearance', 'theme', 'Theme', 'dark light black white night mode colors'),
-  s('appearance', 'accent', 'Use Windows accent colour', 'color theme blue purple highlight'),
+  s('appearance', 'accent', 'Use Windows accent color', 'colour theme blue purple highlight'),
   s('appearance', 'status-bar', 'Show status bar', 'bottom sync line footer'),
   s('appearance', 'density', 'Density', 'compact comfortable roomy row height spacing bigger smaller list'),
   s('appearance', 'account-badge', 'Always show account badge', 'letter square color list'),

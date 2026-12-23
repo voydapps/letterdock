@@ -9,6 +9,7 @@ import { verifyContrast, type RenderPlan } from '../../lib/emailTheme';
 import { QUOTE_TOGGLE_ATTR, setQuoteOpen } from '../../lib/quotes';
 import { reportActionError } from '../../store/toasts';
 import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
+import { fittingZoom } from '../../lib/frameFit';
 import { activePreset, useApp } from '../../store/app';
 import { releaseAutoOpen } from '../../lib/autoOpen';
 
@@ -23,8 +24,7 @@ function setColumnNeed(col: HTMLElement, root: HTMLElement, frame: HTMLElement, 
   if (!m) columnNeeds.set(col, (m = new Map()));
   if (need > 0) m.set(frame, need);
   else m.delete(frame);
-  const cs = getComputedStyle(root);
-  const avail = root.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
+  const avail = paneWidth(root);
   const widest = Math.max(0, ...m.values());
   const base = col.style.maxWidth;
   col.style.maxWidth = '';
@@ -49,9 +49,15 @@ const FRAME_KEYS: ShortcutId[] = ['back', 'closeWindow', 'print', 'reply', 'repl
  * "Text size in mails": the whole message is zoomed, so mail with fixed pixel sizes grows too, with its pictures
  * and tables. The document is not built again. Normal leaves it untouched.
  */
-function applyTextSize(doc: Document, size: number): void {
-  if (size === 14) doc.body.style.removeProperty('zoom');
-  else doc.body.style.setProperty('zoom', String(size / 14));
+function setZoom(doc: Document, zoom: number): void {
+  if (zoom === 1) doc.body?.style.removeProperty('zoom');
+  else doc.body?.style.setProperty('zoom', String(zoom));
+}
+
+/** The width between the margins of the pane: the most a message column may take. */
+function paneWidth(root: HTMLElement): number {
+  const cs = getComputedStyle(root);
+  return root.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0);
 }
 
 /** Message documents whose links are taken care of (a document is prepared once, before or when it has loaded). */
@@ -190,8 +196,25 @@ export function HtmlFrame({
         if (frame.style.width) frame.style.width = '';
         frame.style.height = '0px';
         // A zoomed body ("Text size in mails") reports its sizes before the zoom, so only the document counts then.
+        const contentWidth = () => Math.max(docEl.scrollWidth, doc.body?.style.zoom ? 0 : (doc.body?.scrollWidth ?? 0));
+        const chosen = textSizeRef.current / 14;
+        setZoom(doc, chosen);
+        let sw = contentWidth();
+        // A larger size never makes a mail scroll sideways that fits at Normal. Mail that wraps keeps the full size.
+        if (chosen > 1 && sw > (wrap ?? docEl).clientWidth + 1) {
+          const free = Math.floor(growCol && growRoot && wrap ? paneWidth(growRoot) - (growCol.getBoundingClientRect().width - wrap.clientWidth) : (wrap ?? docEl).clientWidth);
+          const zoom = fittingZoom(chosen, sw, free);
+          if (zoom !== chosen) {
+            setZoom(doc, zoom);
+            sw = contentWidth();
+            // Something that does not scale evenly still sticks out: back to Normal.
+            if (zoom > 1 && sw > free + 1) {
+              setZoom(doc, 1);
+              sw = contentWidth();
+            }
+          }
+        }
         const body = doc.body?.style.zoom ? null : doc.body;
-        const sw = Math.max(docEl.scrollWidth, body?.scrollWidth ?? 0);
         let need = 0;
         if (growCol && wrap && sw > wrap.clientWidth + 1) {
           need = Math.ceil(sw) + (growCol.getBoundingClientRect().width - wrap.clientWidth); // plus card border and padding
@@ -220,11 +243,7 @@ export function HtmlFrame({
         reveal();
       }
       showClippedContent(doc);
-      applyTextSize(doc, textSizeRef.current);
-      resizeRef.current = () => {
-        applyTextSize(doc, textSizeRef.current);
-        measure();
-      };
+      resizeRef.current = measure;
       measure();
       ro?.disconnect();
       ro = new ResizeObserver(() => {

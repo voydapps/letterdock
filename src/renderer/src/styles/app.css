@@ -843,6 +843,12 @@ svg.i.fill {
     clip-path: inset(50%);
   }
 }
+/* Search results with the "..." menu in a smaller list: "Clear" moves into the menu so the title stays whole. */
+@container list (max-width: 379px) {
+  .lhead .btn.sclear {
+    display: none;
+  }
+}
 /* A narrow list: the header buttons move closer, so the name of the view still fits. */
 @container list (max-width: 320px) {
   .lhead {

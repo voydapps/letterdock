@@ -116,6 +116,19 @@ describe('a folder that is deleted while moves out of it wait', () => {
     rowsAreTrue('Projects');
   });
 
+  it('Empty Trash does not delete mail that the user took out before, when the server refused that move', async () => {
+    await boot({ folders: { Trash: [mail('Back'), mail('Gone')] } });
+    await offline();
+    await act([idOf('Trash', 'Back')], { type: 'move', destFolderId: folder('INBOX') });
+    await call('folders.empty', { folderId: folder('Trash') });
+    server!.rejectCommands(['UID MOVE']);
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['Back']);
+    await waitFor('shown again', () => here('Trash').length === 1);
+    expect(here('Trash')).toEqual(['Back']);
+  });
+
   it('mail that came into the folder unseen keeps it alive', async () => {
     await boot({ folders: { Projects: [mail('One')] } });
     await offline();

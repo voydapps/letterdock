@@ -18,8 +18,10 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) await rm(d, { recursive: true, force: true });
 });
 
+/** One date for all: the same mail in a folder that is rebuilt must be the same, also when the test is slow. */
+const AT = new Date();
 const mail = (subject: string, o: { flags?: string[]; id?: string } = {}) => ({
-  raw: rawMessage({ subject, messageId: o.id ?? `<${subject.replace(/\W/g, '')}@x>` }),
+  raw: rawMessage({ subject, messageId: o.id ?? `<${subject.replace(/\W/g, '')}@x>`, date: AT }),
   flags: o.flags ?? [],
 });
 const FLAG = { flags: ['\\Flagged'] };

@@ -126,6 +126,21 @@ describe('moves and the check for missing mail', () => {
     expect((await call<CleanupLogRes>('cleanupLog.list', {})).items[0]).toMatchObject({ asked: 2, restored: 2, unsure: 0 });
   });
 
+  it('a folder with mail that this PC skipped is not deleted; the mail is found instead', async () => {
+    await boot({ folders: { Projects: [mail('One'), mail('Skipped'), mail('Three')] } });
+    await check('Projects');
+    db().prepare("DELETE FROM message WHERE subject = 'Skipped'").run();
+    await expect(call('folders.delete', { folderId: folder('Projects') })).rejects.toThrow('not seen here yet');
+    expect(on('Projects')).toEqual(['One', 'Skipped', 'Three']);
+    await waitFor('the folder is back, with all its mail', () => here('Projects').length === 3);
+    await waitFor('synced', () => h!.engine.ctx.folders.row(folder('Projects'))!.uidnext !== null);
+    // Now the user has seen it.
+    await check('Projects');
+    await call('folders.delete', { folderId: folder('Projects') });
+    await sent();
+    expect(server!.raw.getMailbox('Projects')).toBeUndefined();
+  });
+
   it('mail that could not be read again after a move is looked for at the next check', async () => {
     await boot({ inbox: [mail('One'), mail('Two')] });
     await check();

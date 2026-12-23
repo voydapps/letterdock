@@ -63,7 +63,7 @@ function writeNote(ctx: EngineContext, folder: FolderRow, n: Note): void {
     .run(keyOf(folder.id), JSON.stringify(n));
 }
 
-function uidsOf(set: string): Set<number> {
+export function uidsOf(set: string): Set<number> {
   const out = new Set<number>();
   for (const part of set.split(',')) {
     const [a, b] = part.split(':').map(Number);
@@ -118,6 +118,18 @@ export function noteGaps(
   if (missing.length === 0) return;
   const left = uidsOf(n.left);
   if (missing.some((u) => !left.has(u))) writeNote(ctx, folder, { ...n, open: true });
+}
+
+/**
+ * The mail of this folder from `from` on that is here or left out on purpose, as a UID set. Another mail there is one
+ * that nobody has seen on this PC. Null: the folder was not checked yet, so this is not known.
+ */
+export function knownUids(ctx: EngineContext, folder: FolderRow, days: number): { from: number; uids: string } | null {
+  const n = readNote(ctx, folder);
+  if (!n || n.at === 0 || n.scope !== scopeOf(folder, days)) return null;
+  const all = uidsOf(n.left);
+  for (const u of uidsHere(ctx, folder.id)) all.add(u);
+  return { from: n.scope === 0 ? 1 : (folder.oldest_synced_uid ?? 1), uids: toSequenceSet([...all]) };
 }
 
 /** What one check of one folder did so far. */

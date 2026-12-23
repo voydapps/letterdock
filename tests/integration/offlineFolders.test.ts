@@ -545,10 +545,8 @@ describe('replied marks and reading a message whose move waits', () => {
     h.engine.actions.stop();
     const m2 = byTitle(h, acc.id, 'Msg 2');
     await apply(h, [m2.id], { type: 'move', destFolderId: h.folderByPath(acc.id, 'Projects').id });
-    srv.resetMailbox('INBOX', [
-      { raw: rawMessage({ subject: 'Msg 4', messageId: mid(4) }) },
-      { raw: rawMessage({ subject: 'Msg 2', messageId: mid(2), text: 'Body of message 2' }) },
-    ]);
+    const rawOf = (n: number) => ({ raw: String(srv.mailbox('INBOX').messages.find((m) => String(m.raw).includes(`Subject: Msg ${n}\r\n`))!.raw) });
+    srv.resetMailbox('INBOX', [rawOf(4), rawOf(2)]); // (the same mails: another date line would be another mail)
     const body = (await h.engine.handle('messages.get', { messageId: m2.id })) as MessageBody;
     expect(body.text).toContain('Body of message 2');
   });

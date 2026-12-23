@@ -98,9 +98,10 @@ export interface FolderDeletePayload {
   delimiter: string | null;
   /**
    * What the user could know of the folder when it was deleted: every mail below `next`, and `known`. Null: the
-   * folder was never read. Anything else in it on the server stops the delete.
+   * folder was never read. `here`: this is known more exactly, of the mail from `from` on (a UID set). Anything else
+   * in the folder on the server stops the delete.
    */
-  seen?: { uv: number; next: number; known: number[] } | null;
+  seen?: { uv: number; next: number; known: number[]; here?: { from: number; uids: string } } | null;
   /** A mail that should have left the folder is still in it: do not delete. */
   keep?: true;
 }

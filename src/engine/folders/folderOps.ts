@@ -18,6 +18,7 @@ import type { AppError, FolderId, FolderRole, MessageId } from '../../shared/ipc
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
+import { knownUids, uidsOf } from '../imap/gapCheck';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import {
@@ -255,9 +256,10 @@ export class FolderOps {
         if (o.kind === 'folderEmpty' && !o.inFlight && o.p.folderId === row.id) this.queue.remove(o);
       }
       const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
+      const here = knownUids(this.ctx, row, this.ctx.accounts.get(accountId)?.syncDays ?? 0);
       const seen = uv === null || next === null
         ? null
-        : { uv, next, known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid) };
+        : { uv, next, known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid), ...(here ? { here } : {}) };
       this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter, seen });
       this.removeLocal(row);
     });
@@ -361,11 +363,19 @@ export class FolderOps {
     }
   }
 
-  /** Read the folder list from the server again, in the background. */
-  private rediscover(accountId: string): void {
-    void this.sessions
-      .get(accountId)
+  /** Read the folder list from the server again, in the background. `back`: a folder that comes back, with its mail. */
+  private rediscover(accountId: string, back?: { path: string; delimiter: string | null }): void {
+    const session = this.sessions.get(accountId);
+    const below = back?.delimiter ? back.path + back.delimiter : null;
+    void session
       .discoverFolders()
+      .then(async () => {
+        if (!back) return;
+        for (const f of this.ctx.folders.rowsForAccount(accountId)) {
+          if (f.selectable !== 1 || (f.path !== back.path && !(below && f.path.startsWith(below)))) continue;
+          await session.syncFolderById(f.id, 'sync').catch(() => undefined); // (it is in the log already)
+        }
+      })
       .catch((e) => this.ctx.log.warn({ accountId, err: String((e as Error)?.message ?? e) }, 'reading the folder list failed'));
   }
 
@@ -425,8 +435,8 @@ export class FolderOps {
       case 'folderDelete':
         this.errors.set(`del:${accountId}:${op.p.path}`, err);
         this.finish(op);
-        // The folder is still on the server: the next folder refresh brings it back.
-        this.rediscover(accountId);
+        // The folder is still on the server, with all its mail.
+        this.rediscover(accountId, op.p);
         this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.code === NOT_EMPTY.code && err.details === NOT_EMPTY.details ? 'notEmpty' : 'refused');
         break;
       case 'folderEmpty': {
@@ -571,6 +581,14 @@ export class FolderOps {
             const known = new Set(seen.known);
             unseen = (later || []).some((u) => u >= seen.next && !known.has(u));
           }
+          // Mail that an older version skipped (imap/gapCheck.ts), or that this PC lost sight of.
+          if (!unseen && mb.exists > 0 && seen?.here && seen.here.from < seen.next) {
+            const { from, uids } = seen.here;
+            const old = await c.search({ uid: `${from}:${seen.next - 1}` }, { uid: true });
+            this.host.requireOk(c, old, 'request');
+            const known = uidsOf(uids);
+            unseen = (old || []).some((u) => u >= from && u < seen.next && !known.has(u));
+          }
           await c.mailboxClose();
           if (unseen) throw no('The folder was not deleted, because it holds mail that you have not seen here yet.');
         }
@@ -608,7 +626,10 @@ export class FolderOps {
         const all = await c.search({ all: true }, { uid: true });
         this.host.requireOk(c, all, 'request');
         const hidden = new Set(mine);
-        const uids = (all || []).filter((u) => next == null || u < next || hidden.has(u));
+        // Neither does mail go that the user took out before, when the server refused that move: it is shown again.
+        const emptied = new Set(op.p.ids);
+        const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0 && !emptied.has(r.id)).map((r) => r.uid));
+        const uids = (all || []).filter((u) => hidden.has(u) || ((next == null || u < next) && !shown.has(u)));
         for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),

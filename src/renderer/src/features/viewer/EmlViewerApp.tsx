@@ -19,6 +19,7 @@ import { printOpenMessage } from '../../lib/print';
 import { matchShortcut, isTypingTarget } from '../../lib/shortcuts';
 import { toastError } from '../../store/toasts';
 import { AppLogo } from '../../components/AppLogo';
+import { MiddleEllipsis } from '../../components/MiddleEllipsis';
 
 type Load = { status: 'loading' } | { status: 'error'; error: AppError } | { status: 'ready'; message: EmlMessage };
 
@@ -33,17 +34,6 @@ function useAfter(ms: number, active: boolean): boolean {
     return () => clearTimeout(h);
   }, [ms, active]);
   return active && late;
-}
-
-/** A file name with the end kept visible: the start shrinks with "..." and the last characters (with the extension) stay. */
-export function MiddleEllipsis({ text, tail = 10 }: { text: string; tail?: number }) {
-  const cut = text.length > tail * 2 ? text.length - tail : 0;
-  return (
-    <span className="mid">
-      <span className="mid-head">{cut ? text.slice(0, cut) : text}</span>
-      {cut ? <span className="mid-tail">{text.slice(cut)}</span> : null}
-    </span>
-  );
 }
 
 /** Placeholder shapes of a message while it loads: header lines and some body lines. */

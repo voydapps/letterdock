@@ -25,11 +25,17 @@ import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
 import { readListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
+import { displayFileName } from '../../shared/fileName';
+import { markFromInternet } from '../../shared/zoneMark';
 
 export const MAX_DISPLAY_BYTES = 25 * 1024 * 1024;
 const deflate = promisify(deflateCb);
 const inflate = promisify(inflateCb);
 const MAX_CID_BYTES = 2 * 1024 * 1024;
+
+/** Attachment files on disk carry the Windows "from the internet" mark, also when an old cached file is used again. */
+const markCached = (path: string) => markFromInternet(path, (p, text) => writeFile(p, text), process.platform === 'win32');
+
 // Keep `cid:` image references in the HTML (served via attachments.cidData) instead of letting
 // mailparser inline every image as a data: URI.
 const PARSER_OPTIONS = { skipImageLinks: true };
@@ -123,7 +129,9 @@ export class MessageService {
       references: extra.references,
       html: body?.html ?? null,
       text: body?.text ?? null,
-      attachments: this.ctx.messages.attachments(row.id),
+      attachments: this.ctx.messages
+        .attachments(row.id)
+        .map((a) => (a.filename === null ? a : { ...a, filename: displayFileName(a.filename) || null })),
       hasRemoteImages: hasRemoteImages(body?.html ?? null),
       senderImagesAllowed: this.ctx.messages.senderImagesAllowed(row.from_addr),
       truncated,
@@ -343,6 +351,7 @@ export class MessageService {
         cachedPath = join(attDir, `${index}_${safeFileName(a.filename, 'inline')}`);
         await mkdir(attDir, { recursive: true });
         await writeFile(cachedPath, a.content);
+        await markCached(cachedPath);
       }
       atts.push({
         partId: String(index),
@@ -425,6 +434,7 @@ export class MessageService {
     if (att.cached_path) {
       try {
         const st = await stat(att.cached_path);
+        await markCached(att.cached_path);
         return {
           path: att.cached_path,
           filename,
@@ -444,6 +454,7 @@ export class MessageService {
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);
     await writeFile(path, found.content);
+    await markCached(path);
     this.ctx.messages.setAttachmentPath(att.id, path);
     return {
       path,

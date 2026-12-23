@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Account, AppError, AttachmentInfo, MessageBody, MessageHeader } from '../../../../shared/ipc';
-import { isExecutableName } from '../../../../shared/safety';
+import { displayFileName, fileRisk } from '../../../../shared/fileName';
+import { windowsExtension } from '../../../../shared/attachmentTypes';
 import { Icon } from '../../components/Icon';
+import { MiddleEllipsis } from '../../components/MiddleEllipsis';
 import {
   AccountBadge,
   Banner,
@@ -1371,9 +1373,10 @@ function Attachments({ list }: { list: AttachmentInfo[] }) {
 function AttachmentChip({ a }: { a: AttachmentInfo }) {
   const file = useFileMode();
   const [busy, setBusy] = useState(false);
-  const name = a.filename ?? 'attachment';
+  const name = displayFileName(a.filename ?? '') || 'attachment';
   const kind = fileKind(a.filename, a.contentType);
-  const risky = isExecutableName(name);
+  // Only for the icon and the label: main decides again, from the real file, before anything opens.
+  const risky = fileRisk(name) === 'warn';
   const open = async () => {
     setBusy(true);
     try {
@@ -1416,13 +1419,13 @@ function AttachmentChip({ a }: { a: AttachmentInfo }) {
         type="button"
         style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, textAlign: 'left', height: '100%' }}
         onClick={() => void (file ? save() : open())}
-        aria-label={`${file ? 'Save' : 'Open'} ${name}, ${fileSize(a.size)}${risky ? ', this type of file can run programs' : ''}`}
+        aria-label={`${file ? 'Save' : 'Open'} ${name}, ${fileSize(a.size)}${risky ? ', this type of file can harm your PC' : ''}`}
       >
         <span className={`ft ${risky ? 'risk' : kind.cls}`}>
           {busy ? <i className="spin" /> : risky ? <Icon name="warn" /> : kind.label}
         </span>
         <span className="tx">
-          <div className="n" title={name}>{name}</div>
+          <div className="n" title={name}><MiddleEllipsis text={name} tail={Math.min(12, windowsExtension(name).length + 4)} /></div>
           <div className="z">{fileSize(a.size)}</div>
         </span>
       </button>

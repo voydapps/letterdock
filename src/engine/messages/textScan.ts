@@ -185,9 +185,9 @@ export function stripCss(src: string): string {
   return cutOpenRule(stripRules(cutOpenAtRule(stripAtRules(src))));
 }
 
-const IMAGE_MARK = /\[\s*(?:image|img|inline image|cid)\b/gi;
+const IMAGE_MARK = /\[\s*(?:(?:image|img|inline image|cid)\b|data:[a-z]+\/)/gi;
 
-/** "[image: logo]", "[cid:part1@x]" become a space. Marks without "]" stay (the caller handles them). */
+/** "[image: logo]", "[cid:part1@x]", "[data:image/png;base64,...]" become a space. Marks without "]" stay (the caller handles them). */
 export function replaceImageMarks(s: string): string {
   if (!s.includes('[')) return s;
   let out = '';

@@ -8,9 +8,6 @@ import { simpleParser, type AddressObject, type EmailAddress } from 'mailparser'
 
 export const PARSE_WORKER_ROLE = 'letterdock-parse-mail';
 
-/** HTML longer than this gets no plain-text version from mailparser (the HTML itself is kept). */
-const MAX_HTML_TO_TEXT_CHARS = 2 * 1024 * 1024;
-
 /**
  * Elements nested deeper than this are not shown as HTML. Browsers flatten everything below 512
  * levels anyway, and long reply chains stay far below it.
@@ -37,6 +34,7 @@ export interface ParsedSource {
   bcc: EmailAddress[];
   replyTo: EmailAddress[];
   html: string | null;
+  /** The real text/plain part(s) of the mail. Null when it only has HTML: never text made from the HTML. */
   text: string | null;
   /** The HTML is nested deeper than MAX_HTML_DEPTH: show text instead. */
   tooDeep: boolean;
@@ -89,7 +87,9 @@ export async function parseSource(source: Uint8Array): Promise<ParsedSource> {
     // Keep `cid:` picture references in the HTML (served via attachments.cidData) instead of letting
     // mailparser put every picture into the HTML as a data: URI.
     skipImageLinks: true,
-    maxHtmlLengthToParse: MAX_HTML_TO_TEXT_CHARS,
+    // mailparser's own text from HTML has headings in capitals and "[picture address]" marks. Everything
+    // that needs text from HTML makes its own (bodyUtils.stripHtml, mime.htmlToPlain).
+    skipHtmlToText: true,
   });
   const html = typeof p.html === 'string' ? p.html : null;
   const date = p.date?.getTime();
@@ -105,7 +105,7 @@ export async function parseSource(source: Uint8Array): Promise<ParsedSource> {
     bcc: people(p.bcc),
     replyTo: people(p.replyTo),
     html,
-    text: p.text ?? null,
+    text: html !== null && !p.text?.trim() ? null : (p.text ?? null),
     tooDeep: html !== null && isDeeperThan(html, MAX_HTML_DEPTH),
     attachments: p.attachments.map((a) => ({
       cid: a.cid ?? null,

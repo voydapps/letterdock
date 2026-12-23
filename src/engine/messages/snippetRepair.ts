@@ -1,16 +1,21 @@
-// (v3 keys: the repair runs again since 0.6.17, for previews that start with a web address. v2: 0.6.16.)
-// One-time repair of list snippets that show code (Mailjet / MJML JSON, CSS, comments) instead of text.
-// Mail whose body was never downloaded is reset by migration 016 (the snippet backfill fetches it
-// again on the next sync). This job fixes the mail whose body IS stored: it builds the snippet again
-// from the stored text/HTML with the fixed cleaning. Small batches with a pause, so a 50k mailbox
-// is never blocked; progress is kept in the kv table, so a restart continues where it stopped.
+// One-time repair of the list snippets of downloaded mail. It builds the snippet again from the stored
+// body, with the same rules as for new mail: the real text part, else our own text from the HTML.
+//   v2 (0.6.16), v3 (0.6.17): snippets that show code or start with a web address.
+//   v4: opening a mail replaced a good snippet by one from the parser's text ("BIG NEWS [data:image/png...").
+// Mail whose body was never downloaded has its snippet from the header sync (or from migrations 016-018).
+// Works for a few milliseconds at a time with a pause in between, so a 50k mailbox is never blocked;
+// progress is kept in the kv table, so a restart continues where it stopped.
+import { promisify } from 'node:util';
+import { inflate as inflateCb } from 'node:zlib';
 import type { EngineContext } from '../context';
-import { makeSnippet } from './bodyUtils';
+import { isGeneratedText, makeSnippet } from './bodyUtils';
 
-const CHUNK = 100;
+const inflate = promisify(inflateCb);
+const PAGE = 50;
+const WORK_MS = 20;
 const PAUSE_MS = 15;
-const KEY = 'snippet_repair_id_v3';
-const DONE = 'snippet_repair_done_v3';
+const KEY = 'snippet_repair_id_v4';
+const DONE = 'snippet_repair_done_v4';
 
 function getKv(ctx: EngineContext, key: string): string | null {
   const r = ctx.db.prepare('SELECT v FROM kv WHERE k = ?').get(key) as { v: string } | undefined;
@@ -23,8 +28,8 @@ function setKv(ctx: EngineContext, key: string, value: string): void {
 }
 
 export class SnippetRepair {
-  private timer: ReturnType<typeof setTimeout> | null = null;
   private stopped = false;
+  private wake: (() => void) | null = null;
   private finished: Promise<void> = Promise.resolve();
 
   constructor(private readonly ctx: EngineContext) {}
@@ -32,37 +37,63 @@ export class SnippetRepair {
   start(): void {
     this.stopped = false;
     if (getKv(this.ctx, DONE) === '1') return;
-    this.finished = new Promise<void>((resolve) => {
-      const step = () => {
-        this.timer = null;
-        if (this.stopped) return resolve();
-        try {
-          const after = Number(getKv(this.ctx, KEY) ?? '0');
-          const rows = this.ctx.messages.brokenCachedSnippets(after, CHUNK);
-          if (rows.length === 0) {
-            setKv(this.ctx, DONE, '1');
-            return resolve();
-          }
-          const fixed: { id: number; snippet: string }[] = [];
-          for (const r of rows) {
-            // Written before the work: if this message stops the engine, the next start goes on after it.
-            setKv(this.ctx, KEY, String(r.id));
-            fixed.push({ id: r.id, snippet: makeSnippet(r.text, r.html) });
-          }
-          this.ctx.messages.rewriteSnippets(fixed);
-          this.ctx.hub.changed({
-            folderIds: [...new Set(rows.map((r) => r.folderId))],
-            updated: rows.map((r) => r.id),
-          });
-        } catch (e) {
-          this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snippet repair failed');
-          return resolve();
+    this.finished = this.run().catch((e: unknown) => {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snippet repair failed');
+    });
+  }
+
+  private async run(): Promise<void> {
+    await this.pause(0);
+    while (!this.stopped) {
+      const rows = this.ctx.messages.snippetRepairRows(Number(getKv(this.ctx, KEY) ?? '0'), PAGE);
+      if (rows.length === 0) {
+        setKv(this.ctx, DONE, '1');
+        return;
+      }
+      let since = performance.now();
+      let changed: { id: number; folderId: number }[] = [];
+      const tell = (): void => {
+        if (changed.length > 0) {
+          this.ctx.hub.changed({ folderIds: [...new Set(changed.map((c) => c.folderId))], updated: changed.map((c) => c.id) });
         }
-        this.timer = setTimeout(step, PAUSE_MS);
-        this.timer.unref?.();
+        changed = [];
       };
-      this.timer = setTimeout(step, 0);
-      this.timer.unref?.();
+      for (const r of rows) {
+        const body = this.ctx.messages.getBody(r.id);
+        // The raw source tells whether the stored text is a part of the mail.
+        const z = body?.html && body.text?.trim() ? this.ctx.messages.getRawZ(r.id) : null;
+        const source = z ? await inflate(z).catch(() => null) : null;
+        if (this.stopped) return; // the database may be closed; the next start goes on with this message
+        // Written before the work: if this message stops the engine, the next start goes on after it.
+        setKv(this.ctx, KEY, String(r.id));
+        if (body) {
+          const own = body.html && body.text?.trim() && isGeneratedText(body.text, body.html, source) ? null : body.text;
+          const snippet = makeSnippet(own, body.html);
+          if (snippet !== r.snippet) {
+            this.ctx.messages.rewriteSnippets([{ id: r.id, snippet }]);
+            changed.push({ id: r.id, folderId: r.folderId });
+          }
+        }
+        if (performance.now() - since >= WORK_MS) {
+          tell();
+          await this.pause(PAUSE_MS);
+          if (this.stopped) return;
+          since = performance.now();
+        }
+      }
+      tell();
+      await this.pause(PAUSE_MS);
+    }
+  }
+
+  private pause(ms: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const t = setTimeout(resolve, ms);
+      t.unref?.();
+      this.wake = () => {
+        clearTimeout(t);
+        resolve();
+      };
     });
   }
 
@@ -73,7 +104,6 @@ export class SnippetRepair {
 
   stop(): void {
     this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
-    this.timer = null;
+    this.wake?.();
   }
 }

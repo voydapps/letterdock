@@ -148,7 +148,7 @@ describe('migration 018 and repair v3', () => {
       (db.prepare('SELECT snippet FROM message WHERE id=?').get(id) as { snippet: string }).snippet;
     expect(snip(added[0])).toBe(TEXT);
     expect(snip(added[1])).toBe('Hello there');
-    expect(db.prepare("SELECT v FROM kv WHERE k='snippet_repair_done_v3'").get()).toEqual({
+    expect(db.prepare("SELECT v FROM kv WHERE k='snippet_repair_done_v4'").get()).toEqual({
       v: '1',
     });
   });

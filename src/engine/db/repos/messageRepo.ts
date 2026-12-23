@@ -439,27 +439,25 @@ export class MessageRepo {
   }
 
   /**
-   * Downloaded messages (id > afterId) whose stored list snippet looks like code (see
-   * BROKEN_SNIPPET_LIKE), with the body they were made from. For the SnippetRepair job.
+   * Downloaded messages (id > afterId) whose list snippet may be wrong: all with HTML (their snippet may
+   * come from text that the parser made), and the ones that look like code (see BROKEN_SNIPPET_LIKE).
+   * For the SnippetRepair job, which loads the bodies one by one.
    */
-  brokenCachedSnippets(
-    afterId: number,
-    limit: number,
-  ): { id: number; folderId: number; text: string | null; html: string | null }[] {
+  snippetRepairRows(afterId: number, limit: number): { id: number; folderId: number; snippet: string }[] {
     const cond = BROKEN_SNIPPET_LIKE.map(() => 'm.snippet LIKE ?').join(' OR ');
     return (
       this.db
         .prepare(
-          `SELECT m.id AS id, m.folder_id AS folderId, b.text_plain AS text, b.html AS html
+          `SELECT m.id AS id, m.folder_id AS folderId, m.snippet AS snippet
              FROM message m JOIN body b ON b.message_pk = m.id
-            WHERE m.id > ? AND m.body_state = 'cached' AND m.snippet <> '' AND ((${cond}) OR ${LEADING_URL_SQL})
+            WHERE m.id > ? AND m.body_state = 'cached'
+              AND (b.html IS NOT NULL OR (m.snippet <> '' AND ((${cond}) OR ${LEADING_URL_SQL})))
             ORDER BY m.id LIMIT ?`,
         )
         .all(afterId, ...BROKEN_SNIPPET_LIKE, limit) as {
         id: number;
         folderId: number;
-        text: string | null;
-        html: string | null;
+        snippet: string;
       }[]
     );
   }

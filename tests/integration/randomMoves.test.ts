@@ -5,7 +5,7 @@
 //   - no mail disappears from the server without an order to delete it for good, and none is there twice;
 //   - undo and the History report only what is true on the server;
 //   - at the end this PC and the server show the same.
-import { afterEach, expect, it } from 'vitest';
+import { afterAll, afterEach, expect, it } from 'vitest';
 import { gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
 import type { GapHost } from '../../src/engine/imap/gapRunner';
 import type { ApplyActionRes, CleanupLogRes, SelectionSnapshot, UndoRes } from '../../src/shared/ipc';
@@ -19,12 +19,19 @@ const STEPS = 14;
 let server: FakeImapServer | null = null;
 let h: Harness | null = null;
 let phone: ReturnType<typeof setInterval> | null = null;
+/** How often the two rare things really happened. */
+const ran = { rescued: 0, waited: 0 };
 afterEach(async () => {
   if (phone) clearInterval(phone);
   phone = null;
   await h?.cleanup();
   await server?.close().catch(() => undefined);
   h = server = null;
+});
+
+afterAll(() => {
+  if (process.env['RANDOM_COUNT']) process.stderr.write(`random moves: ${JSON.stringify(ran)}\n`);
+  if (SEEDS >= 24) expect(Math.min(ran.rescued, ran.waited)).toBeGreaterThan(0);
 });
 
 interface Mail {
@@ -167,16 +174,60 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     // A flag that the phone set in the meantime keeps a mail, so it is not known yet which ones go.
     moved(gone, null, end.undoToken);
   };
+  /** The user empties `p`. What he sees in another folder is not emptied, wherever the server has it at the moment. */
+  const empty = (p: string): { done: Promise<unknown>; waits: boolean } => {
+    const out = new Set(visible(['Archive', TRASH, 'Junk'].filter((x) => x !== p)).map((m) => m.name));
+    for (const name of [...rows(p).map((m) => m.subject), ...on(p).map((m) => m.name)]) {
+      if (!out.has(name)) Object.assign(mails.get(name)!, { chosen: true, mayDie: true, at: null });
+    }
+    const before = engine.actions.queue.folderOps(acc).length;
+    const done = call('folders.empty', { folderId: row(p)!.id }).catch(() => undefined);
+    const waits = engine.actions.queue.folderOps(acc).length === before;
+    say(`empty ${p} (${rows(p).map((m) => m.subject.slice(5)).join(',')})${waits ? ', it waits' : ''}`);
+    return { done, waits };
+  };
+  const moveTo = async (list: { id: number; name: string; path: string }[], dest: string) => {
+    const mine = list.filter((m) => m.path !== dest);
+    if (mine.length === 0) return;
+    const r = await call<ApplyActionRes>('messages.apply', { messageIds: mine.map((m) => m.id), action: { type: 'move', destFolderId: row(dest)!.id } });
+    const ok = new Set(r.succeeded);
+    say(`move ${mine.map((m) => m.name.slice(5)).join(',')} to ${dest}${r.failed.length > 0 ? ` (${r.failed.length} failed)` : ''}`);
+    moved(mine.filter((m) => ok.has(m.id)), dest, r.undoToken);
+  };
+  const rubbish = () => pick([TRASH, TRASH, ...(all ? [] : ['Junk'])]);
   const actions: [number, () => Promise<unknown>][] = [
     [4, async () => {
       const list = some(visible(), 0.25);
-      const dest = pick(['Projects', 'Shopping', 'INBOX', TRASH, 'Archive', ...(all ? [] : ['Junk'])].filter((p) => row(p)));
-      const mine = list.filter((m) => m.path !== dest);
-      if (mine.length === 0) return;
-      const r = await call<ApplyActionRes>('messages.apply', { messageIds: mine.map((m) => m.id), action: { type: 'move', destFolderId: row(dest)!.id } });
-      const ok = new Set(r.succeeded);
-      say(`move ${mine.map((m) => m.name.slice(5)).join(',')} to ${dest}${r.failed.length > 0 ? ` (${r.failed.length} failed)` : ''}`);
-      moved(mine.filter((m) => ok.has(m.id)), dest, r.undoToken);
+      await moveTo(list, pick(['Projects', 'Shopping', 'INBOX', TRASH, 'Archive', ...(all ? [] : ['Junk'])].filter((p) => row(p))));
+    }],
+    [2, async () => {
+      // Mail is taken out of Trash or Spam, the folder is emptied, and the mail is moved again.
+      const p = rubbish();
+      if (rows(p).length === 0) await moveTo(some(visible(), 0.4), p);
+      if (online && rnd() < 0.7) await engine.actions.flush(acc);
+      if (online && rnd() < 0.6) await net(false);
+      const names = new Set(some(rows(p), 0.6).map((m) => m.subject));
+      if (names.size === 0) return;
+      const mine = (path: string) => rows(path).filter((m) => names.has(m.subject)).map((m) => ({ id: m.id, name: m.subject, path }));
+      const first = pick(['INBOX', 'Projects']);
+      await moveTo(mine(p), first);
+      for (const m of mine(first)) mails.get(m.name)!.mayDie = false;
+      const { done } = empty(p);
+      if (rnd() < 0.5) await done;
+      if (rnd() < 0.8) await moveTo(some(mine(first), 0.7), pick(['INBOX', 'Projects', 'Archive', p].filter((x) => row(x) && x !== first)));
+      ran.rescued++;
+      await done;
+    }],
+    [2, async () => {
+      // Mail is deleted right after the user pressed Empty, while the server is at work on something else.
+      const p = rubbish();
+      if (!online && rnd() < 0.7) await net(true);
+      const other = pick(visible());
+      if (other) await call('messages.apply', { messageIds: [other.id], action: { type: 'markRead', read: rnd() < 0.5 } });
+      const { done, waits } = empty(p);
+      if (waits) ran.waited++;
+      await moveTo(some(visible(), 0.2), p);
+      await done;
     }],
     [2, clean],
     [1, async () => {
@@ -243,8 +294,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       srv.rejectNext([kind === 'noMove' ? 'UID COPY' : 'UID MOVE'], { times: 1 + Math.floor(rnd() * 3), text: 'No.', ...(code ? { code } : {}) });
     }],
     [2, async () => {
-      const p = pick([TRASH, TRASH, ...(all ? [] : ['Junk'])]);
-      const f = row(p)!;
+      const p = rubbish();
       if (rnd() < 0.5) {
         // Right behind moves into it that did not run yet.
         if (online) await net(false);
@@ -254,19 +304,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
         say(`offline, ${list.map((m) => m.name.slice(5)).join(',')} to ${p}${refuses ? ', the server will say no' : ''}`);
         if (refuses) srv.rejectNext([kind === 'noMove' ? 'UID COPY' : 'UID MOVE'], { times: 2, text: 'No.' });
       }
-      // What the user sees in another folder is not emptied, wherever the server has it at the moment.
-      const choose = () => {
-        const out = new Set(visible(['Archive', TRASH, 'Junk'].filter((x) => x !== p)).map((m) => m.name));
-        for (const name of [...rows(p).map((m) => m.subject), ...on(p).map((m) => m.name)]) {
-          if (!out.has(name)) Object.assign(mails.get(name)!, { chosen: true, mayDie: true, at: null });
-        }
-      };
-      choose();
-      say(`empty ${p} (${rows(p).map((m) => m.subject.slice(5)).join(',')})`);
-      const before = engine.actions.queue.folderOps(acc).length;
-      const done = call('folders.empty', { folderId: f.id }).catch(() => undefined);
-      for (let i = 0; i < 20 && engine.actions.queue.folderOps(acc).length === before; i++) await new Promise((res) => setTimeout(res, 1)).then(choose);
-      await done;
+      await empty(p).done;
     }],
     [2, async () => {
       const p = pick(paths().filter((x) => x !== all));

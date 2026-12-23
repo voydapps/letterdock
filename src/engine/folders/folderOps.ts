@@ -170,6 +170,15 @@ export class FolderOps {
     }
   }
 
+  /** There is mail that the user cannot know. */
+  holdsNew(): AppException {
+    return new AppException(
+      NOT_EMPTY.code,
+      'The folder was not deleted, because it holds mail that you have not seen here yet. Open it to look, then try again. If you see no new mail there, delete it on the website of your mail provider.',
+      { details: NOT_EMPTY.details },
+    );
+  }
+
   /** A mail could not be moved out of the folder: deleting it would delete that mail for good. */
   cannotLeave(): AppException {
     return new AppException(NOT_EMPTY.code, 'The folder was not deleted, because a message in it could not be moved out.', { details: NOT_EMPTY.details });
@@ -356,7 +365,8 @@ export class FolderOps {
    * Empty (Trash / Junk): hide every row at once (a sync must not bring them back) and queue one op
    * that deletes the folder content on the server. Moves into the folder that are still waiting
    * stay in the queue before the op, so they are sent first and then deleted with the rest.
-   * `keep`: the user had moved these out, and the server did not take them. They stay, and they are shown.
+   * `keep`: the user had moved these out, and the server did not take them, or they came here after he said "empty".
+   * They stay, and they are shown.
    */
   emptyLocal(row: FolderRow, keep: ReadonlySet<MessageId>): number {
     const accountId = row.account_id;
@@ -743,7 +753,7 @@ export class FolderOps {
               );
             }
             if (!seen || !here || Number(uidValidity) !== seen.uv || (await this.holdsUnseen(c, { ...seen, here }, uidNext))) {
-              throw no(NOT_EMPTY, 'The folder was not deleted, because it holds mail that you have not seen here yet. Open it to look, then try again. If you see no new mail there, delete it on the website of your mail provider.');
+              throw this.holdsNew();
             }
           }
           await c.mailboxClose();
@@ -809,8 +819,16 @@ export class FolderOps {
         const hidden = new Set(this.stillHidden(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid));
         // Neither does mail go that is shown here: the user took it out before, and the server refused that move.
         const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0).map((r) => r.uid));
+        // Nor mail that he took out, and the server has it here until that move runs. Its number is not known: then
+        // nobody can tell it from old mail, and only what was hidden goes.
+        let known = next != null;
+        for (const { p } of this.queue.moveOps()) {
+          if (p.srcPath !== undefined || p.srcFolderId !== row.id) continue;
+          if (p.origUid === null || p.srcUv !== Number(mb.uidValidity)) known = false;
+          else shown.add(p.origUid);
+        }
         // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
-        const uids = (all || []).filter((u) => hidden.has(u) || (next != null && u < next && !shown.has(u)));
+        const uids = (all || []).filter((u) => hidden.has(u) || (known && u < next! && !shown.has(u)));
         for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),

@@ -456,6 +456,39 @@ it('the limit over all accounts holds, also when a new job comes at the moment a
   (await sem.acquire())(); // no place got lost
 });
 
+it('the limit over all accounts: other jobs leave the last places to the user', async () => {
+  const sem = new Semaphore(4, 2);
+  let others = 0;
+  const free: (() => void)[] = [];
+  for (let i = 0; i < 5; i++) void sem.acquire().then((r) => (others++, free.push(r)));
+  await quiet(5);
+  expect(others).toBe(2);
+  const got = await Promise.race([Promise.all([sem.acquire(true), sem.acquire(true)]), quiet(50).then(() => null)]);
+  expect(got).not.toBeNull();
+  got!.forEach((r) => r());
+  await quiet(5);
+  expect(others).toBe(2); // the places of the user stay free
+  free.shift()!();
+  await quiet(5);
+  expect(others).toBe(3);
+});
+
+it('other accounts use all places for hanging jobs, and syncs of this one wait for a place: a click goes first', async () => {
+  const sem = new Semaphore(3, 1);
+  const others = [await sem.acquire(), await sem.acquire()];
+  const pool = new WorkPool(async () => ({ usable: true, close: () => undefined, logout: async () => undefined }) as unknown as ImapFlow, () => 2, sem);
+  const done: string[] = [];
+  const syncs = ['sync 1', 'sync 2'].map((n) => pool.run('sync', async () => void done.push(n)));
+  await quiet(5);
+  const clicks = ['click 1', 'click 2'].map((n) => pool.run('user', async () => void done.push(n)));
+  await Promise.race([Promise.all(clicks), quiet(200)]);
+  expect(done).toEqual(['click 1', 'click 2']);
+  others.forEach((r) => r());
+  await Promise.all(syncs); // they had to wait, and are not lost
+  expect(done.slice(2)).toEqual(['sync 1', 'sync 2']);
+  await pool.close();
+});
+
 it('the limit over all accounts: a job of a user goes before the ones that waited longer', async () => {
   const sem = new Semaphore(1);
   const release = await sem.acquire();

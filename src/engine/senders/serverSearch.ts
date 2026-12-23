@@ -50,7 +50,7 @@ export class ServerSearch {
           if (ctl.cancelled) break;
           try {
             const session = this.sessions.get(id);
-            const r = await session.run('user', (c) => this.searchFolder(c, f, wanted, SERVER_MAX - found, ctl));
+            const r = await session.read((c) => this.searchFolder(c, f, wanted, SERVER_MAX - found, ctl));
             found += r.found;
             more ||= r.more;
             error ??= r.error;

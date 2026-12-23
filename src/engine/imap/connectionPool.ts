@@ -147,19 +147,49 @@ export class Semaphore {
   /** Jobs that a user waits for: they go before the others. */
   private urgent: (() => void)[] = [];
   private used = 0;
-  constructor(private readonly max: number) {}
+  /** `forUser`: this many places are only for jobs that a user waits for. */
+  constructor(
+    private readonly max: number,
+    private readonly forUser = 0,
+  ) {}
 
-  async acquire(urgent = false): Promise<() => void> {
-    if (this.used < this.max) this.used++;
-    else await new Promise<void>((res) => (urgent ? this.urgent : this.waiters).push(res));
+  /** Gives the free places away, to the user first. (At once: a new job must not take one in between.) */
+  private serve(): void {
+    while (this.urgent.length > 0 && this.used < this.max) {
+      this.used++;
+      this.urgent.shift()!();
+    }
+    while (this.waiters.length > 0 && this.used < this.max - this.forUser) {
+      this.used++;
+      this.waiters.shift()!();
+    }
+  }
+
+  /** `turn.hurry` is there while the request waits behind the urgent ones, and makes it one of them. */
+  async acquire(urgent = false, turn: { hurry?: () => void } = {}): Promise<() => void> {
+    await new Promise<void>((res) => {
+      const go = () => {
+        delete turn.hurry;
+        res();
+      };
+      if (urgent) this.urgent.push(go);
+      else {
+        this.waiters.push(go);
+        turn.hurry = () => {
+          delete turn.hurry;
+          this.waiters.splice(this.waiters.indexOf(go), 1);
+          this.urgent.push(go);
+          this.serve();
+        };
+      }
+      this.serve();
+    });
     let released = false;
     return () => {
       if (released) return;
       released = true;
-      // The next one takes over the place. (Free for a moment, somebody else could take it as well.)
-      const next = this.urgent.shift() ?? this.waiters.shift();
-      if (next) next();
-      else this.used--;
+      this.used--;
+      this.serve();
     };
   }
 }
@@ -234,6 +264,11 @@ export class WorkPool {
   /** Ends the jobs that wait for one of the two (`dropAll`, `close`). */
   private cuts = new Set<() => void>();
   private drops = 0;
+  /** Jobs that wait for a place in the limit over all accounts. */
+  private turns = new Set<{ job: Job; hurry?: () => void }>();
+  /** The running jobs: their connection, and since when it gives nothing. */
+  private running = new Map<Job, { client: ImapFlow; bytes: number; at: number; asked: boolean }>();
+  private lookTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the user opened something last. */
   private userAt = -Infinity;
 
@@ -251,6 +286,8 @@ export class WorkPool {
     private readonly keepMs = 0,
     /** A background job that runs longer than this does not hold up the others any more. */
     private readonly backgroundLongMs = DEFAULT_TIMINGS.backgroundLongMs,
+    /** The user waits, and a connection gives nothing for this long: `ask` whether the line is dead. */
+    private readonly quiet: { ms: number; ask: () => void } = { ms: DEFAULT_TIMINGS.openSilenceMs, ask: () => undefined },
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -264,6 +301,9 @@ export class WorkPool {
         reject,
       });
       this.pump();
+      if (priority !== 'user') return;
+      this.takeTurn();
+      if (this.queues.user.length > 0) this.look();
     });
   }
 
@@ -307,6 +347,41 @@ export class WorkPool {
     return { priority: 'sync', since: performance.now(), run: async () => undefined, resolve: nothing, reject: nothing };
   }
 
+  /** A click has no place, but another job here only waits for other accounts: the click goes in its turn. */
+  private takeTurn(): void {
+    const turn = [...this.turns].reverse().find((t) => t.hurry); // (the last one: the others keep their order)
+    const job = turn && this.queues.user.shift();
+    if (!job) return;
+    this.queues[turn.job.priority].unshift(turn.job);
+    this.background.delete(turn.job);
+    turn.job = job;
+    turn.hurry!();
+  }
+
+  /** Looks at the running jobs now and then, for the user who waits (see `quiet`). */
+  private look(): void {
+    if (this.lookTimer) clearTimeout(this.lookTimer);
+    this.lookTimer = null;
+    if (this.closed || this.running.size === 0) return;
+    const now = performance.now();
+    for (const r of this.running.values()) {
+      const bytes = r.client.stats?.().received ?? 0;
+      if (bytes !== r.bytes) Object.assign(r, { bytes, at: now, asked: false });
+    }
+    const quiet = [...this.running].filter(([, r]) => now - r.at >= this.quiet.ms);
+    const queued = this.queues.user.length > 0;
+    // A click has no place: a background job that hangs gives its own back. (They only read, and are done again later.)
+    if (queued && this.active >= this.maxSize()) {
+      const hangs = quiet.find(([job]) => job.priority === 'background');
+      if (hangs) this.discard(hangs[1].client);
+    }
+    // Silence alone proves nothing, a search may take long. The main connection tells whether the line is dead.
+    const ask = queued || [...this.running.keys()].some((job) => job.priority === 'user') ? quiet.filter(([, r]) => !r.asked) : [];
+    for (const [, r] of ask) r.asked = true;
+    this.lookTimer = setTimeout(() => this.look(), this.quiet.ms / 5);
+    if (ask.length > 0) this.quiet.ask();
+  }
+
   private pump(): void {
     while (!this.closed && this.active < this.maxSize()) {
       const job = this.next();
@@ -321,8 +396,12 @@ export class WorkPool {
     }
   }
 
-  private async execute(job: Job): Promise<void> {
-    const release = await this.global.acquire(job.priority === 'user');
+  private async execute(first: Job): Promise<void> {
+    const turn: { job: Job; hurry?: () => void } = { job: first };
+    this.turns.add(turn);
+    const release = await this.global.acquire(first.priority === 'user', turn);
+    this.turns.delete(turn);
+    const job = turn.job;
     let client: ImapFlow | null = null;
     const got = performance.now();
     try {
@@ -342,6 +421,8 @@ export class WorkPool {
       if (this.closed) throw poolClosed(); // closed while connecting: do not start work
       this.busy.add(client);
       jobStarts.set(client, { queueMs: got - job.since, connectMs: performance.now() - got, newConnection });
+      this.running.set(job, { client, bytes: client.stats?.().received ?? 0, at: performance.now(), asked: false });
+      if (!this.lookTimer) this.look();
       const result = await job.run(client);
       job.resolve(result);
       this.giveBack(client);
@@ -354,6 +435,7 @@ export class WorkPool {
       job.reject(e);
     } finally {
       if (client) this.busy.delete(client);
+      this.running.delete(job);
       release();
       this.active--;
       this.background.delete(job);
@@ -571,6 +653,7 @@ export class WorkPool {
   async close(): Promise<void> {
     this.closed = true;
     if (this.backgroundTimer) clearTimeout(this.backgroundTimer);
+    if (this.lookTimer) clearTimeout(this.lookTimer);
     for (const p of PRIORITY_ORDER) {
       for (const j of this.queues[p].splice(0)) j.reject(poolClosed());
     }

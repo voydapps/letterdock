@@ -319,7 +319,7 @@ export class SearchService {
         }
         for (const folder of this.foldersToSearch(a.id, q)) {
           try {
-            const res = await session.run('user', (c) => this.searchFolder(c, folder, criteria));
+            const res = await session.read((c) => this.searchFolder(c, folder, criteria));
             found.push(...res.ids);
             added += res.added.length;
             addedIds.push(...res.added);

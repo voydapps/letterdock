@@ -1,8 +1,9 @@
 // Opening a message: a dead connection does not keep the user waiting, and a slow open explains itself in the log.
 import net from 'node:net';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { MessageBody } from '../../src/shared/ipc';
 import type { Logger } from '../../src/engine/logger';
+import type { Semaphore } from '../../src/engine/imap/connectionPool';
 import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 
@@ -204,4 +205,130 @@ it('an open that fails late is logged too', async () => {
   expect(await opening).toBe('failed');
   expect(slow()[0]!.data.failed).toBeTruthy();
   held.release();
+});
+
+describe('a job of the user, and a connection that dies or hangs meanwhile', () => {
+  const FAST = { ...QUICK, workRest: { afterMs: 10_000, checkMs: 300, graceMs: 600 }, aliveTimeoutMs: 500, backgroundLongMs: 200, lostRetryMs: 50, workSilenceMs: 20_000 };
+  const session = () => h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId);
+  const inbox = () => h.engine.ctx.folders.rowByRole(session().id, 'inbox')!.id;
+  const searches = () => {
+    let n = 0;
+    imap.raw.commandChecks.push((_c, p) => void (/SEARCH/i.test(p.command ?? '') && n++));
+    return () => n;
+  };
+  const JOBS: Record<string, { run: () => Promise<unknown>; ok: (r: unknown) => void }> = {
+    'a search on the server': {
+      run: () => h.engine.handle('search.server', { query: 'Secret' }),
+      ok: (r) => expect((r as { items: unknown[] }).items).toHaveLength(2),
+    },
+    'load more': {
+      run: () => {
+        h.engine.ctx.folders.saveSyncState(inbox(), { oldestSyncedUid: 2, historyComplete: false });
+        return session().loadOlderFor(inbox());
+      },
+      ok: (r) => expect(r).toMatchObject({ reachedStart: true }),
+    },
+    'a click on a folder': { run: () => session().syncFolderById(inbox()), ok: () => undefined },
+  };
+  for (const [name, job] of Object.entries(JOBS)) {
+    it(`${name}: the line dies in the middle`, async () => {
+      await boot({ connTimings: FAST });
+      const held = imap.holdCommands(['UID SEARCH', 'SELECT', 'EXAMINE']);
+      const t0 = Date.now();
+      const running = job.run();
+      await waitFor('asked', () => held.held() >= 1);
+      goSilent();
+      held.release();
+      job.ok(await running);
+      expect(Date.now() - t0).toBeLessThan(6000);
+    });
+
+    it(`${name}: the server closes the connection in the middle`, async () => {
+      await boot({ connTimings: FAST });
+      const asked: string[] = [];
+      imap.raw.commandChecks.push((c, p) => {
+        const command = (p.command ?? '').toUpperCase();
+        if (!['UID SEARCH', 'SELECT', 'EXAMINE'].includes(command)) return;
+        if (asked.push(command) === 1) c.socket?.destroy();
+      });
+      job.ok(await job.run());
+      expect(asked.length).toBeGreaterThan(1); // cut once, then done again
+    });
+  }
+
+  it('a search that only takes long on a live server: asked once, no login, not cut', async () => {
+    await boot({ connTimings: FAST });
+    await session().run('user', (c) => c.noop());
+    const logins = imap.loginCount();
+    const n = searches();
+    await JOBS['a search on the server']!.run();
+    const normal = n();
+    const held = imap.holdCommands(['UID SEARCH']);
+    const running = JOBS['a search on the server']!.run();
+    await waitFor('held', () => held.held() === 1);
+    await quiet(3000); // ten times the limit
+    held.release();
+    JOBS['a search on the server']!.ok(await running);
+    expect([n(), imap.loginCount() - logins]).toEqual([2 * normal, 0]);
+  });
+
+  it('a write is never repeated', async () => {
+    await boot({ connTimings: FAST });
+    let runs = 0;
+    const job = session().run('user', async (c) => {
+      runs++;
+      await c.noop();
+      goSilent();
+      await c.append('INBOX', 'Subject: x\r\n\r\nx');
+    });
+    await expect(job).rejects.toBeTruthy();
+    expect(runs).toBe(1);
+  });
+
+  it('a click does not wait for background jobs that hang, also when both connections have one', async () => {
+    const ids = await boot({ connTimings: FAST });
+    const held = imap.holdCommands(['NOOP']);
+    const jobs = [1, 2].map(() => session().run('background', (c) => c.noop()).catch(() => 'ended'));
+    await waitFor('both hang', () => held.held() === 2);
+    await quiet(600);
+    const t0 = Date.now();
+    expect((await open(ids[0]!)).text).toContain('Hello');
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(imap.connectionCount()).toBeLessThanOrEqual(3);
+    held.release();
+    await Promise.all(jobs);
+  });
+
+  it('a click does not wait when jobs of other accounts use every place they can get', async () => {
+    const ids = await boot({ connTimings: FAST });
+    const all = (h.engine.sessions as unknown as { shared: { semaphore: Semaphore } }).shared.semaphore;
+    const others: (() => void)[] = [];
+    for (let i = 0; i < 20; i++) void all.acquire().then((r) => others.push(r));
+    await quiet(20);
+    expect(others.length).toBeGreaterThan(5);
+    const jobs = [1, 2].map(() => session().run('sync', (c) => c.noop()));
+    const t0 = Date.now();
+    expect((await open(ids[0]!)).text).toContain('Hello');
+    expect(Date.now() - t0).toBeLessThan(1500);
+    while (others.length > 0) {
+      others.shift()!();
+      await quiet(1);
+    }
+    await Promise.all(jobs);
+  });
+
+  it('a click behind two syncs on a dead line works after the reconnect', async () => {
+    const ids = await boot({ connTimings: FAST });
+    const held = imap.holdCommands(['NOOP']);
+    const over = { n: 0 };
+    const jobs = [1, 2].map(() => session().run('sync', (c) => c.noop()).catch(() => undefined).finally(() => over.n++));
+    await waitFor('both hang', () => held.held() === 2);
+    goSilent();
+    held.release();
+    const t0 = Date.now();
+    expect((await open(ids[0]!)).text).toContain('Hello');
+    expect(Date.now() - t0).toBeLessThan(6000);
+    expect(over.n).toBe(2); // (`noop` gives no error when its connection is closed)
+    await Promise.all(jobs);
+  });
 });

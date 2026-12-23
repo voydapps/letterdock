@@ -58,8 +58,9 @@ export interface ConnTimings {
   backgroundLongMs: number;
 
   /**
-   * The server sends nothing for this long while the user waits for a message: it is asked for on a second work
-   * connection too (never more than the limit allows), and the first answer counts.
+   * The server sends nothing for this long while the user waits. A message is asked for on a second work
+   * connection too (never more than the limit allows), and the first answer counts. For anything else the main
+   * connection is asked: no answer within `aliveTimeoutMs`, and all of them are replaced.
    */
   openSilenceMs: number;
 
@@ -117,7 +118,7 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   workIdleCloseMs: MIN,
   workIdleCloseNoIdleMs: 150 * SEC,
   workKeepMs: 4 * MIN,
-  workRest: { afterMs: 10 * SEC, checkMs: 5 * SEC, graceMs: 10 * SEC },
+  workRest: { afterMs: 3 * SEC, checkMs: 5 * SEC, graceMs: 10 * SEC },
   backgroundLongMs: 5 * SEC,
   openSilenceMs: 5 * SEC,
   lostRetryMs: SEC,

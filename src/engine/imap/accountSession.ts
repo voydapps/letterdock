@@ -273,6 +273,7 @@ export class AccountSession {
       this.t.workRest,
       this.t.workKeepMs,
       this.t.backgroundLongMs,
+      { ms: this.t.openSilenceMs, ask: () => void this.pingIdle(this.t.aliveTimeoutMs, true) },
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');
@@ -969,8 +970,48 @@ export class AccountSession {
     }
   }
 
-  /** Run a job on the work pool. While the account connects, the job waits for the result of that. */
+  /**
+   * A read that the user waits for. When its connection is lost in the middle, it is done once more. Never for a
+   * change on the server (a move, a delete, an upload): it may have worked, and only its owner can find that out.
+   */
+  private readonly lost = Symbol('lost');
+  async read<T>(fn: (c: ImapFlow) => Promise<T>): Promise<T> {
+    let lost = false;
+    const once = async (c: ImapFlow): Promise<T | symbol> => {
+      try {
+        const got = await fn(c);
+        lost = !c.usable; // (some commands answer "nothing" then, instead of an error)
+        return lost ? this.lost : got;
+      } catch (e) {
+        lost = !c.usable;
+        throw e;
+      }
+    };
+    const got = await this.run('user', once).catch((e: unknown) => {
+      if (!lost || this.stopped) throw e;
+      return this.lost;
+    });
+    return got === this.lost ? this.run('user', fn) : (got as T);
+  }
+
+  /**
+   * Run a job on the work pool. While the account connects, the job waits for the result of that. The same when the
+   * line turned out to be dead while a job of the user still waited for its turn: nothing of it was done yet.
+   */
   async run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
+    const ready = this.isReady();
+    let begun = false;
+    const job = (c: ImapFlow) => {
+      begun = true;
+      return fn(c);
+    };
+    return this.runOnce(priority, job).catch((e: unknown) => {
+      if (priority !== 'user' || begun || !ready || this.isReady() || this.stopped) throw e;
+      return this.runOnce(priority, job);
+    });
+  }
+
+  private async runOnce<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
     if (this.pool && !this.isReady()) {
       // Something is wanted from the server: a good moment to stop waiting for the backoff. Not after a
       // refused or unwelcome login: only the slow retries, Retry and Sync now may sign in then.
@@ -1373,7 +1414,9 @@ export class AccountSession {
           const fresh = this.ctx.folders.row(folder.id);
           if (!fresh) return;
           const res = await this.withFolderLock(folder.id, () =>
-            this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays)),
+            priority === 'user'
+              ? this.read((c) => syncFolder(this.ctx, c, fresh, this.account.syncDays))
+              : this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays)),
           ).catch(async (e) => {
             await this.handOver(fresh.id);
             throw e;
@@ -1455,7 +1498,7 @@ export class AccountSession {
     const running = this.olderRuns.get(folderId);
     if (running) return running;
     const job = this.withFolderLock(folderId, () =>
-      this.run('user', (c) => loadOlder(this.ctx, c, folderId)),
+      this.read((c) => loadOlder(this.ctx, c, folderId)),
     );
     this.olderRuns.set(folderId, job);
     const done = () => {
@@ -1472,7 +1515,7 @@ export class AccountSession {
     let entries: Awaited<ReturnType<ImapFlow['list']>> = [];
     for (let i = 0; i < 3; i++) {
       const gen = this.ctx.pendingOps?.folderGen?.(this.account.id) ?? 0;
-      const got = await this.run('user', async (c) => ({
+      const got = await this.read(async (c) => ({
         entries: await c.list(),
         prefix: c.namespace?.prefix ?? '',
       }));

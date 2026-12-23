@@ -8,9 +8,11 @@ import { dirname, join } from 'node:path';
 import { ImapFlow } from 'imapflow';
 import hoodiecrow, {
   type CommandHandler,
+  type HoodiecrowConnection,
   type HoodiecrowMailbox,
   type HoodiecrowServer,
 } from 'hoodiecrow-imap';
+import { reportSource, step } from './stuckReport';
 
 export const TEST_USER = 'testuser';
 export const TEST_PASSWORD = 'testpass';
@@ -254,6 +256,39 @@ export interface FakeImapServer {
   close(): Promise<void>;
 }
 
+/** The last lines of every connection, for the report of a test that hangs. */
+function wireLog(server: HoodiecrowServer): () => string {
+  const KEEP = 150;
+  const start = Date.now();
+  const names = new WeakMap<HoodiecrowConnection, string>();
+  const lines: string[] = [];
+  let conns = 0;
+  const note = (c: HoodiecrowConnection, text: string) => {
+    let name = names.get(c);
+    if (!name) names.set(c, (name = `c${++conns}`));
+    lines.push(`  ${String(Date.now() - start).padStart(6)} ${name} ${text.slice(0, 200)}`);
+    if (lines.length > KEEP) lines.shift();
+  };
+  const values = (a: unknown): string =>
+    Array.isArray(a) ? a.map(values).join(' ') : String((a as { value?: unknown } | null)?.value ?? (typeof a === 'object' ? '' : a)).slice(0, 60);
+  server.commandChecks.push((c, parsed) => {
+    // (No arguments of a login, and no text of a mail.)
+    note(c, `> ${parsed.tag} ${parsed.command} ${/^(AUTH|LOGIN)/i.test(parsed.command ?? '') ? '' : parsed.attributes ? values(parsed.attributes) : ''}`);
+    return undefined;
+  });
+  server.outputHandlers.push((c, response) => {
+    const r = response as { tag?: string; command?: string; attributes?: unknown };
+    if (r.tag === '*' && /^(OK|FLAGS|LIST|CAPABILITY)$/.test(r.command ?? '')) return; // the same every time
+    note(c, `< ${r.tag} ${r.command ?? ''} ${values(r.attributes)}`);
+  });
+  return () => {
+    const boxes = Object.entries(server.folderCache)
+      .filter(([, m]) => m.messages?.length)
+      .map(([path, m]) => `  ${path}: ${m.messages.map((x) => `${x.uid} ${/^Message-ID:\s*(\S+)/im.exec(String(x.raw))?.[1] ?? '-'}`).join(', ')}`);
+    return ['IMAP server, mail:', ...boxes, `IMAP server, last ${lines.length} lines of ${server.connections.size} open connections:`, ...lines].join('\n');
+  };
+}
+
 export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeImapServer> {
   const server = hoodiecrow({
     plugins: opts.plugins ?? DEFAULT_PLUGINS,
@@ -288,6 +323,7 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     });
   }
 
+  const forget = reportSource(wireLog(server));
   const originals = new Map<string, CommandHandler | false>();
 
   const mailbox = (path: string): HoodiecrowMailbox => {
@@ -306,11 +342,11 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
       tls: { ca: CA_PEM },
     });
     c.on('error', () => undefined);
-    await c.connect();
+    await step('other mail client: connect', c.connect());
     try {
-      return await fn(c);
+      return await step('other mail client: work', fn(c));
     } finally {
-      await c.logout().catch(() => c.close());
+      await step('other mail client: logout', c.logout().catch(() => c.close()));
     }
   };
 
@@ -452,6 +488,9 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     },
     loginCount: () => logins,
     connectionCount: () => server.connections.size,
-    close: () => new Promise<void>((res) => server.close(() => res())),
+    close: () => {
+      forget();
+      return step('IMAP server: close', new Promise<void>((res) => server.close(() => res())));
+    },
   };
 }

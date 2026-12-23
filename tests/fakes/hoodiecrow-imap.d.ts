@@ -19,6 +19,10 @@ declare module 'hoodiecrow-imap' {
   export interface HoodiecrowServer {
     connections: Set<HoodiecrowConnection>;
     folderCache: Record<string, HoodiecrowMailbox>;
+    /** Asked before every command; a returned refusal is sent instead of running it. */
+    commandChecks: ((c: HoodiecrowConnection, parsed: { tag: string; command?: string; attributes?: unknown }) => { text: string } | undefined)[];
+    /** Told about every response line. */
+    outputHandlers: ((c: HoodiecrowConnection, response: unknown) => void)[];
     getMailbox(path: string): HoodiecrowMailbox | undefined;
     appendMessage(
       mailbox: string | HoodiecrowMailbox,

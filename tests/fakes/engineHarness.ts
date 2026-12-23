@@ -18,6 +18,7 @@ import type {
 import { TEST_PASSWORD, TEST_USER, type FakeImapServer } from './fakeImapServer';
 import type { OAuthSessionInfo } from '../../src/shared/internal';
 import type { FakeSmtpServer } from './fakeSmtpServer';
+import { openStep, reportSource, step } from './stuckReport';
 
 export interface HarnessOptions {
   /** Keep the database in this file (to restart an engine on the same data). Default: in memory. */
@@ -132,6 +133,10 @@ export async function createHarness(
     connTimings: { authConfirmMs: 300, ...opts.connTimings },
   });
 
+  const forget = reportSource(() => engineReport(engine));
+  const handle = engine.handle.bind(engine);
+  engine.handle = (channel, req) => step(`call ${channel}`, handle(channel, req));
+
   const h: Harness = {
     engine,
     settings,
@@ -180,11 +185,29 @@ export async function createHarness(
       return events.filter((e) => e.type === type) as Extract<AppEvent, { type: T }>[];
     },
     async cleanup() {
-      await engine.shutdown().catch(() => undefined);
+      await step('engine shutdown', engine.shutdown().catch(() => undefined));
+      forget();
       if (!opts.dataDir) await rm(dataDir, { recursive: true, force: true });
     },
   };
   return h;
+}
+
+/** The state of an engine, for the report of a test that hangs. */
+function engineReport(engine: Engine): string {
+  const { db } = engine.ctx;
+  const rows = (title: string, sql: string) => {
+    const all = db.prepare(sql).all().map((r) => `    ${JSON.stringify(r)}`);
+    return all.length ? [`  ${title}:`, ...all] : [];
+  };
+  return [
+    'Engine:',
+    ...engine.sessions.statuses().map((s) => `  account ${s.state}${s.error ? ` (${s.error.code} ${s.error.message})` : ''}`),
+    ...rows('folders', 'SELECT id, path, uidvalidity, uidnext, highestmodseq, server_exists FROM folder'),
+    ...rows('newest messages', 'SELECT id, folder_id, uid, message_id, subject, draft_sync FROM message ORDER BY id DESC LIMIT 20'),
+    ...rows('drafts', 'SELECT draft_id, message_id, server_folder_id, local_message_pk, server_dirty, rev, server_mark FROM draft_state'),
+    ...rows('waiting changes', 'SELECT * FROM pending_op LIMIT 20'),
+  ].join('\n');
 }
 
 /** Poll until `fn` returns a truthy value (or throw with `what` after the timeout). */
@@ -194,18 +217,24 @@ export async function waitFor<T>(
   timeoutMs = 30_000, // generous: polling returns as soon as true, so only a real hang pays it
 ): Promise<NonNullable<T>> {
   const start = Date.now();
+  const s = openStep(what);
   let lastErr: unknown;
-  for (;;) {
-    try {
-      const v = await fn();
-      if (v) return v as NonNullable<T>;
-    } catch (e) {
-      lastErr = e;
+  try {
+    for (;;) {
+      try {
+        const v = await fn();
+        if (v) return v as NonNullable<T>;
+      } catch (e) {
+        lastErr = e;
+        s.last = String(e);
+      }
+      if (Date.now() - start > timeoutMs) {
+        throw new Error(`Timed out waiting for ${what}${lastErr ? `: ${String(lastErr)}` : ''}`);
+      }
+      await new Promise((r) => setTimeout(r, 40));
     }
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`Timed out waiting for ${what}${lastErr ? `: ${String(lastErr)}` : ''}`);
-    }
-    await new Promise((r) => setTimeout(r, 40));
+  } finally {
+    s.done();
   }
 }
 

@@ -400,26 +400,27 @@ export function MessageList({ className }: { className?: string }) {
     [],
   );
 
+  /** The row a right-click menu is about. Marking it opens nothing and ticks nothing. */
+  const [menuRow, setMenuRow] = useState<number | null>(null);
   const onRowMenu = useCallback((x: number, y: number, m: ListItem) => {
     const st = useList.getState();
-    // While rows are ticked the menu is about them, wherever it was opened.
-    if (st.boxMode && st.selectedIds.length > 0) {
+    const open = (entries: MenuEntry[]) => {
+      useMenu.getState().open(x, y, entries, { onClose: () => setMenuRow(null) });
+      setMenuRow(m.id);
+    };
+    // On a ticked (or selected) row the menu is about all of them; on any other row, about that row only.
+    const onPicked = st.selectedIds.includes(m.id);
+    if (st.boxMode && onPicked) {
       const ids = st.selectedIds;
-      const row = ids.includes(m.id) ? m : (st.items.find((x) => ids.includes(x.id)) ?? m);
       const count: MenuEntry = {
         label: st.all ? `${countMessages(st.all.snap.messages - st.all.excludedMessages)} selected` : `${ids.length} selected`,
         disabled: true,
         onSelect: () => undefined,
       };
-      useMenu.getState().open(x, y, [count, 'sep', ...messageMenu(row, ids)]);
+      open([count, 'sep', ...messageMenu(m, ids)]);
       return;
     }
-    if (st.selectMode) {
-      useMenu.getState().open(x, y, messageMenu(m, [m.id]));
-      return;
-    }
-    if (!st.selectedIds.includes(m.id)) st.selectOnly(m.id);
-    useMenu.getState().open(x, y, messageMenu(m, useList.getState().selectedIds));
+    open(messageMenu(m, onPicked && !st.selectMode ? st.selectedIds : [m.id]));
   }, []);
 
   const painting = useStripPaint(scrollRef);
@@ -632,6 +633,7 @@ export function MessageList({ className }: { className?: string }) {
                       checked={selectedSet.has(f.msg.id) && (boxMode || selectedIds.length > 1)}
                       openOnly={boxMode && heldId === f.msg.id && !selectedSet.has(f.msg.id)}
                       focused={focusId === f.msg.id}
+                      target={menuRow === f.msg.id}
                       showBadge={showBadge}
                       showFolder={view.kind === 'sender'}
                       density={density}
@@ -1012,6 +1014,8 @@ interface RowProps {
   /** Shown in the reading pane while other rows are ticked. */
   openOnly?: boolean;
   focused: boolean;
+  /** A right-click menu about this row is open. */
+  target: boolean;
   showBadge: boolean;
   /** "Mail from this sender": rows come from many folders. */
   showFolder?: boolean;
@@ -1036,6 +1040,7 @@ export const MessageRow = memo(function MessageRow({
   checked = false,
   openOnly = false,
   focused,
+  target,
   showBadge,
   showFolder = false,
   density,
@@ -1093,7 +1098,7 @@ export const MessageRow = memo(function MessageRow({
       aria-setsize={setsize}
       aria-label={openOnly ? `Open in the reading pane, not selected. ${aria}` : aria}
       aria-busy={m.draftSync === 'saving' ? true : undefined}
-      className={`row d-${density} ${looksRead ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''}`}
+      className={`row d-${density} ${looksRead ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''} ${target ? 'ctx' : ''}`}
       onClick={(e) => onClick(e, m)}
       onDoubleClick={() => onOpen(m)}
       draggable
@@ -1405,7 +1410,7 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
   const inJunk = sel.length > 0 && sel.every((x) => roleOf(x) === 'junk');
   const isDraft = m.draft || roleOf(m) === 'drafts';
   // Snooze, Pin and Mute take the rows they are given: not offered for "Select all" past the loaded rows.
-  const light = isDraft || st.all ? [] : lightEntries(m, ids, sel);
+  const light = isDraft || (st.all && ids === st.selectedIds) ? [] : lightEntries(m, ids, sel);
   const folders = useApp.getState().folders;
   const recent = (useUi.getState().recentFolders[m.accountId] ?? [])
     .map((id) => folders.find((f) => f.id === id))

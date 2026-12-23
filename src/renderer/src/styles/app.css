@@ -1056,6 +1056,11 @@ svg.i.fill {
   height: 36px;
   margin-top: -18px;
 }
+/* The row an open right-click menu is about: marked, not opened. An outline also shows in forced colours. */
+.row.ctx {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
 /* The ring of the list row shows only while the keyboard is in use (lib/keyboardFlag.ts). */
 html[data-kb] .msg-scroll:focus .row.focus {
   box-shadow:

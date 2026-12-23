@@ -513,11 +513,71 @@ describe('rows and the reading pane while ticking', () => {
     expect(calls.some((c) => c.channel === 'messages.get')).toBe(false);
   });
 
-  it('the context menu of another row acts on the ticked rows', async () => {
+  it('a right-click marks the row for the menu and does not open it or mark it read', async () => {
+    const { list, row, click, marked } = await screen(20);
+    await click(row(2), 'contextmenu');
+    await wait(60);
+    expect(document.querySelector('[role=menu]')).not.toBeNull();
+    expect(row(2).classList.contains('ctx')).toBe(true);
+    expect(sel(list)).toEqual([]);
+    expect(marked).toEqual([]);
+    expect(calls.some((c) => c.channel === 'messages.get')).toBe(false);
+    const { useMenu } = await import('../../src/renderer/src/components/ui');
+    await act(async () => useMenu.getState().close());
+    expect(row(2).classList.contains('ctx')).toBe(false);
+  });
+
+  it('a right-click on another row leaves the open mail open, and its menu acts on that row', async () => {
+    const { list, row, click } = await screen(-1);
+    await click(row(1));
+    await click(row(4), 'contextmenu');
+    expect(sel(list)).toEqual([1]);
+    const del = [...document.querySelectorAll('[role=menu] [role=menuitem]')].find((b) =>
+      b.textContent?.startsWith('Delete'),
+    )!;
+    await click(del);
+    await wait();
+    expect(calls.find((c) => c.channel === 'messages.apply')!.req.messageIds).toEqual([4]);
+    expect(sel(list)).toEqual([1]);
+  });
+
+  it('Shift+F10 on a row that is not open opens nothing', async () => {
+    const { list, row, marked } = await screen(20);
+    act(() => list.getState().setFocus(3));
+    const listbox = document.querySelector('[role=listbox]')!;
+    await act(
+      async () =>
+        void listbox.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'F10', shiftKey: true, bubbles: true }),
+        ),
+    );
+    await wait(80);
+    expect(row(3).classList.contains('ctx')).toBe(true);
+    expect(sel(list)).toEqual([]);
+    expect(marked).toEqual([]);
+  });
+
+  it('the context menu of a row that is not ticked acts on that row, and keeps the ticks', async () => {
     const { list, row, box, click } = await screen(-1);
     await click(row(1));
     await click(box(3));
     await click(row(5), 'contextmenu');
+    expect(document.querySelector('[role=menu]')!.textContent).not.toContain('selected');
+    expect(sel(list)).toEqual([3]);
+    const item = [...document.querySelectorAll('[role=menu] [role=menuitem]')].find((b) =>
+      b.textContent?.startsWith('Delete'),
+    )!;
+    await click(item);
+    await wait();
+    expect(calls.find((c) => c.channel === 'messages.apply')!.req.messageIds).toEqual([5]);
+    expect(sel(list)).toEqual([3]);
+  });
+
+  it('the context menu of a ticked row acts on the ticked rows', async () => {
+    const { list, row, box, click } = await screen(-1);
+    await click(row(1));
+    await click(box(3));
+    await click(row(3), 'contextmenu');
     const menu = document.querySelector('[role=menu]')!;
     expect(menu.textContent).toContain('1 selected');
     expect(sel(list)).toEqual([3]);

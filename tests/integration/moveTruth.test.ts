@@ -1104,13 +1104,19 @@ describe('the server says "not now" to one change', () => {
 
   it('too many requests: nothing else is sent for a while', async () => {
     await boot({ inbox: [mail('One')], folders: { Projects: [mail('Three')] } });
-    server!.rejectNext(['UID MOVE'], { code: 'THROTTLED', times: 1000 });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'THROTTLED', times: 1000, before: () => asked++ });
     await offline();
     await act([idOf('INBOX', 'One')], { type: 'delete' });
     await flag('Projects', 'Three');
     await online();
     await tried();
     expect(flagsOn('Projects', 'Three')).not.toContain('\\Flagged');
+    // Nor when the user does something else.
+    const before = asked;
+    await act([idOf('Projects', 'Three')], { type: 'markRead', read: true });
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([before, 3]);
   });
 
   it('many of the same kind: after two refusals the rest of them is not tried now', async () => {
@@ -1131,6 +1137,54 @@ describe('the server says "not now" to one change', () => {
     await h!.engine.actions.flush(acc);
     expect(asked).toBe(2);
     expect(flagsOn('Projects', 'Three')).toContain('\\Answered');
+
+    // A new change goes at once, and nothing of the old ones is tried because of it.
+    await act([idOf('Projects', 'Three')], { type: 'markRead', read: true });
+    await waitFor('sent', () => flagsOn('Projects', 'Three').includes('\\Seen'));
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([2, 5]);
+  });
+
+  it('a new change of the user is sent at once; what was refused is not tried again because of it', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Projects: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, before: () => asked++, when: to('Archive') });
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([1, 1]);
+    await flag('Projects', 'Three');
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await waitFor('sent', () => on('Trash').length === 1 && flagsOn('Projects', 'Three').includes('\\Flagged'));
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([1, 1]);
+    // "Sync now", or a new connection, tries everything.
+    await h!.engine.actions.flush(acc);
+    expect(asked).toBe(2);
+    server!.allowCommands();
+    await sent();
+    expect(on('Archive')).toEqual(['One']);
+  });
+
+  it('after some refusals the pass ends; the next one goes on behind them', async () => {
+    const names = Array.from({ length: 9 }, (_, i) => `F${i}`);
+    await boot({ inbox: names.map((n) => mail(`to ${n}`)), folders: { ...Object.fromEntries(names.map((n) => [n, []])), Projects: [mail('Three')] } });
+    const asked: string[] = [];
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: (p) => (asked.push(String(p.attributes![1]!.value)), true) });
+    await offline();
+    for (const n of names) await act([idOf('INBOX', `to ${n}`)], { type: 'move', destFolderId: folder(n) });
+    await flag('Projects', 'Three');
+    const { actions } = h!.engine;
+    const real = actions.flush.bind(actions);
+    actions.flush = () => Promise.resolve();
+    await online();
+    actions.flush = real;
+    await actions.flush(acc);
+    expect(asked).toEqual(names.slice(0, 6));
+    expect(flagsOn('Projects', 'Three')).not.toContain('\\Flagged');
+    (actions as unknown as { kick(a: string): void }).kick(acc);
+    await actions.drain();
+    expect(asked).toEqual(names);
+    expect(flagsOn('Projects', 'Three')).toContain('\\Flagged');
   });
 });
 

@@ -4,6 +4,9 @@
 //   - behind a folder change: every other folder change, and mail in that folder;
 //   - a folder change behind mail that is still to go into, out of or away in that folder. Deleting or emptying a
 //     folder too early would delete that mail for good.
+// What was refused also rests until its own next try (`Resting`): a pass that starts because the user changed something
+// else passes over it without asking the server. And a pass ends after some refusals: the next one passes over
+// those and goes on behind them.
 import { isFolderOp, type PendingOp } from './pendingQueue';
 
 export interface OpPlaces {
@@ -16,10 +19,44 @@ export interface OpPlaces {
 
 /** After this many refused commands of one kind for the same folders, the others of that kind wait too. */
 const ENOUGH = 2;
+/** After this many refused commands the pass ends. */
+const MAX_REFUSED = 6;
+
+/** What was refused in the passes before, and when it may be tried again (Date.now()). One per account. */
+export class Resting {
+  private ops = new Map<PendingOp, number>();
+  /** All changes of one kind for the same folders (see ENOUGH). */
+  private kinds = new Map<string, number>();
+
+  constructor(
+    /** The pause after the tries that this change had. */
+    readonly pauseOf: (op: PendingOp) => number,
+  ) {}
+
+  /** Forget what may be tried again. `all`: everything. */
+  start(all: boolean): void {
+    const now = Date.now();
+    for (const m of [this.ops, this.kinds] as Map<unknown, number>[]) for (const [k, until] of m) if (all || until <= now) m.delete(k);
+  }
+  get any(): boolean {
+    return this.ops.size + this.kinds.size > 0;
+  }
+  has(op: PendingOp, kind: string): boolean {
+    return this.ops.has(op) || this.kinds.has(kind);
+  }
+  /** `kind`: set when all of that kind must rest too. */
+  add(ops: readonly PendingOp[], kind: string | null): void {
+    const until = Date.now() + Math.min(...ops.map(this.pauseOf));
+    for (const op of ops) this.ops.set(op, until);
+    if (kind !== null) this.kinds.set(kind, until);
+  }
+  /** How long until the first of them may be tried again. */
+  next(): number {
+    return Math.max(0, Math.min(...this.ops.values(), ...this.kinds.values()) - Date.now());
+  }
+}
 
 export class HeldOps {
-  /** The changes that the server refused in this pass. */
-  readonly refused: PendingOp[] = [];
   private msgs = new Set<number>();
   private mails = new Set<string>();
   /** Folders of the mail that waits. */
@@ -27,19 +64,30 @@ export class HeldOps {
   /** Folders with a change that waits, and their delimiter. */
   private folders = new Map<string, string | null>();
   private tries = new Map<string, number>();
+  private commands = 0;
 
-  constructor(private readonly placesOf: (op: PendingOp) => OpPlaces) {}
+  constructor(
+    private readonly placesOf: (op: PendingOp) => OpPlaces,
+    private readonly resting: Resting,
+  ) {}
 
-  get size(): number {
-    return this.refused.length;
+  /** Is there anything that waits? */
+  get any(): boolean {
+    return this.commands > 0 || this.resting.any;
+  }
+  /** The server refused so much that this pass should end. */
+  get full(): boolean {
+    return this.commands >= MAX_REFUSED;
   }
 
   /** The server refused these (one command). */
   refuse(ops: readonly PendingOp[]): void {
-    this.refused.push(...ops);
+    this.commands++;
     for (const op of ops) this.hold(op);
     const k = this.kindOf(ops[0]!);
-    this.tries.set(k, (this.tries.get(k) ?? 0) + 1);
+    const n = (this.tries.get(k) ?? 0) + 1;
+    this.tries.set(k, n);
+    this.resting.add(ops, n >= ENOUGH && !isFolderOp(ops[0]!) ? k : null);
   }
 
   /** Must this one wait? Then what comes behind it waits for it as well. */
@@ -50,13 +98,13 @@ export class HeldOps {
   }
 
   private blocked(op: PendingOp): boolean {
+    if (this.resting.any && this.resting.has(op, this.kindOf(op))) return true;
     const at = this.placesOf(op);
     if (isFolderOp(op)) return this.folders.size > 0 || [...this.mailIn].some((p) => at.folder.some((f) => within(p, f, at.delimiter)));
     return (
       idsOf(op).some((id) => this.msgs.has(id)) ||
       this.mails.has(mailOf(op)) ||
-      [...this.folders].some(([f, d]) => at.mail.some((p) => within(p, f, d))) ||
-      (this.tries.get(this.kindOf(op)) ?? 0) >= ENOUGH
+      [...this.folders].some(([f, d]) => at.mail.some((p) => within(p, f, d)))
     );
   }
 

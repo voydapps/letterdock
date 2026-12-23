@@ -565,7 +565,7 @@ export class PendingQueue {
     const batch: PendingOp[] = [];
     for (let i = 0; i < l.length && batch.length < MAX_BATCH; i++) {
       const o = l[i]!;
-      if (held && held.size > 0 && held.waits(o)) continue;
+      if (held?.any && held.waits(o)) continue;
       if (o.inFlight || (batch.length > 0 && !sameBatch(batch[0]!, o))) break;
       batch.push(o);
     }

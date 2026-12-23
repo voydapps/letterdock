@@ -29,7 +29,7 @@ import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import { FolderOps } from '../folders/folderOps';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
-import { HeldOps, type OpPlaces } from './heldOps';
+import { HeldOps, Resting, type OpPlaces } from './heldOps';
 import { remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import { fetchMails, isNeverSynced } from '../imap/findByMessageId';
@@ -195,6 +195,8 @@ type Outcome = 'done' | 'stalled';
 
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
+/** The pause before the next try of a change that did not work so many times. */
+const pauseAfter = (tries: number): number => Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (Math.max(1, tries) - 1));
 
 /** A queued change of a message that is not a move, and where the message is on the server when it is sent. */
 interface Spot<O> {
@@ -224,7 +226,11 @@ export class ActionService implements PendingOpsApi {
   /** Folder create / rename / delete / empty in the same queue (ARCHITECTURE 5.6). */
   readonly folderOps: FolderOps;
   private runners = new Map<string, Promise<void>>();
-  private rerun = new Set<string>();
+  /** Go through the queue again when the runner is done. True: also try what rests. */
+  private rerun = new Map<string, boolean>();
+  private resting = new Map<string, Resting>();
+  /** The server asked us to slow down: a new change does not start the queue before the next try. */
+  private slowDown = new Set<string>();
   /** Resolves when the batch that is being sent right now (per account) is finished. */
   private batchDone = new Map<string, Promise<void>>();
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -352,6 +358,8 @@ export class ActionService implements PendingOpsApi {
     const t = this.retryTimers.get(accountId);
     if (t) clearTimeout(t);
     this.retryTimers.delete(accountId);
+    this.resting.delete(accountId);
+    this.slowDown.delete(accountId);
     this.queue.dropAccount(accountId);
   }
 
@@ -359,22 +367,30 @@ export class ActionService implements PendingOpsApi {
     return this.runners.get(accountId) ?? Promise.resolve();
   }
 
-  /** Send the waiting changes of an account now. Resolves when the queue is empty or stuck. */
+  /** Send the waiting changes of an account now, also what the server refused. Resolves when the queue is empty or stuck. */
   flush(accountId: string): Promise<void> {
+    return this.send(accountId, true);
+  }
+
+  /** `all` false: something is new. What the server refused a moment ago is not tried because of that. */
+  private send(accountId: string, all: boolean): Promise<void> {
     if (this.stopped) return Promise.resolve();
     const cur = this.runners.get(accountId);
     if (cur) {
-      this.rerun.add(accountId); // something was added while the runner was finishing
+      this.rerun.set(accountId, all || this.rerun.get(accountId) === true); // something was added while the runner was finishing
       return cur;
     }
-    if (this.queue.count(accountId) === 0) return Promise.resolve();
-    const p: Promise<void> = this.runLoop(accountId).finally(() => {
+    if (this.queue.count(accountId) === 0 || (!all && this.slowDown.has(accountId))) return Promise.resolve();
+    this.slowDown.delete(accountId);
+    const p: Promise<void> = this.runLoop(accountId, all).finally(() => {
       const notBack = this.notBack.get(accountId) ?? 0;
       this.notBack.delete(accountId);
       if (notBack > 0) this.ctx.hub.emit({ type: 'undo:changed', notBack });
       if (this.runners.get(accountId) === p) this.runners.delete(accountId);
       this.background.delete(p);
-      if (this.rerun.delete(accountId)) void this.flush(accountId);
+      const again = this.rerun.get(accountId);
+      this.rerun.delete(accountId);
+      if (again !== undefined) void this.send(accountId, again);
     });
     this.runners.set(accountId, p);
     this.background.add(p);
@@ -382,7 +398,7 @@ export class ActionService implements PendingOpsApi {
   }
 
   private kick(accountId: string): void {
-    void this.flush(accountId).catch(() => undefined);
+    void this.send(accountId, false).catch(() => undefined);
   }
 
   private queueChanged(accountId: string): void {
@@ -407,7 +423,7 @@ export class ActionService implements PendingOpsApi {
    */
   async flushAll(accountId: string): Promise<void> {
     for (let i = 0; i < 6; i++) {
-      await this.flush(accountId);
+      await this.send(accountId, false);
       if (this.queue.count(accountId) === 0 || !this.canRun(accountId) || this.retryTimers.has(accountId)) {
         return;
       }
@@ -1120,18 +1136,22 @@ export class ActionService implements PendingOpsApi {
   private held = new Map<string, HeldOps>();
 
   /** One pass over the queue. What the server does not want now is passed over; the next pass starts at the front again. */
-  private async runLoop(accountId: string): Promise<void> {
+  private async runLoop(accountId: string, all: boolean): Promise<void> {
     if (this.stopped) return;
     const paths = new Map<FolderId, string[]>();
     const delimiter = this.ctx.folders.rowsForAccount(accountId).find((f) => f.delimiter)?.delimiter ?? null;
-    const held = new HeldOps((op) => this.placesOf(op, paths, delimiter));
+    let resting = this.resting.get(accountId);
+    if (!resting) this.resting.set(accountId, (resting = new Resting((op) => pauseAfter(op.attempts))));
+    resting.start(all);
+    const held = new HeldOps((op) => this.placesOf(op, paths, delimiter), resting);
     this.held.set(accountId, held);
     for (;;) {
       if (this.stopped || !this.canRun(accountId)) return;
+      if (held.full) return this.retryIn(accountId, RETRY_BASE_MS);
       paths.clear(); // (a rename that ran changes them)
       const batch = this.queue.nextBatch(accountId, held);
       if (batch.length === 0) {
-        if (held.size > 0) this.scheduleRetry(accountId, held.refused);
+        if (held.any) this.retryIn(accountId, resting.next());
         return;
       }
       this.queue.setInFlight(batch, true);
@@ -1156,7 +1176,7 @@ export class ActionService implements PendingOpsApi {
         release();
       }
       if (outcome === 'stalled') {
-        this.scheduleRetry(accountId, batch);
+        this.retryIn(accountId, pauseAfter(Math.min(...batch.map((o) => o.attempts))));
         return;
       }
     }
@@ -1170,7 +1190,9 @@ export class ActionService implements PendingOpsApi {
     this.ctx.log.info({ code: err.code, kind: ops[0]!.kind, ops: ops.length }, 'change kept for later');
     this.queue.noteFailure(ops, err.message, err.code);
     const { accountId } = ops[0]!;
-    if (err.code !== 'SERVER_REJECTED' || isTooMuch(err.details ?? err.message) || !this.canRun(accountId)) return 'stalled';
+    const tooMuch = isTooMuch(err.details ?? err.message);
+    if (tooMuch) this.slowDown.add(accountId);
+    if (err.code !== 'SERVER_REJECTED' || tooMuch || !this.canRun(accountId)) return 'stalled';
     this.held.get(accountId)!.refuse(ops);
     return 'done';
   }
@@ -1203,14 +1225,15 @@ export class ActionService implements PendingOpsApi {
     }
   }
 
-  private scheduleRetry(accountId: string, batch: readonly PendingOp[]): void {
-    if (this.stopped || this.retryTimers.has(accountId)) return;
-    const tries = Math.max(1, batch.reduce((n, o) => Math.min(n, o.attempts), Infinity));
-    const delay = Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (tries - 1));
+  /** The next pass. (The one that was planned before is not needed: this pass has looked at everything.) */
+  private retryIn(accountId: string, ms: number): void {
+    if (this.stopped) return;
+    clearTimeout(this.retryTimers.get(accountId));
     const t = setTimeout(() => {
       this.retryTimers.delete(accountId);
+      this.slowDown.delete(accountId);
       this.kick(accountId);
-    }, delay);
+    }, ms);
     t.unref?.();
     this.retryTimers.set(accountId, t);
   }

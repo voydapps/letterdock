@@ -74,6 +74,204 @@ describe('a connection that rested', () => {
   });
 });
 
+describe('a rested connection that does not answer in time', () => {
+  type Hand = { client: ImapFlow; closed: boolean; loggedOut: boolean; answer(): void };
+  /** Every login after the first ones, and every NOOP, waits until the test settles it. */
+  async function start(o: { first?: number; max?: number } = {}) {
+    const made: Hand[] = [];
+    const logins: { ok(): void; refuse(): void }[] = [];
+    let direct = o.first ?? 1;
+    let silent = 0;
+    const make = (): Hand => {
+      const wait: { yes(): void; no(e: Error): void }[] = [];
+      const c = {
+        usable: true,
+        noop: () => new Promise<void>((yes, no) => void wait.push({ yes, no })),
+        // (As the real one: closing ends the command that waits.)
+        close: () => { h.closed = true; c.usable = false; wait.splice(0).forEach((w) => w.no(new Error('closed'))); },
+        logout: async () => { h.loggedOut = true; c.usable = false; },
+      };
+      const h: Hand = { client: c as unknown as ImapFlow, closed: false, loggedOut: false, answer: () => wait.splice(0).forEach((w) => w.yes()) };
+      made.push(h);
+      return h;
+    };
+    const pool = new WorkPool(
+      () => direct-- > 0
+        ? Promise.resolve(make().client)
+        : new Promise((yes, no) => logins.push({ ok: () => yes(make().client), refuse: () => no(new Error('Too many simultaneous connections')) })),
+      () => o.max ?? 2, new Semaphore(12), () => 60_000, () => void silent++, { afterMs: 20, checkMs: 40 },
+    );
+    const used = async (c: ImapFlow) => made.findIndex((m) => m.client === c) + 1;
+    await Promise.all(Array.from({ length: o.first ?? 1 }, () => pool.run('sync', () => quiet(5))));
+    await quiet(40);
+    const open = () => pool.run('user', used).catch((e: Error) => e.message);
+    const inPool = () => pool as unknown as { active: number; idle: unknown[]; busy: Set<unknown> };
+    /** The slots are all free again: as many jobs as allowed run side by side, no more. */
+    const slotsRight = async () => {
+      expect(inPool().active).toBe(0);
+      expect(inPool().busy.size).toBe(0);
+      expect(inPool().idle.length).toBeLessThanOrEqual(o.max ?? 2);
+    };
+    return { pool, made, logins, open, inPool, slotsRight, silent: () => silent };
+  }
+
+  it('a late answer: the old one is used and nobody is told it is dead; the new one rests', async () => {
+    const s = await start();
+    const job = s.open();
+    await quiet(80);
+    expect(s.logins).toHaveLength(1);
+    expect(s.made[0]!.closed).toBe(false);
+    s.made[0]!.answer();
+    expect(await job).toBe(1);
+    s.logins[0]!.ok();
+    await quiet(5);
+    expect(s.made[1]).toMatchObject({ closed: false, loggedOut: false });
+    expect(s.inPool().idle).toHaveLength(2);
+    expect(s.silent()).toBe(0);
+    await s.slotsRight();
+    await s.pool.close();
+  });
+
+  it('a late answer with no place left: the new one signs out', async () => {
+    const s = await start({ max: 1 });
+    const job = s.open();
+    await quiet(80);
+    s.made[0]!.answer();
+    expect(await job).toBe(1);
+    s.logins[0]!.ok();
+    await quiet(5);
+    expect(s.made[1]!.loggedOut).toBe(true);
+    expect(s.made[0]!.closed).toBe(false);
+    await s.slotsRight();
+    await s.pool.close();
+  });
+
+  it('the new login is refused: the late answer still counts, whichever comes first', async () => {
+    for (const refusedFirst of [true, false]) {
+      const s = await start();
+      const job = s.open();
+      await quiet(80);
+      if (refusedFirst) s.logins[0]!.refuse();
+      else s.made[0]!.answer();
+      await quiet(20);
+      if (refusedFirst) s.made[0]!.answer();
+      else s.logins[0]!.refuse();
+      expect(await job).toBe(1);
+      expect(s.logins).toHaveLength(1);
+      expect(s.silent()).toBe(0);
+      expect(s.made[0]!.closed).toBe(false);
+      await s.slotsRight();
+      await s.pool.close();
+    }
+  });
+
+  it('the new login is refused and the old one never answers: the reason of the login is told, after one try', async () => {
+    const s = await start();
+    const job = s.open();
+    await quiet(80);
+    s.logins[0]!.refuse();
+    await quiet(20);
+    s.made[0]!.client.close();
+    expect(await job).toBe('Too many simultaneous connections');
+    expect(s.logins).toHaveLength(1);
+    await s.slotsRight();
+    await s.pool.close();
+  });
+
+  it('really dead: the new one is used; only then the other resting ones go too', async () => {
+    const s = await start({ first: 2 });
+    const job = s.open();
+    await quiet(80);
+    expect(s.made.map((m) => m.closed)).toEqual([false, false]);
+    expect(s.silent()).toBe(0);
+    s.logins[0]!.ok();
+    expect(await job).toBe(3);
+    expect(s.made.map((m) => m.closed)).toEqual([true, true, false]);
+    expect(s.silent()).toBe(1);
+    await s.slotsRight();
+    await s.pool.close();
+  });
+
+  it('the server closed it: a new one is opened, the other resting ones stay', async () => {
+    const s = await start({ first: 2 });
+    const job = s.open();
+    const asked = [...s.inPool().busy];
+    await quiet(5);
+    (([...s.inPool().busy][0] ?? asked[0]) as ImapFlow).close();
+    await quiet(5);
+    s.logins[0]!.ok();
+    expect(await job).toBe(3);
+    expect(s.made.filter((m) => m.closed)).toHaveLength(1);
+    expect(s.silent()).toBe(0);
+    await s.pool.close();
+  });
+
+  it('both come at the same moment: none is lost', async () => {
+    for (const oldFirst of [true, false]) {
+      const s = await start({ max: 1 });
+      const job = s.open();
+      await quiet(80);
+      if (oldFirst) s.made[0]!.answer();
+      s.logins[0]!.ok();
+      if (!oldFirst) s.made[0]!.answer();
+      const used = (await job) as number;
+      await quiet(5);
+      const other = s.made[used === 1 ? 1 : 0]!;
+      expect(other.closed || other.loggedOut).toBe(true);
+      expect(s.inPool().idle).toHaveLength(1);
+      await s.slotsRight();
+      await s.pool.close();
+    }
+  });
+
+  it('close() or dropAll() in the middle ends both at once', async () => {
+    for (const end of ['close', 'dropAll'] as const) {
+      const s = await start();
+      const job = s.open();
+      await quiet(80);
+      const t0 = performance.now();
+      await s.pool[end]();
+      expect(await job).toBe('pool closed');
+      expect(performance.now() - t0).toBeLessThan(500);
+      expect(s.made[0]!.closed).toBe(true);
+      s.logins[0]!.ok(); // comes too late
+      await quiet(5);
+      expect(s.made[1]!.closed).toBe(true);
+      expect(s.silent()).toBe(0);
+      await s.slotsRight();
+      await s.pool.close();
+    }
+  });
+
+  it('dropAll() while the new one is still on its way and the old one works: the new one goes as well', async () => {
+    const s = await start();
+    const job = s.open();
+    await quiet(80);
+    s.made[0]!.answer();
+    expect(await job).toBe(1);
+    s.pool.dropAll();
+    s.logins[0]!.ok();
+    await quiet(5);
+    expect(s.made.map((m) => m.closed)).toEqual([true, true]);
+    await s.pool.close();
+  });
+
+  it('two opens at once: one extra connection at a time, and one refused login for both', async () => {
+    const s = await start({ first: 2 });
+    const jobs = [s.open(), s.open()];
+    await quiet(80);
+    expect(s.logins).toHaveLength(1);
+    s.logins[0]!.refuse();
+    await quiet(20);
+    expect(s.logins).toHaveLength(1);
+    s.made.forEach((m) => m.answer());
+    expect((await Promise.all(jobs)).sort()).toEqual([1, 2]);
+    expect(s.silent()).toBe(0);
+    await s.slotsRight();
+    await s.pool.close();
+  });
+});
+
 it('tells how a job got its connection', async () => {
   const s = setup();
   const start = async (c: ImapFlow) => jobStartOf(c)!;

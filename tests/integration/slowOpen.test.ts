@@ -61,6 +61,23 @@ it('a dead connection: a new one is used after a short check', async () => {
   expect(Date.now() - t0).toBeLessThan(4000);
 });
 
+it('a slow line, and the server takes no more logins: the connection that works is used', async () => {
+  const ids = await boot({ connTimings: { workRest: { afterMs: 0, checkMs: 150 } } });
+  await open(ids[0]!);
+  // Every NOOP is answered after 600 ms.
+  const noop = imap.raw.getCommandHandler('NOOP');
+  imap.raw.setCommandHandler('NOOP', (c, p, d, cb) => void setTimeout(() => noop && noop(c, p, d, cb), 600));
+  let refused = 0;
+  imap.onLogin(() => (refused++, { code: 'ALERT', text: 'Too many simultaneous connections. (Failure)' }));
+  expect((await open(ids[1]!)).text).toContain('Hello');
+  // New logins are held back now: the next ones use the old connection as well, without another try.
+  const session = h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId);
+  const inbox = h.engine.ctx.folders.rowByRole(session.id, 'inbox')!.id;
+  for (let i = 0; i < 2; i++) await session.syncFolderById(inbox); // (throws when it fails)
+  expect(refused).toBe(1);
+  expect(h.engine.sessions.statuses()[0]).toMatchObject({ state: 'online', error: null });
+});
+
 it('a slow open is logged with the time per step, without private data; a quick one is not', async () => {
   const ids = await boot();
   await open(ids[0]!);

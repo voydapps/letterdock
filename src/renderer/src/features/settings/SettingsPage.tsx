@@ -994,7 +994,7 @@ function MailStorage() {
         <option value="-1">All mail</option>
       </SelectField>
       <p className="hint" id="prefetch-days-help" style={{ marginTop: -6 }}>
-        Mail is downloaded ahead of time so it opens at once and can be searched without a connection. Uses space from the limit above.
+        Mail in the Inbox and in Sent is downloaded ahead of time so it opens at once and can be searched without a connection. Uses space from the limit above.
       </p>
     </>
   );

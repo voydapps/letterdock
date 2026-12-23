@@ -21,7 +21,7 @@ import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
 import { findMails, openBox } from '../imap/moveMails';
 import { rowKey } from './identity';
-import { clearCommandFailure, takeCommandFailure, type Priority } from '../imap/connectionPool';
+import { clearCommandFailure, jobStartOf, takeCommandFailure, type JobStart, type Priority } from '../imap/connectionPool';
 import { mapNetworkError } from '../imap/errors';
 import { forgetRowsChecked } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
@@ -55,7 +55,12 @@ interface Fetching {
   aborted: boolean;
   /** Bytes the cache holds for the saved body (for the cache size count). */
   savedBytes: number;
+  /** Where the time went (for the log line about a slow open). */
+  times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
 }
+
+/** An open that took longer than this gets a line in the log. */
+const SLOW_OPEN_MS = 2000;
 
 /** What a server says when it refuses to serve us because we ask too much. */
 const RATE_LIMIT_RE =
@@ -188,7 +193,7 @@ export class MessageService {
       if (running.started || running.auto) {
         // A download that does not count as an open is running: wait for it (one download), and
         // then count this one.
-        return running.promise.then((b) => {
+        return this.timed(row, running).then((b) => {
           opened();
           return b;
         });
@@ -196,7 +201,7 @@ export class MessageService {
       // Only queued: the open goes first on the 'user' lane; the queued job does nothing.
       running.aborted = true;
     }
-    return this.startFetch(row, 'user', auto).promise;
+    return this.timed(row, this.startFetch(row, 'user', auto));
   }
 
   /** For "never opened" on the Senders page. Never a reason not to show the message either. */
@@ -205,6 +210,37 @@ export class MessageService {
       this.ctx.senders?.opened(row);
     } catch (e) {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not count that a message was opened');
+    }
+  }
+
+  /** The user waits for this one. When it takes long, the log says where the time went. */
+  private async timed(row: MessageRow, entry: Fetching): Promise<MessageBody> {
+    const t0 = performance.now();
+    const folder = this.ctx.folders.row(row.folder_id)?.role ?? 'other'; // (the name of the folder is private)
+    let failed: string | undefined;
+    try {
+      return await entry.promise;
+    } catch (e) {
+      failed = mapNetworkError(e).code;
+      throw e;
+    } finally {
+      const totalMs = Math.round(performance.now() - t0);
+      if (totalMs > (this.ctx.slowOpenMs ?? SLOW_OPEN_MS)) {
+        const { newConnection, ...ms } = entry.times;
+        this.ctx.log.info(
+          {
+            accountId: row.account_id,
+            folder,
+            bytes: row.size,
+            totalMs,
+            ...Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)])),
+            ...(newConnection === undefined ? {} : { newConnection }),
+            ...(entry.prefetch ? { sharedWithBackground: true } : {}),
+            ...(failed ? { failed } : {}),
+          },
+          'opening a message took long',
+        );
+      }
     }
   }
 
@@ -225,6 +261,7 @@ export class MessageService {
       started: false,
       aborted: false,
       savedBytes: 0,
+      times: {},
     };
     entry.promise = this.fetchAndCache(row, entry, lane).finally(() => {
       if (this.inflight.get(row.id) === entry) this.inflight.delete(row.id);
@@ -316,18 +353,27 @@ export class MessageService {
   private async fetchSource(
     row: MessageRow,
     lane: Priority = 'user',
-    ctl?: Pick<Fetching, 'started' | 'aborted'>,
+    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times'>,
   ): Promise<Buffer> {
+    const asked = performance.now();
     const loc = await this.sourceLocation(row);
     const session = this.sessions.get(row.account_id);
     return session.run(lane, async (c) => {
       if (ctl?.aborted) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
+      const times: Fetching['times'] = ctl?.times ?? {};
       if (ctl) ctl.started = true;
+      const start = jobStartOf(c);
+      Object.assign(times, start);
+      if (start) times.beforeMs = Math.max(0, performance.now() - asked - start.queueMs - start.connectMs);
       clearCommandFailure(c);
       let uid: number | null = null;
       let refused = false;
+      let at = performance.now();
       for (const path of [loc.path, ...(loc.else ? [loc.else] : [])]) {
+        at = performance.now();
         const mb = await openBox(c, path, true);
+        times.openFolderMs = (times.openFolderMs ?? 0) + performance.now() - at;
+        at = performance.now();
         if (!mb) continue;
         // (Without a UIDVALIDITY the number may be another mail's by now.)
         const same = path === loc.path && loc.uid !== null && Number(mb.uidValidity) === loc.uv;
@@ -350,6 +396,7 @@ export class MessageService {
       }
       if (uid === null) throw new AppException('NOT_FOUND', 'This message is no longer on the server.');
       const m = await c.fetchOne(String(uid), { source: true }, { uid: true });
+      times.fetchMs = performance.now() - at;
       if (!m || !m.source) {
         // imapflow answers a refused FETCH with "nothing". Tell a busy server from a missing message.
         const refusal = takeCommandFailure(c);
@@ -378,9 +425,14 @@ export class MessageService {
     if (!this.ctx.messages.row(row.id)) {
       throw new AppException('NOT_FOUND', 'This message is no longer available.');
     }
+    let at = performance.now();
     const parsed = await this.parseCounted(row, source, ctl.prefetch);
+    ctl.times.parseMs = performance.now() - at;
+    at = performance.now();
     try {
-      return await this.store(row, ctl, source, parsed);
+      const body = await this.store(row, ctl, source, parsed);
+      ctl.times.saveMs = performance.now() - at;
+      return body;
     } catch (e) {
       // Not the fault of the message (deleted meanwhile, disk full ...): this try does not count.
       if (parsed) this.setTries(row.id, row.body_tries);

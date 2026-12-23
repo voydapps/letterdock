@@ -41,6 +41,11 @@ export interface ConnTimings {
   /** An unused work connection closes after this long (longer without IDLE, so a poll can reuse it). */
   workIdleCloseMs: number;
   workIdleCloseNoIdleMs: number;
+  /**
+   * Before a job the user waits for: a work connection that was unused for `afterMs` must answer within
+   * `checkMs`, or a new one is opened. (A dead one would keep the user waiting for `workSilenceMs`.)
+   */
+  workRest: { afterMs: number; checkMs: number };
 
   /** Wait before the first reconnect after a connection that worked was lost. */
   lostRetryMs: number;
@@ -95,6 +100,7 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   idleSilenceMs: 5 * MIN,
   workIdleCloseMs: MIN,
   workIdleCloseNoIdleMs: 150 * SEC,
+  workRest: { afterMs: 10 * SEC, checkMs: 5 * SEC },
   lostRetryMs: SEC,
   backoffMs: backoffDelayMs,
   busyDelaysMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN],

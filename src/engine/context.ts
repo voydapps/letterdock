@@ -320,6 +320,10 @@ export interface EngineContext {
   sendRetryDelaysMs?: number[];
   /** Waits between two looks into the Sent folder for a message that may have been sent. */
   sentCheckDelaysMs?: number[];
+  /** After a send: the first sync of the Sent folder, and the pauses before the next ones (smtp/sentWatch.ts). */
+  sentSyncDelaysMs?: number[];
+  /** Opening a message that takes longer than this is logged with the time per step. Default 2000. */
+  slowOpenMs?: number;
   /** Wait before an Outbox step that broke off (a full disk) is looked at again. Default 60000. */
   outboxRetryMs?: number;
   /** Test-only: called at the named points of a send, so a test can stop the process exactly there. */

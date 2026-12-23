@@ -2,9 +2,9 @@
 // account, owned by its AccountSession. It uses the same path as opening a message
 // (MessageService.prefetch -> fetchAndCache) on the 'background' lane of the account's work pool.
 //
-// Rules, in short: Inbox only; one message in flight; a pause between messages; it yields to any
+// Rules, in short: Inbox and Sent only; one message in flight; a pause between messages; it yields to any
 // queued user or sync job; it never prunes the body cache (it stops at 90% of the cap instead);
-// new arrivals first, then the backfill (newest first).
+// new arrivals first, then the backfill (newest first; Sent after the whole Inbox).
 import type { EngineContext } from '../context';
 
 export const MAX_PREFETCH_BYTES = 1024 * 1024;
@@ -148,7 +148,7 @@ export class Prefetcher {
     this.kick();
   }
 
-  /** The sync stored new Inbox mail. */
+  /** The sync stored new mail in the Inbox or in Sent. */
   noteArrivals(ids: number[]): void {
     if (this.stopped || ids.length === 0) return;
     if (this.days() === 0) return;

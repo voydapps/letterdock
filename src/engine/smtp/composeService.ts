@@ -59,6 +59,7 @@ import type { Transporter } from 'nodemailer';
 import { REPAIR_LOOSE_KEY } from '../db/essentials';
 import { lastWithDate, markUpload, markWord, sortCopies, uidWord } from './draftCopies';
 import { SentFolder } from './sentFolder';
+import { SentWatch } from './sentWatch';
 import { sendOnce } from './smtpSend';
 import { createSmtpTransport } from './transport';
 
@@ -142,6 +143,7 @@ const copyKey = (accountId: string, messageId: string) => `${accountId}\n${messa
 export class ComposeService implements DraftsApi {
   private repo: ComposeRepo;
   private readonly sent: SentFolder;
+  private readonly sentWatch: SentWatch;
   /** Outbox rows: the next step of each, and the steps that run now. */
   private timers = new Map<number, ReturnType<typeof setTimeout>>();
   private running = new Map<number, Promise<void>>();
@@ -173,6 +175,7 @@ export class ComposeService implements DraftsApi {
   ) {
     this.repo = new ComposeRepo(ctx.db);
     this.sent = new SentFolder(ctx, sessions);
+    this.sentWatch = new SentWatch(ctx, sessions);
     ctx.drafts = this;
   }
 
@@ -181,6 +184,7 @@ export class ComposeService implements DraftsApi {
   /** Go on with the Outbox where the last run stopped, and tidy old files. */
   start(): void {
     this.stopped = false;
+    this.sentWatch.start();
     for (const row of this.repo.listOutbox()) {
       try {
         if (!this.running.has(row.id)) this.recover(row);
@@ -233,6 +237,7 @@ export class ComposeService implements DraftsApi {
   /** `limitMs`: do not wait longer than this for a send that is running (quit). Default: until it is over. */
   async shutdown(limitMs?: number): Promise<void> {
     this.stopped = true;
+    this.sentWatch.stop();
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
     for (const t of this.pushTimers.values()) clearTimeout(t);
@@ -1990,12 +1995,15 @@ export class ComposeService implements DraftsApi {
 
     // Keep a copy in Sent unless the provider already does (Gmail, Outlook / Microsoft 365).
     const account = this.ctx.accounts.get(row.account_id);
+    let hasCopy = true;
     if (account && !this.savesSentCopy(account)) {
+      hasCopy = false;
       const raw = await readFile(row.raw_path).catch(() => null);
       if (raw) {
         const r = await this.sent.save(account.id, meta.messageId, withBccHeader(raw, meta.req.bcc), o.lookFirst);
         // Offline: `flush` goes on when the account is back. Online: try again in a while, but not forever.
         const online = this.online(account.id);
+        hasCopy = r === 'done';
         if (r === 'later' && !(online && this.ctx.now() - (row.accepted_at ?? 0) > COPY_GIVE_UP_MS)) {
           if (online) this.schedule(id, this.ctx.now() + FOLLOW_UP_RETRY_MS);
           return;
@@ -2003,6 +2011,7 @@ export class ComposeService implements DraftsApi {
         if (r === 'later') this.ctx.log.warn({ outboxId: id }, 'sent, but no copy could be saved in Sent for days; giving up');
       }
     }
+    if (account && hasCopy) this.sentWatch.expect(account.id, meta.messageId);
     await this.checkpoint('copied');
     this.repo.deleteOutbox(id);
     this.accepted.delete(id);

@@ -115,7 +115,10 @@ export class AccountSession {
   private confirming = false;
   /** The account asks the user to sign in again. Slow silent retries go on behind it. */
   private signIn: { state: SignInState; error: AppError } | null = null;
-  /** The work pool must not sign in before this time (its jobs fail at once with `error`). */
+  /**
+   * The last login was refused: the work pool must not sign in (its jobs fail at once with `error`)
+   * until the session's own next try, not before `until`, got through.
+   */
   private hold: { until: number; error: AppError } | null = null;
   private networkTries = 0;
   private connectedAt = 0;
@@ -365,7 +368,8 @@ export class AccountSession {
   private async poolClient(): Promise<ImapFlow> {
     if (!this.isReady()) throw this.notConnected();
     const hold = this.hold;
-    if (hold && this.ctx.now() < hold.until) throw new AppException(hold.error.code, hold.error.message, hold.error);
+    // The planned test login (probe) decides when the pool may go on, so only one login is tried.
+    if (hold) throw new AppException(hold.error.code, hold.error.message, hold.error);
     const run = this.runId;
     const seq = this.refusalSeq;
     try {
@@ -379,7 +383,7 @@ export class AccountSession {
         const noCredential =
           e instanceof AppException &&
           (e.appError.code === 'AUTH_FAILED' || e.appError.code === 'OAUTH_REAUTH_REQUIRED') &&
-          !(this.hold && this.ctx.now() < this.hold.until);
+          !this.hold;
         // Two logins refused at the same moment are one refusal: only the first one counts here.
         const refused = classifyLoginError(e) !== null && this.refusalSeq === seq + 1;
         if (noCredential || refused) this.connectFailed(e);
@@ -476,6 +480,9 @@ export class AccountSession {
     if (this.attemptRunning === id) this.attemptRunning = 0;
     if (this.stopped || gen !== this.connectGeneration || !this.pool) return closeQuietly(client);
     this.pool.adopt(client);
+    // The main connection was lost while we signed in (its own plan could not start then): "online"
+    // without it would mean no new mail and no polling, so open it now.
+    if (!this.idleHealthy()) return this.connect();
     const wasSignedOut = this.signIn !== null;
     this.connected();
     if (wasSignedOut || this.needBootstrap) void this.afterOnline(gen);
@@ -718,8 +725,9 @@ export class AccountSession {
   /** Run a job on the work pool. While the account connects, the job waits for the result of that. */
   async run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
     if (this.pool && !this.isReady()) {
-      // The user wants something from the server: a good moment to stop waiting for the backoff.
-      if (priority === 'user' && this.attemptRunning === 0) this.retryNow('user');
+      // Something is wanted from the server: a good moment to stop waiting for the backoff. Not after a
+      // refused or unwelcome login: only the slow retries, Retry and Sync now may sign in then.
+      if (priority === 'user' && this.attemptRunning === 0 && !this.signIn && !this.hold) this.retryNow('user');
       if (this.attemptRunning !== 0) await this.attemptDone;
     }
     const pool = this.pool;
@@ -852,13 +860,17 @@ export class AccountSession {
         if (stale()) return;
         await this.syncFolderRow(f, 'sync').catch((e) => {
           this.syncFailed(f.path, e);
-          if (this.hold) complete = false; // logins are refused right now: do the rest after that
+          // Logins are refused right now: do the rest after that. Any other passing problem gets a few
+          // more tries, because a folder that never finished its first sync is not polled.
+          if (this.hold) complete = false;
+          else if (mapNetworkError(e).retryable && this.recheckTries < this.t.recheckMs.length) complete = false;
           // The Inbox must not wait for the next poll (10 minutes with IDLE).
           if (f.role === 'inbox' && !stale()) this.scheduleRecheck();
         });
       }
       if (stale()) return;
       this.needBootstrap = !complete;
+      if (!complete) this.scheduleRecheck();
     } catch (e) {
       if (stale()) return;
       this.syncFailed('(folder list)', e);

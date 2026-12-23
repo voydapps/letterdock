@@ -102,10 +102,12 @@ interface ListState {
   focusId: MessageId | null;
   selectMode: boolean;
   /**
-   * The selection was made by ticking or extending (check box, Ctrl, Shift, Select all). When false,
-   * one selected row only means "open", and ticking another box does not take it along.
+   * Rows are being ticked (check box, x, select mode). `selectedIds` then holds only the ticked rows:
+   * it is what actions apply to, and nothing is opened by it. The open mail is `heldId`.
+   * When false, one selected row is the open mail (read it through `openIdOf`).
    */
-  ticked: boolean;
+  boxMode: boolean;
+  heldId: MessageId | null;
   /**
    * Rows of an unread-only list that were read while open. They stay on screen (shown as read) while
    * they are selected, and leave the list when the selection moves on or the view changes.
@@ -124,7 +126,7 @@ interface ListState {
   selectOnly: (id: MessageId) => void;
   /** Ctrl+click and select mode: add or remove a row. */
   toggle: (id: MessageId) => void;
-  /** The row's check box (or the x key): a mail that is only open does not join the selection. */
+  /** The row's check box (or x, or a tap in select mode): never opens, a mail that is only open does not join. */
   tick: (id: MessageId) => void;
   rangeTo: (id: MessageId) => void;
   selectAll: () => void;
@@ -231,13 +233,13 @@ function isUnreadFiltered(s: Pick<ListState, 'scope' | 'unreadOnly' | 'search'>)
  * Rows read through a multi-selection are not "open", so they leave at once.
  */
 function withSticky(
-  cur: Pick<ListState, 'items' | 'pinnedCount' | 'selectedIds' | 'stickyIds' | 'scope' | 'unreadOnly' | 'search'>,
+  cur: Pick<ListState, 'items' | 'pinnedCount' | 'selectedIds' | 'stickyIds' | 'scope' | 'unreadOnly' | 'search' | 'boxMode' | 'heldId'>,
   items: ListItem[],
   pinnedCount: number,
 ): { items: ListItem[]; pinnedCount: number; stickyIds: MessageId[] } {
   if (!isUnreadFiltered(cur)) return { items, pinnedCount, stickyIds: [] };
-  const open = cur.selectedIds.length === 1 ? cur.selectedIds[0]! : null;
-  const want = new Set(cur.stickyIds.filter((id) => cur.selectedIds.includes(id)));
+  const open = openIdOf(cur);
+  const want = new Set(cur.stickyIds.filter((id) => cur.selectedIds.includes(id) || id === open));
   if (open !== null) want.add(open);
   const have = new Set(items.map((m) => m.id));
   const out = items.slice();
@@ -263,10 +265,22 @@ function withSticky(
   return { items: out, pinnedCount: pinned, stickyIds: kept };
 }
 
-/** Drop sticky rows that are no longer selected (the user moved on). */
+/** Ticking ends: the open mail (if any) is the selection again. */
+function leaveBoxMode(s: ListState): Partial<ListState> {
+  const open = s.boxMode ? s.heldId : null;
+  return { boxMode: false, heldId: null, selectedIds: open !== null ? [open] : [], anchorId: open };
+}
+
+/** Outside select mode, unticking (or losing) the last ticked row ends the ticking. */
+function settle(s: ListState): Partial<ListState> {
+  return s.boxMode && !s.selectMode && s.selectedIds.length === 0 ? leaveBoxMode(s) : {};
+}
+
+/** Drop sticky rows that are no longer selected or open (the user moved on). */
 function dropSticky(s: ListState): Partial<ListState> {
   if (s.stickyIds.length === 0) return {};
-  const keep = new Set(s.stickyIds.filter((id) => s.selectedIds.includes(id)));
+  const open = openIdOf(s);
+  const keep = new Set(s.stickyIds.filter((id) => s.selectedIds.includes(id) || id === open));
   const gone = new Set(s.stickyIds.filter((id) => !keep.has(id)));
   if (gone.size === 0) return {};
   return {
@@ -304,7 +318,8 @@ export const useList = create<ListState>((set, get) => ({
   anchorId: null,
   focusId: null,
   selectMode: false,
-  ticked: false,
+  boxMode: false,
+  heldId: null,
   stickyIds: [],
 
   async load(view, unreadOnly, groupedArg) {
@@ -322,7 +337,7 @@ export const useList = create<ListState>((set, get) => ({
     const toggled = !sameScope && prev.key !== '' && baseKey(prev.key) === baseKey(key) && !prev.search;
     const carryIds = toggled
       ? prev.items
-          .filter((m) => prev.selectedIds.includes(m.id))
+          .filter((m) => (prev.boxMode ? m.id === prev.heldId : prev.selectedIds.includes(m.id)))
           .flatMap((m) => (m.conv ? m.conv.messageIds : [m.id]))
       : [];
     set({
@@ -347,7 +362,8 @@ export const useList = create<ListState>((set, get) => ({
             anchorId: null,
             focusId: null,
             selectMode: false,
-            ticked: false,
+            boxMode: false,
+            heldId: null,
             stickyIds: [],
           }),
     });
@@ -361,16 +377,20 @@ export const useList = create<ListState>((set, get) => ({
         : undefined;
       const merged = sameScope ? withSticky(get(), all, pinned.length) : { items: all, pinnedCount: pinned.length, stickyIds: [] };
       // Selected rows that are not on the reloaded page must not be counted (or acted on).
-      const kept = get().selectedIds.filter((id) => merged.items.some((m) => m.id === id));
+      const onPage = (id: MessageId | null) => id !== null && merged.items.some((m) => m.id === id);
+      const kept = get().selectedIds.filter(onPage);
+      const held = get().heldId;
       set({
         ...merged,
         selectedIds: kept,
+        heldId: onPage(held) ? held : null,
         nextCursor: res.nextCursor,
         canLoadOlder: res.canLoadOlderFromServer,
         total: res.total,
         loading: false,
         ...(carried ? { selectedIds: [carried.id], anchorId: carried.id, focusId: carried.id } : {}),
       });
+      set(settle(get()));
     } catch (e) {
       if (mine !== seq) return;
       set({ loading: false, error: asAppError(e) });
@@ -458,9 +478,11 @@ export const useList = create<ListState>((set, get) => ({
             stickyIds: m.stickyIds,
             search: cur.search && { ...cur.search, parsedFilters: res.parsedFilters, totalApprox: res.totalApprox },
             selectedIds: cur.selectedIds.filter((id) => ids.has(id)),
+            heldId: cur.heldId !== null && ids.has(cur.heldId) ? cur.heldId : null,
             focusId: cur.focusId !== null && ids.has(cur.focusId) ? cur.focusId : null,
           };
         });
+        set(settle(get()));
       } catch {
         /* the next event retries */
       }
@@ -477,8 +499,10 @@ export const useList = create<ListState>((set, get) => ({
           items,
           total: items.length,
           selectedIds: cur.selectedIds.filter((id) => ids.has(id)),
+          heldId: cur.heldId !== null && ids.has(cur.heldId) ? cur.heldId : null,
           focusId: cur.focusId !== null && ids.has(cur.focusId) ? cur.focusId : null,
         }));
+        set(settle(get()));
       } catch {
         /* the next event retries */
       }
@@ -528,10 +552,12 @@ export const useList = create<ListState>((set, get) => ({
           refreshing: false,
           error: null,
           selectedIds,
+          heldId: keep(cur.heldId),
           focusId: keep(cur.focusId),
           anchorId: keep(cur.anchorId),
         };
       });
+      set(settle(get()));
     } catch {
       if (mine === seq) set({ refreshing: false });
     }
@@ -551,7 +577,9 @@ export const useList = create<ListState>((set, get) => ({
       focusId: cur.focusId !== null && gone.has(cur.focusId) ? null : cur.focusId,
       anchorId: cur.anchorId !== null && gone.has(cur.anchorId) ? null : cur.anchorId,
       stickyIds: cur.stickyIds.filter((id) => !gone.has(id)),
+      heldId: cur.heldId !== null && gone.has(cur.heldId) ? null : cur.heldId,
     }));
+    set(settle(get()));
   },
 
   async searchOnServer() {
@@ -579,7 +607,8 @@ export const useList = create<ListState>((set, get) => ({
   },
 
   selectOnly: (id) => {
-    set({ selectedIds: [id], anchorId: id, focusId: id, ticked: false });
+    // Opening a mail ends any ticking and select mode.
+    set({ selectedIds: [id], anchorId: id, focusId: id, boxMode: false, heldId: null, selectMode: false });
     set(dropSticky(get()));
   },
   toggle: (id) => {
@@ -588,16 +617,13 @@ export const useList = create<ListState>((set, get) => ({
       selectedIds: cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
       anchorId: id,
       focusId: id,
-      ticked: true,
     });
+    set(settle(get()));
     set(dropSticky(get()));
   },
   tick: (id) => {
-    const { selectedIds, selectMode, ticked } = get();
-    const onlyOpen = !selectMode && !ticked && selectedIds.length === 1;
-    if (!onlyOpen || selectedIds[0] === id) return get().toggle(id);
-    set({ selectedIds: [id], anchorId: id, focusId: id, ticked: true });
-    set(dropSticky(get()));
+    enterBoxMode(set, get);
+    get().toggle(id);
   },
   rangeTo: (id) => {
     const { items, anchorId } = get();
@@ -605,23 +631,38 @@ export const useList = create<ListState>((set, get) => ({
     const b = items.findIndex((m) => m.id === id);
     if (a < 0 || b < 0) return get().selectOnly(id);
     const [lo, hi] = a < b ? [a, b] : [b, a];
-    set({ selectedIds: items.slice(lo, hi + 1).map((m) => m.id), focusId: id, ticked: true });
+    set({ selectedIds: items.slice(lo, hi + 1).map((m) => m.id), focusId: id });
     set(dropSticky(get()));
   },
   selectAll: () => {
-    set({ selectedIds: get().items.map((m) => m.id), ticked: true });
+    set({ selectedIds: get().items.map((m) => m.id) });
     set(dropSticky(get()));
   },
   clearSelection: () => {
-    set({ selectedIds: [], anchorId: null, ticked: false });
+    if (get().selectMode) set({ selectedIds: [], anchorId: null });
+    else set(leaveBoxMode(get()));
     set(dropSticky(get()));
   },
   setSelectMode: (on) => {
-    set({ selectMode: on, ...(on ? {} : { selectedIds: [], ticked: false }) });
+    if (on) {
+      enterBoxMode(set, get);
+      set({ selectMode: true });
+    } else {
+      set({ selectMode: false });
+      set(leaveBoxMode(get()));
+    }
     set(dropSticky(get()));
   },
   setFocus: (id) => set({ focusId: id }),
 }));
+
+/** Start ticking: the open mail is set aside and is not part of the ticked rows. */
+function enterBoxMode(set: (p: Partial<ListState>) => void, get: () => ListState): void {
+  const s = get();
+  if (s.boxMode) return;
+  const open = openIdOf(s);
+  set({ boxMode: true, heldId: open, selectedIds: open !== null ? [] : s.selectedIds });
+}
 
 /** The Snoozed view: every snoozed message, soonest wake time first (DESIGN-SPEC 3.13.2). */
 async function readSnoozed(accountId: string | null): Promise<ListItem[]> {
@@ -653,7 +694,7 @@ async function loadSnoozed(
     nextCursor: null,
     canLoadOlder: false,
     endReached: true,
-    ...(same ? {} : { items: [], total: null, selectedIds: [], anchorId: null, focusId: null, selectMode: false, ticked: false, stickyIds: [] }),
+    ...(same ? {} : { items: [], total: null, selectedIds: [], anchorId: null, focusId: null, selectMode: false, boxMode: false, heldId: null, stickyIds: [] }),
   });
   try {
     const items = await readSnoozed(accountId);
@@ -663,7 +704,9 @@ async function loadSnoozed(
       total: items.length,
       loading: false,
       selectedIds: get().selectedIds.filter((id) => items.some((m) => m.id === id)),
+      heldId: items.some((m) => m.id === get().heldId) ? get().heldId : null,
     });
+    set(settle(get()));
   } catch (e) {
     if (mine !== seq) return;
     set({ loading: false, error: asAppError(e) });
@@ -700,7 +743,8 @@ async function loadSearch(
           anchorId: null,
           focusId: null,
           selectMode: false,
-          ticked: false,
+          boxMode: false,
+          heldId: null,
           stickyIds: [],
           search: { query, accountId, parsedFilters: [], totalApprox: 0, coverage: { messagesIndexed: 0, bodiesIndexed: 0 }, serverAdded: null },
         }),
@@ -714,6 +758,7 @@ async function loadSearch(
       return {
         ...merged,
         selectedIds: cur.selectedIds.filter((id) => merged.items.some((m) => m.id === id)),
+        heldId: merged.items.some((m) => m.id === cur.heldId) ? cur.heldId : null,
         loading: false,
         nextCursor: null,
         canLoadOlder: false,
@@ -729,13 +774,22 @@ async function loadSearch(
         },
       };
     });
+    set(settle(get()));
   } catch (e) {
     if (mine !== seq) return;
     set({ loading: false, error: asAppError(e) });
   }
 }
 
-/** The message shown in the reading pane: only when exactly one is selected. */
-export function openIdOf(s: Pick<ListState, 'selectedIds'>): MessageId | null {
+/** The message shown in the reading pane. While rows are ticked it is the one that was open before. */
+export function openIdOf(s: Pick<ListState, 'selectedIds'> & Partial<Pick<ListState, 'boxMode' | 'heldId'>>): MessageId | null {
+  if (s.boxMode) return s.heldId ?? null;
   return s.selectedIds.length === 1 ? s.selectedIds[0]! : null;
+}
+
+/** What keys and commands act on: the ticked or selected rows, else the open mail. */
+export function targetIds(s: Pick<ListState, 'selectedIds' | 'boxMode' | 'heldId'>): MessageId[] {
+  if (s.selectedIds.length > 0) return s.selectedIds;
+  const open = openIdOf(s);
+  return open !== null ? [open] : [];
 }

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { CONV_MOVE_EVENT, LIST_MOVE_EVENT, isPlainKey, isTypingTarget, matchShortcut, startsSequence, worksWhileTyping, type ShortcutId } from '../../lib/shortcuts';
 import { useApp, accountInbox, activePreset } from '../../store/app';
-import { useList } from '../../store/list';
+import { targetIds, useList } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { applyToMessages, composeFrom, deleteMessages, deleteMessagesPermanently, newMessage, openCompose, pickEmlFiles, openInWindow, roleOf } from '../../lib/actions';
 import { allMuted, allPinned, canMute, canSnoozeRole, openSnoozeMenu, setMuted, setPinned, snoozeAnchor } from '../../lib/light';
@@ -57,6 +57,8 @@ export function useGlobalShortcuts(): void {
   useEffect(() => {
     // The key pressed just before, for "g then i" (Gmail style).
     let prev: { key: string; at: number } | null = null;
+    // The held key started on ticked or several rows (or none): its repeats must not go on to other mail.
+    let bulkPress = false;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing) return;
       if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return; // a modifier alone is not a key press
@@ -90,13 +92,21 @@ export function useGlobalShortcuts(): void {
       const list = useList.getState();
       // A held key stops at the selection: after a bulk delete the focused row was never picked or opened.
       const focusIds = list.focusId !== null && !e.repeat ? [list.focusId] : [];
-      const ids = list.selectedIds.length ? list.selectedIds : focusIds;
+      const targets = targetIds(list);
+      const ids = targets.length ? targets : focusIds;
+      if (!e.repeat) bulkPress = list.boxMode || list.selectedIds.length !== 1;
+      else if (bulkPress && (sc.id === 'delete' || sc.id === 'deletePermanent' || sc.id === 'archive')) {
+        e.preventDefault();
+        return;
+      }
       const first = list.items.find((m) => m.id === ids[0]);
       // The outbox and Scheduled views have no message list on screen (Scheduled has its own keys): message keys must not touch rows that are hidden.
       const messageLevel = ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled';
 
       const cardAttr = target?.closest('.ccard[data-mid]')?.getAttribute('data-mid');
-      const cardId = cardAttr && !target?.closest('.ccard.isdraft') ? Number(cardAttr) : null;
+      // While rows are ticked, the keys act on them, also with focus inside the open conversation.
+      const ticking = list.boxMode && list.selectedIds.length > 0;
+      const cardId = !ticking && cardAttr && !target?.closest('.ccard.isdraft') ? Number(cardAttr) : null;
 
       const run = (fn: () => void) => {
         e.preventDefault();
@@ -153,6 +163,7 @@ export function useGlobalShortcuts(): void {
           if (ui.page === 'settings') return run(() => ui.closeSettings());
           if (ui.mode === 'narrow' && ui.readerOpen) return run(() => ui.set({ readerOpen: false }));
           if (list.selectMode) return run(() => list.setSelectMode(false));
+          if (list.boxMode) return run(() => list.clearSelection());
           return;
         }
         default:
@@ -178,6 +189,7 @@ export function useGlobalShortcuts(): void {
         case 'print':
           return run(() => {
             if (ids.length !== 1 || !first) toast('Select one message to print it.');
+            else if (list.boxMode && first.id !== list.heldId) toast('Open the message to print it.');
             else printOpenMessage(first.id);
           });
         case 'delete':
@@ -228,9 +240,10 @@ export function useGlobalShortcuts(): void {
             const id = list.focusId ?? list.selectedIds[list.selectedIds.length - 1] ?? null;
             if (id === null) return;
             // The first press turns on the check boxes and keeps a row that is already selected checked.
-            if (list.selectMode) list.toggle(id);
+            if (list.selectMode) list.tick(id);
             else {
-              if (!list.selectedIds.includes(id)) list.tick(id);
+              const alreadyTicked = list.selectedIds.includes(id) && (list.boxMode || list.selectedIds.length > 1);
+              if (!alreadyTicked) list.tick(id);
               list.setSelectMode(true);
             }
           });

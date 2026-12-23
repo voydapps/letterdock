@@ -12,6 +12,7 @@ import { useAccountColor } from '../lib/hooks';
 import { initials } from '../lib/format';
 import { createRuleFromSender } from '../features/rules/ruleActions';
 import { showsForget } from '../lib/contactPopoverRules';
+import { copyText } from '../lib/clipboard';
 
 /**
  * The address popover (DESIGN-SPEC 3.6, 3.12.3, 7.4 `ContactPopover`): click a sender or recipient
@@ -208,10 +209,7 @@ function Popover({ target }: { target: Target }) {
     fn();
   };
   const copy = () =>
-    void navigator.clipboard.writeText(target.address).then(
-      () => toast('Address copied.'),
-      () => toastError('Could not copy.'),
-    );
+    void copyText(target.address).then((ok) => (ok ? toast('Address copied.') : toastError('Could not copy.')));
   const remove = () => {
     void call('contacts.forget', { address: target.address })
       .then(() => toast(`${shownName} removed from suggestions.`))

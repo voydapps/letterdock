@@ -6,6 +6,8 @@ import { addAddresses, chipLabel, isValidAddress, parseRecipients, resolvePendin
 import { call, logRenderer } from '../../lib/api';
 import { isValidEmail } from '../../lib/format';
 import { RecipientSuggestions, type SuggestionsPlacement } from './RecipientSuggestions';
+import { copyText } from '../../lib/clipboard';
+import { toastError } from '../../store/toasts';
 
 export type RecipientKind = 'to' | 'cc' | 'bcc';
 const KIND_LABEL: Record<RecipientKind, string> = { to: 'To', cc: 'Cc', bcc: 'Bcc' };
@@ -251,7 +253,7 @@ export function RecipientField({
       {
         label: 'Copy address',
         icon: 'copy' as const,
-        onSelect: () => void navigator.clipboard.writeText(a.address).catch(() => undefined),
+        onSelect: () => void copyText(a.address).then((ok) => ok || toastError('Could not copy.')),
       },
       { label: 'Remove', icon: 'x' as const, onSelect: () => onChange(value.filter((v) => v !== a)) },
     ]);

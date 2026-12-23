@@ -7,7 +7,7 @@ import { ScheduledList, ScheduledReader } from '../scheduled/ScheduledPane';
 import { useScheduled } from '../../store/scheduled';
 import { ResizeHandle } from '../../components/ui';
 import { LIMITS, useUi } from '../../store/ui';
-import { useList } from '../../store/list';
+import { openIdOf, useList } from '../../store/list';
 
 export function MailPanes() {
   const mode = useUi((s) => s.mode);
@@ -16,7 +16,7 @@ export function MailPanes() {
   const listW = useUi((s) => s.listW);
   const drawerOpen = useUi((s) => s.drawerOpen);
   const readerOpen = useUi((s) => s.readerOpen);
-  const selectedCount = useList((s) => s.selectedIds.length);
+  const hasMail = useList((s) => openIdOf(s) !== null || (!s.boxMode && s.selectedIds.length >= 2));
   const outbox = useUi((s) => s.view.kind === 'outbox');
   const scheduled = useUi((s) => s.view.kind === 'scheduled');
   const scheduledSelected = useScheduled((s) => s.selectedId !== null);
@@ -38,7 +38,7 @@ export function MailPanes() {
   const listEff = Math.max(LIMITS.list.min, Math.min(listCap, maxList, LIMITS.list.max));
 
   // Narrow: only the list or only the reading pane is visible.
-  const showReader = mode === 'narrow' && readerOpen && (scheduled ? scheduledSelected : selectedCount >= 1);
+  const showReader = mode === 'narrow' && readerOpen && (scheduled ? scheduledSelected : hasMail);
   const List = scheduled ? ScheduledList : MessageList;
   const Reader = scheduled ? ScheduledReader : ReadingPane;
 

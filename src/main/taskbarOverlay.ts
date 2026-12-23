@@ -10,6 +10,7 @@
 //    new one is set, all destroyed at the end. It only needs the small `OverlayNative` interface, so tests mock it.
 //
 // Nothing here imports Electron.
+import { system32File } from './systemPaths';
 
 /** The Win32 and COM calls the overlay needs. HICON and HWND values are BigInt. */
 export interface OverlayNative {
@@ -147,8 +148,8 @@ export function loadNativeOverlay(
   if (loaded) return loaded;
   if (process.platform !== 'win32') throw new Error('the taskbar overlay is Windows only');
   const koffi = requireKoffi() as KoffiLike;
-  const ole32 = koffi.load('ole32.dll');
-  const user32 = koffi.load('user32.dll');
+  const ole32 = koffi.load(system32File('ole32.dll'));
+  const user32 = koffi.load(system32File('user32.dll'));
   const fn = (lib: { func(decl: string): unknown }, decl: string): Fn => lib.func(decl) as Fn;
   koffi.struct('LD_GUID', { Data1: 'uint32', Data2: 'uint16', Data3: 'uint16', Data4: koffi.array('uint8', 8) });
   const coInitializeEx = fn(ole32, 'int32 __stdcall CoInitializeEx(void *reserved, uint32 flags)');

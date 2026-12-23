@@ -1,8 +1,8 @@
 // "Save all" for the attachments of an opened .eml file (DESIGN-SPEC 3.14.3 / 3.14.5): the user picked
 // the folder; every name is made safe and an existing file is never overwritten.
-import { writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { safeFileName } from '../shared/fileName';
+import { writeMailFile } from './mailFile';
 
 export interface SaveFolderDeps {
   /** Writes the file only when it does not exist yet; rejects with code EEXIST otherwise. */
@@ -10,7 +10,7 @@ export interface SaveFolderDeps {
 }
 
 const nodeDeps: SaveFolderDeps = {
-  writeNew: (path, data) => writeFile(path, data, { flag: 'wx' }),
+  writeNew: (path, data) => writeMailFile(path, data, { flag: 'wx' }),
 };
 
 /** Writes the files into `folder`. Returns how many were saved. A name taken already gets " (2)", " (3)"... */

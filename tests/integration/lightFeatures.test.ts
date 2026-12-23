@@ -43,7 +43,8 @@ const LIST_HEADERS = [
   'List-Unsubscribe-Post: List-Unsubscribe=One-Click',
   'List-Id: "Example News" <news.example.com>',
 ];
-const AR_PASS = 'Authentication-Results: mx.provider.test; dkim=pass header.d=news.example.com; spf=pass; dmarc=pass';
+/** Written by the server of the test account (me@example.com). */
+const AR_PASS = 'Authentication-Results: mx.example.com; dkim=pass header.d=news.example.com; spf=pass; dmarc=pass';
 
 interface BootOpts {
   extra?: SeedMessage[];
@@ -603,6 +604,7 @@ describe('unsubscribe', () => {
     const c = await boot({
       extra: [
         mk('Unknown sender', '<u1@x>', []),
+        mk('Good result, foreign server', '<u5@x>', ['Authentication-Results: mx.p.test; dkim=pass header.d=news.example.com; spf=pass; dmarc=pass']),
         mk('Failed dkim', '<u2@x>', ['Authentication-Results: mx.p.test; dkim=fail header.d=news.example.com; spf=pass']),
         mk('Wrong domain', '<u3@x>', ['Authentication-Results: mx.p.test; dkim=pass header.d=evil.test']),
         mk('Forged lower header', '<u4@x>', [
@@ -613,6 +615,8 @@ describe('unsubscribe', () => {
     });
     const info = (s: string) => call<UnsubscribeInfo>(c.h, 'unsubscribe.info', { messageId: idOf(c, s) });
     expect(await info('Unknown sender')).toMatchObject({ auth: 'unknown', available: true });
+    // A sender can write a good result himself: it proves nothing, but Unsubscribe stays (with one more question).
+    expect(await info('Good result, foreign server')).toMatchObject({ auth: 'unknown', available: true });
     expect(await info('Failed dkim')).toMatchObject({ auth: 'failed', available: false });
     expect((await info('Failed dkim')).methods.length).toBeGreaterThan(0);
     expect(await info('Wrong domain')).toMatchObject({ auth: 'failed', available: false });

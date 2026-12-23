@@ -179,6 +179,7 @@ export const schemas: Schemas = {
         username: str(320),
       })
       .partial(),
+    password: str(1000).optional(),
   }),
   'accounts.updateCredentials': z.object({ accountId, password: str(1000) }),
   'accounts.remove': z.object({ accountId }),

@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BrowserWindow, nativeTheme, screen, shell } from 'electron';
+import { app, BrowserWindow, nativeTheme, screen, shell } from 'electron';
 import { isSafeExternalUrl } from '../shared/safety';
 import { appIconPath } from './appIcon';
 
@@ -72,6 +72,7 @@ export function createMainWindow(opts: {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
       webSecurity: true,
       allowRunningInsecureContent: false,
       spellcheck: false,

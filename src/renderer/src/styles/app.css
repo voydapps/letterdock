@@ -946,7 +946,8 @@ svg.i.fill {
 .list-inactive .row.sel {
   background: var(--sel-in);
 }
-.row.sel::before {
+.row.sel::before,
+.row.open::before {
   content: '';
   position: absolute;
   left: 0;
@@ -956,6 +957,11 @@ svg.i.fill {
   height: 16px;
   border-radius: 2px;
   background: var(--accent);
+}
+/* The mail on screen while other rows are ticked: a tall bar, no selection tint. */
+.row.open::before {
+  height: 36px;
+  margin-top: -18px;
 }
 .row.focus {
   box-shadow:
@@ -1003,6 +1009,8 @@ svg.i.fill {
 .row .slot .cb.checked {
   background: var(--accent);
   border-color: var(--accent);
+  /* A ticked box stays visible without hover: it says what the actions will apply to. */
+  opacity: 1;
 }
 .row .slot .cb svg.i {
   width: 12px;
@@ -1420,6 +1428,26 @@ mark {
 }
 .mbar > div {
   height: 1px;
+}
+/* Where a link goes: a small line at the bottom left of the message area, like in a browser (lib/linkLine.ts). */
+.linkline {
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  padding: 3px 10px 4px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t2);
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-bottom: 0;
+  border-radius: 0 6px 0 0;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.linkline[hidden] {
+  display: none;
 }
 .mbody iframe {
   width: 100%;
@@ -2677,6 +2705,9 @@ kbd {
   .row.sel,
   .srow.sel {
     outline: 2px solid Highlight;
+  }
+  .row.open {
+    outline: 1px dashed Highlight;
   }
   .btn.primary {
     forced-color-adjust: none;

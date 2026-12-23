@@ -164,6 +164,23 @@ export class FolderOps {
     return this.prefixFor(accountId);
   }
 
+  /**
+   * A mail is back in this folder on the server, and it has no row here yet. An Empty that waits could not tell it from
+   * old mail that was never downloaded: it deletes only what it hid.
+   */
+  emptyOnlyHidden(accountId: string, folderId: FolderId): void {
+    for (const o of this.queue.folderOps(accountId)) {
+      if (o.kind !== 'folderEmpty' || o.p.folderId !== folderId || o.p.next == null) continue;
+      o.p = { ...o.p, next: null };
+      this.queue.persistPayload(o);
+    }
+  }
+
+  /** A mail could not be moved out of the folder: deleting it would delete that mail for good. */
+  cannotLeave(): AppException {
+    return new AppException(NOT_EMPTY.code, 'The folder was not deleted, because a message in it could not be moved out.', { details: NOT_EMPTY.details });
+  }
+
   private changed(accountId: string): void {
     this.ctx.hub.emit({ type: 'folders:changed', accountId });
     this.ctx.hub.touchCounts();
@@ -392,20 +409,25 @@ export class FolderOps {
    * Empty (Trash / Junk): hide every row at once (a sync must not bring them back) and queue one op
    * that deletes the folder content on the server. Moves into the folder that are still waiting
    * stay in the queue before the op, so they are sent first and then deleted with the rest.
+   * `keep`: the user had moved these out, and the server did not take them. They stay, and they are shown.
    */
-  emptyLocal(row: FolderRow): number {
+  emptyLocal(row: FolderRow, keep: ReadonlySet<MessageId>): number {
     const accountId = row.account_id;
     this.errors.delete(String(row.id));
-    const all = this.ctx.messages.idsForFolder(row.id);
-    const visible = this.ctx.messages.list({
+    const inside = this.ctx.messages.idsForFolder(row.id);
+    const all = inside.filter((id) => !keep.has(id));
+    const total = this.ctx.messages.list({
       scope: { kind: 'folder', folderId: row.id },
       cursor: null,
       limit: 1,
     }).total ?? 0;
+    const visible = Math.max(0, total - (inside.length - all.length));
     this.ctx.db.transaction(() => {
       this.ctx.messages.setFlagColumn(all, 'flag_deleted', true);
       const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
-      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next });
+      // (Is one of them not here yet, only on the server? Then only what was hidden is deleted.)
+      const known = [...keep].every((id) => this.ctx.messages.row(id)?.folder_id === row.id);
+      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next: known ? next : null });
     })();
     this.ctx.folders.recomputeCounts(row.id);
     this.ctx.hub.changed({ folderIds: [row.id], removed: all });
@@ -780,7 +802,7 @@ export class FolderOps {
       this.sessions.get(accountId).run('user', async (c) => {
         const at = (await c.list()).find((e) => e.path === path);
         if (!at) return; // already gone
-        if (keep) throw no(NOT_EMPTY, 'The folder was not deleted, because a message in it could not be moved out.');
+        if (keep) throw this.cannotLeave();
         if (!at.flags.has('\\Noselect') && !at.flags.has('\\NonExistent')) {
           const { exists, uidValidity, uidNext } = await c.mailboxOpen(path, { readOnly: true });
           if (exists > 0) {

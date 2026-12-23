@@ -165,9 +165,15 @@ export class FolderService {
         'Special folders such as Inbox or Sent cannot be deleted.',
       );
     }
-    await this.actions.settleRunning(row.account_id);
+    const inIt = (path: string): boolean => {
+      const f = this.ctx.folders.row(req.folderId);
+      return f !== null && (path === f.path || (f.delimiter !== null && path.startsWith(f.path + f.delimiter)));
+    };
+    const back = await this.actions.settleBefore(row.account_id, (f) => inIt(f.path));
     const fresh = this.ctx.folders.row(req.folderId);
     if (!fresh) return;
+    // The user had moved that mail out. It is shown in the folder again: he can look, and delete the folder then.
+    if (back.size > 0) throw this.actions.folderOps.cannotLeave();
     const key = this.actions.folderOps.deleteLocal(fresh);
     await this.settle(row.account_id);
     const err = key === null ? undefined : this.actions.folderOps.takeError(key);

@@ -2,6 +2,7 @@ import { ImapFlow } from 'imapflow';
 import type { Account } from '../../shared/ipc';
 import type { Credential } from '../../shared/internal';
 import type { Logger } from '../logger';
+import { DEFAULT_TIMINGS } from './connTimings';
 
 export type Priority = 'user' | 'sync' | 'background';
 
@@ -120,18 +121,20 @@ export function createImapClient(
 /** Counting semaphore for the global limit of simultaneous work connections. */
 export class Semaphore {
   private waiters: (() => void)[] = [];
+  /** Jobs that a user waits for: they go before the others. */
+  private urgent: (() => void)[] = [];
   private used = 0;
   constructor(private readonly max: number) {}
 
-  async acquire(): Promise<() => void> {
-    if (this.used >= this.max) await new Promise<void>((res) => this.waiters.push(res));
+  async acquire(urgent = false): Promise<() => void> {
+    if (this.used >= this.max) await new Promise<void>((res) => (urgent ? this.urgent : this.waiters).push(res));
     this.used++;
     let released = false;
     return () => {
       if (released) return;
       released = true;
       this.used--;
-      this.waiters.shift()?.();
+      (this.urgent.shift() ?? this.waiters.shift())?.();
     };
   }
 }
@@ -153,6 +156,7 @@ export class IdleBudget {
 
 interface Job {
   priority: Priority;
+  since: number;
   run: (c: ImapFlow) => Promise<unknown>;
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
@@ -165,12 +169,23 @@ function poolClosed(): Error {
 
 const PRIORITY_ORDER: Priority[] = ['user', 'sync', 'background'];
 
+/** How the job that runs on this connection got it (for the log line about a slow open). */
+export interface JobStart {
+  /** Waited until a connection was free. */
+  queueMs: number;
+  /** Checked the old connection, or opened a new one and signed in. */
+  connectMs: number;
+  newConnection: boolean;
+}
+const jobStarts = new WeakMap<ImapFlow, JobStart>();
+export const jobStartOf = (c: ImapFlow): JobStart | undefined => jobStarts.get(c);
+
 /**
  * Per-account pool of work connections. Jobs run with exclusive use of one client.
  * FIFO within a priority; `user` jobs jump ahead of `sync`, which jump ahead of `background`.
  */
 export class WorkPool {
-  private idle: { client: ImapFlow; timer: ReturnType<typeof setTimeout> }[] = [];
+  private idle: { client: ImapFlow; since: number; timer: ReturnType<typeof setTimeout> }[] = [];
   private active = 0;
   private queues: Record<Priority, Job[]> = { user: [], sync: [], background: [] };
   private closed = false;
@@ -186,6 +201,8 @@ export class WorkPool {
     private readonly idleCloseMs: () => number = () => 60_000,
     /** A connection went silent in the middle of a job (the network may be gone without a word). */
     private readonly onSilent: () => void = () => undefined,
+    /** When a rested connection is checked before the user's job (connTimings.ts, `workRest`). */
+    private readonly rest: { afterMs: number; checkMs: number } = DEFAULT_TIMINGS.workRest,
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -193,6 +210,7 @@ export class WorkPool {
     return new Promise<T>((resolve, reject) => {
       this.queues[priority].push({
         priority,
+        since: performance.now(),
         run: fn as Job['run'],
         resolve: resolve as Job['resolve'],
         reject,
@@ -224,8 +242,9 @@ export class WorkPool {
   }
 
   private async execute(job: Job): Promise<void> {
-    const release = await this.global.acquire();
+    const release = await this.global.acquire(job.priority === 'user');
     let client: ImapFlow | null = null;
+    const got = performance.now();
     try {
       const pooled = this.idle.pop();
       if (pooled) {
@@ -233,10 +252,18 @@ export class WorkPool {
         client = pooled.client;
       }
       if (client && !client.usable) client = null;
+      if (client && job.priority === 'user' && got - pooled!.since >= this.rest.afterMs && !(await this.answers(client))) {
+        this.discard(client);
+        client = null;
+        this.dropIdle();
+        this.onSilent();
+      }
       if (this.closed) throw poolClosed(); // closed while waiting for a slot: do not connect
+      const newConnection = !client;
       if (!client) client = await this.create();
       if (this.closed) throw poolClosed(); // closed while connecting: do not start work
       this.busy.add(client);
+      jobStarts.set(client, { queueMs: got - job.since, connectMs: performance.now() - got, newConnection });
       const result = await job.run(client);
       job.resolve(result);
       this.giveBack(client);
@@ -256,6 +283,23 @@ export class WorkPool {
     }
   }
 
+  /** One short question to a connection that rested. The network may have lost it without a word. */
+  private async answers(client: ImapFlow): Promise<boolean> {
+    this.busy.add(client); // (`close` and `dropAll` end the wait)
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const late = new Promise<false>((res) => (timer = setTimeout(() => res(false), this.rest.checkMs)));
+      const asked = client.noop().then(
+        () => client.usable,
+        () => false,
+      );
+      return await Promise.race([asked, late]);
+    } finally {
+      clearTimeout(timer);
+      this.busy.delete(client);
+    }
+  }
+
   private giveBack(client: ImapFlow): void {
     if (this.closed || !client.usable) {
       this.discard(client);
@@ -265,7 +309,7 @@ export class WorkPool {
       this.idle = this.idle.filter((i) => i.client !== client);
       client.logout().catch(() => client.close());
     }, this.idleCloseMs());
-    this.idle.push({ client, timer });
+    this.idle.push({ client, since: performance.now(), timer });
   }
 
   /** Take over a client that is already signed in; the next job uses it. */

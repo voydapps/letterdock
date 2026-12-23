@@ -19,7 +19,7 @@ import { isDiskFull } from '../db/dbErrors';
 import { MAX_BODY_TRIES } from '../db/repos/messageRepo';
 import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
-import { clearCommandFailure, takeCommandFailure, type Priority } from '../imap/connectionPool';
+import { clearCommandFailure, jobStartOf, takeCommandFailure, type JobStart, type Priority } from '../imap/connectionPool';
 import { mapNetworkError } from '../imap/errors';
 import { forgetRowsChecked, rowsCheckedFor } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
@@ -51,7 +51,12 @@ interface Fetching {
   aborted: boolean;
   /** Bytes the cache holds for the saved body (for the cache size count). */
   savedBytes: number;
+  /** Where the time went (for the log line about a slow open). */
+  times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
 }
+
+/** An open that took longer than this gets a line in the log. */
+const SLOW_OPEN_MS = 2000;
 
 /** What a server says when it refuses to serve us because we ask too much. */
 const RATE_LIMIT_RE =
@@ -180,7 +185,7 @@ export class MessageService {
       if (running.started) {
         // The background download is fetching this one right now: wait for it (one download), and
         // then count it as opened.
-        return running.promise.then((b) => {
+        return this.timed(row, running).then((b) => {
           this.opened(id);
           return b;
         });
@@ -188,7 +193,38 @@ export class MessageService {
       // Only queued: the open goes first on the 'user' lane; the queued job does nothing.
       running.aborted = true;
     }
-    return this.startFetch(row, 'user').promise;
+    return this.timed(row, this.startFetch(row, 'user'));
+  }
+
+  /** The user waits for this one. When it takes long, the log says where the time went. */
+  private async timed(row: MessageRow, entry: Fetching): Promise<MessageBody> {
+    const t0 = performance.now();
+    const folder = this.ctx.folders.row(row.folder_id)?.role ?? 'other'; // (the name of the folder is private)
+    let failed: string | undefined;
+    try {
+      return await entry.promise;
+    } catch (e) {
+      failed = mapNetworkError(e).code;
+      throw e;
+    } finally {
+      const totalMs = Math.round(performance.now() - t0);
+      if (totalMs > (this.ctx.slowOpenMs ?? SLOW_OPEN_MS)) {
+        const { newConnection, ...ms } = entry.times;
+        this.ctx.log.info(
+          {
+            accountId: row.account_id,
+            folder,
+            bytes: row.size,
+            totalMs,
+            ...Object.fromEntries(Object.entries(ms).map(([k, v]) => [k, Math.round(v)])),
+            ...(newConnection === undefined ? {} : { newConnection }),
+            ...(entry.prefetch ? { sharedWithBackground: true } : {}),
+            ...(failed ? { failed } : {}),
+          },
+          'opening a message took long',
+        );
+      }
+    }
   }
 
   /** "Last opened" for the cache cleanup. Never a reason not to show the message (full disk). */
@@ -207,6 +243,7 @@ export class MessageService {
       started: false,
       aborted: false,
       savedBytes: 0,
+      times: {},
     };
     entry.promise = this.fetchAndCache(row, entry, lane).finally(() => {
       if (this.inflight.get(row.id) === entry) this.inflight.delete(row.id);
@@ -311,15 +348,23 @@ export class MessageService {
   private async fetchSource(
     row: MessageRow,
     lane: Priority = 'user',
-    ctl?: Pick<Fetching, 'started' | 'aborted'>,
+    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times'>,
   ): Promise<Buffer> {
+    const asked = performance.now();
     const loc = await this.sourceLocation(row);
     const session = this.sessions.get(row.account_id);
     return session.run(lane, async (c) => {
       if (ctl?.aborted) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
+      const times: Fetching['times'] = ctl?.times ?? {};
       if (ctl) ctl.started = true;
+      const start = jobStartOf(c);
+      Object.assign(times, start);
+      if (start) times.beforeMs = Math.max(0, performance.now() - asked - start.queueMs - start.connectMs);
       clearCommandFailure(c);
+      let at = performance.now();
       const mb = await c.mailboxOpen(loc.path, { readOnly: true });
+      times.openFolderMs = performance.now() - at;
+      at = performance.now();
       // (A row on its way to another folder has no UID; `loc.uv` is about the folder it comes from.)
       const known = loc.uv ?? (row.uid > 0 ? (this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? rowsCheckedFor(this.ctx, row.folder_id)) : null);
       const rebuilt = known !== null && Number(mb.uidValidity) !== known;
@@ -343,6 +388,7 @@ export class MessageService {
         uid = list[list.length - 1]!;
       }
       const m = await c.fetchOne(String(uid), { source: true }, { uid: true });
+      times.fetchMs = performance.now() - at;
       if (!m || !m.source) {
         // imapflow answers a refused FETCH with "nothing". Tell a busy server from a missing message.
         const refusal = takeCommandFailure(c);
@@ -371,9 +417,14 @@ export class MessageService {
     if (!this.ctx.messages.row(row.id)) {
       throw new AppException('NOT_FOUND', 'This message is no longer available.');
     }
+    let at = performance.now();
     const parsed = await this.parseCounted(row, source, ctl.prefetch);
+    ctl.times.parseMs = performance.now() - at;
+    at = performance.now();
     try {
-      return await this.store(row, ctl, source, parsed);
+      const body = await this.store(row, ctl, source, parsed);
+      ctl.times.saveMs = performance.now() - at;
+      return body;
     } catch (e) {
       // Not the fault of the message (deleted meanwhile, disk full ...): this try does not count.
       if (parsed) this.setTries(row.id, row.body_tries);

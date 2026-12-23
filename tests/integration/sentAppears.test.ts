@@ -1,7 +1,7 @@
 // A sent mail shows up in Sent by itself, also when the server puts the copy there (Gmail, Outlook), and a
 // little later. The check never touches the send, and it ends.
 import { afterEach, describe, expect, it } from 'vitest';
-import type { ComposeDraft, OutboxItem, SendReq } from '../../src/shared/ipc';
+import type { ComposeDraft, MessageBody, OutboxItem, SendReq } from '../../src/shared/ipc';
 import { createHarness, waitFor, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
@@ -247,6 +247,54 @@ describe('the server puts the copy in Sent itself', () => {
       await waitFor('in Sent', () => inSent().length > 0, 8000);
       expect(inSent()).toEqual(['One']);
     });
+  });
+});
+
+describe('a mail that was just sent opens at once', () => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const withParts = (raw: string) =>
+    raw.replace(
+      /Content-Type: (?:text|multipart)[\s\S]*$/i,
+      [
+        'Bcc: Hidden <hidden@example.com>', 'Content-Type: multipart/mixed; boundary="M"', '',
+        '--M', 'Content-Type: multipart/related; boundary="R"', '',
+        '--R', 'Content-Type: text/html; charset=utf-8', '', '<p>Look:</p><img src="cid:pic1">',
+        '--R', 'Content-Type: image/png; name="p.png"', 'Content-Transfer-Encoding: base64', 'Content-ID: <pic1>', 'Content-Disposition: inline; filename="p.png"', '', PNG,
+        '--R--', '--M', 'Content-Type: application/pdf; name="r.pdf"', 'Content-Transfer-Encoding: base64', 'Content-Disposition: attachment; filename="r.pdf"', '', 'JVBERi0=',
+        '--M--', '',
+      ].join('\r\n'),
+    );
+  const openIt = async () => {
+    const id = h.folderMessages(SENT_ID())[0]!.id;
+    await waitFor('downloaded', () => h.engine.ctx.messages.row(id)!.body_state === 'cached', 5000);
+    await quiet(100);
+    const commands: string[] = [];
+    imap.raw.commandChecks.push((_c, p) => void commands.push(p.command ?? ''));
+    const body = await call<MessageBody>('messages.get', { messageId: id });
+    expect(commands).toEqual([]);
+    return body;
+  };
+
+  it('Gmail keeps the copy: the open asks the server for nothing; parts, inline picture and Bcc are there', async () => {
+    await boot(false, { harness: { prefetchStartDelayMs: 0 } });
+    await send('One');
+    await sentOut();
+    imap.deliver('Sent', { raw: withParts(smtp.mails[0]!.raw.toString()), flags: ['\\Seen'] });
+    await waitFor('in Sent', () => inSent().length > 0, 5000);
+    const body = await openIt();
+    expect(body.html).toContain('Look:');
+    expect(body.bcc).toMatchObject([{ address: 'hidden@example.com' }]);
+    expect(body.attachments.map((a) => [a.filename, a.inline])).toEqual([['p.png', true], ['r.pdf', false]]);
+    const pic = body.attachments.find((a) => a.inline)!;
+    expect(h.engine.ctx.messages.attachmentRow(pic.id)!.cached_path).toBeTruthy();
+  });
+
+  it('our own copy, on a server that keeps none', async () => {
+    await boot(false, { gmail: false, harness: { prefetchStartDelayMs: 0 } });
+    await call('compose.send', await write('One', { bcc: [{ address: 'hidden@example.com' }] }));
+    await waitFor('in Sent', () => inSent().length > 0, 5000);
+    const body = await openIt();
+    expect(body.bcc).toMatchObject([{ address: 'hidden@example.com' }]);
   });
 });
 

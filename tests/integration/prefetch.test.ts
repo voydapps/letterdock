@@ -136,7 +136,7 @@ describe('prefetch: what and in which order', () => {
     expect(body.text!.length).toBeGreaterThan(1_000_000);
   });
 
-  it('downloads new mail when it arrives (any age, Inbox only)', async () => {
+  it('downloads new mail when it arrives (any age, Inbox and Sent, no other folder)', async () => {
     server = await startFakeImap({ inbox: [mk('Existing')] });
     h = await createHarness(server, { prefetchStartDelayMs: 0 });
     h.settings.prefetchDays = 7;
@@ -144,10 +144,65 @@ describe('prefetch: what and in which order', () => {
     await waitFor('existing cached', () => cachedSubjects(h!).includes('Existing'));
     await waitForInboxCursors(h, [acc.id]);
     server.deliver('INBOX', mk('Arrived', { ageMs: 40 * DAY })); // far outside the 7 days
-    server.deliver('Sent', mk('Sent copy'));
+    server.deliver('Projects', mk('Filed'));
+    server.deliver('Sent', mk('Sent elsewhere', { ageMs: 40 * DAY }));
     await waitFor('arrival cached', () => cachedSubjects(h!).includes('Arrived'), 30_000);
     expect(openedAt(h, 'Arrived')).toBeNull();
-    expect(cachedSubjects(h)).not.toContain('Sent copy');
+    await h.engine.handle('sync.folder', { folderId: h.folderByRole(acc.id, 'sent').id });
+    await h.engine.handle('sync.folder', { folderId: h.folderByPath(acc.id, 'Projects').id });
+    await waitFor('mail sent elsewhere cached', () => cachedSubjects(h!).includes('Sent elsewhere'));
+    await settle(300);
+    expect(cachedSubjects(h)).not.toContain('Filed');
+  });
+
+  it('downloads Sent after the whole Inbox, with the same window and size limit', async () => {
+    server = await startFakeImap({
+      inbox: [mk('In old', { ageMs: 20 * DAY }), mk('In new', { ageMs: 2 * DAY })],
+      folders: {
+        Sent: [mk('Out new', { ageMs: 1 * HOUR }), mk('Out old', { ageMs: 10 * DAY }), mk('Out too old', { ageMs: 60 * DAY }), mk('Out big', { text: 'x'.repeat(1_100_000) })],
+        Projects: [mk('Filed')],
+      },
+    });
+    h = await createHarness(server);
+    const acc = await h.addAccount({ syncDays: 400 });
+    await waitFor('rows', () => q(h!, 'SELECT id FROM message').length === 7);
+    await waitForInboxCursors(h, [acc.id]);
+    const order: string[] = [];
+    const orig = h.engine.ctx.prefetchMessage!;
+    h.engine.ctx.prefetchMessage = async (id) => {
+      order.push(q(h!, 'SELECT subject FROM message WHERE id=?', id)[0]!.subject as string);
+      return orig(id);
+    };
+    expect(h.engine.ctx.messages.prefetchCount(acc.id, Date.now() - 30 * DAY, 1024 * 1024, [])).toBe(4);
+    await kickUntil(h, 'all downloaded', () => order.length >= 4);
+    await settle(300);
+    expect(order).toEqual(['In new', 'In old', 'Out new', 'Out old']);
+    expect(cachedSubjects(h)).toEqual(['In new', 'In old', 'Out new', 'Out old']);
+  });
+
+  it('Sent follows the choice in Settings and the rules for muted accounts and battery', async () => {
+    server = await startFakeImap({ inbox: [], folders: { Sent: [mk('Out before')] } });
+    h = await createHarness(server, { prefetchStartDelayMs: 0 });
+    h.settings.prefetchDays = 0;
+    const acc = await h.addAccount();
+    await waitFor('row', () => q(h!, 'SELECT id FROM message').length === 1);
+    await waitForInboxCursors(h, [acc.id]);
+    const sync = () => h!.engine.handle('sync.folder', { folderId: h!.folderByRole(acc.id, 'sent').id });
+    server.deliver('Sent', mk('While off'));
+    await sync();
+    await kickFor(h, 400);
+    expect(cachedSubjects(h)).toEqual([]);
+    // On battery and muted: only what arrives.
+    await h.engine.handle('system.powerChanged', { onBattery: true });
+    await h.engine.handle('accounts.update', { accountId: acc.id, patch: { inUnified: false } });
+    h.settings.prefetchDays = 30;
+    await kickFor(h, 400);
+    expect(cachedSubjects(h)).toEqual([]);
+    server.deliver('Sent', mk('While muted'));
+    await sync();
+    await waitFor('the new one', () => cachedSubjects(h!).length > 0);
+    await settle(300);
+    expect(cachedSubjects(h)).toEqual(['While muted']);
   });
 });
 

@@ -1264,7 +1264,7 @@ export class MessageRepo {
 
   /**
    * Ids of Inbox mail of one account whose body is not downloaded, newest first (unread first within
-   * a day). The backfill queue: ids only, one batch at a time, so a 50k mailbox costs nothing in
+   * a day); when the Inbox is done, the same for Sent. The backfill queue: ids only, one batch at a time, so a 50k mailbox costs nothing in
    * memory. Mail with an unknown size is left out (the size rule needs it). Rows with uid <= 0 are
    * waiting for a move on this PC.
    */
@@ -1275,11 +1275,23 @@ export class MessageRepo {
     limit: number,
     excludeKeys: string[],
   ): { id: MessageId; key: string }[] {
+    const inbox = this.prefetchIdsOf('inbox', accountId, cutoffMs, maxBytes, limit, excludeKeys);
+    return inbox.length > 0 ? inbox : this.prefetchIdsOf('sent', accountId, cutoffMs, maxBytes, limit, excludeKeys);
+  }
+
+  private prefetchIdsOf(
+    role: 'inbox' | 'sent',
+    accountId: string,
+    cutoffMs: number,
+    maxBytes: number,
+    limit: number,
+    excludeKeys: string[],
+  ): { id: MessageId; key: string }[] {
     return (
       this.db
         .prepare(
           `SELECT m.id, (m.id || ':' || m.uid || ':' || COALESCE((SELECT uidvalidity FROM folder WHERE id = m.folder_id), 0)) AS key FROM message m
-           WHERE m.folder_id IN (SELECT id FROM folder WHERE account_id = @acc AND role = 'inbox')
+           WHERE m.folder_id IN (SELECT id FROM folder WHERE account_id = @acc AND role = @role)
              AND m.body_state = 'none' AND m.uid > 0 AND m.flag_deleted = 0 AND m.flag_draft = 0
              AND m.size IS NOT NULL AND m.size <= @max AND m.date_ms >= @cutoff
              AND NOT (m.body_tries >= @tries AND m.body_tries_version IS @version)
@@ -1289,6 +1301,7 @@ export class MessageRepo {
         )
         .all({
           acc: accountId,
+          role,
           max: maxBytes,
           cutoff: cutoffMs,
           skip: JSON.stringify(excludeKeys),
@@ -1305,7 +1318,7 @@ export class MessageRepo {
       this.db
         .prepare(
           `SELECT COUNT(*) AS n FROM message m
-           WHERE m.folder_id IN (SELECT id FROM folder WHERE account_id = @acc AND role = 'inbox')
+           WHERE m.folder_id IN (SELECT id FROM folder WHERE account_id = @acc AND role IN ('inbox', 'sent'))
              AND m.body_state = 'none' AND m.uid > 0 AND m.flag_deleted = 0 AND m.flag_draft = 0
              AND m.size IS NOT NULL AND m.size <= @max AND m.date_ms >= @cutoff
              AND NOT (m.body_tries >= @tries AND m.body_tries_version IS @version)
@@ -1324,12 +1337,12 @@ export class MessageRepo {
     ).n;
   }
 
-  /** A key (id, uid, folder UIDVALIDITY: changes when the folder is rebuilt) when this message is still a candidate (Inbox of the account, no body yet, small, not being moved), else null. */
+  /** A key (id, uid, folder UIDVALIDITY: changes when the folder is rebuilt) when this message is still a candidate (Inbox or Sent of the account, no body yet, small, not being moved), else null. */
   prefetchEligible(accountId: string, id: MessageId, maxBytes: number): string | null {
     const r = this.db
         .prepare(
           `SELECT (m.id || ':' || m.uid || ':' || COALESCE((SELECT uidvalidity FROM folder WHERE id = m.folder_id), 0)) AS key FROM message m JOIN folder f ON f.id = m.folder_id
-           WHERE m.id = ? AND m.account_id = ? AND f.role = 'inbox' AND m.body_state = 'none'
+           WHERE m.id = ? AND m.account_id = ? AND f.role IN ('inbox', 'sent') AND m.body_state = 'none'
              AND m.uid > 0 AND m.flag_deleted = 0 AND m.flag_draft = 0
              AND m.size IS NOT NULL AND m.size <= ?
              AND NOT (m.body_tries >= ? AND m.body_tries_version IS ?)`,

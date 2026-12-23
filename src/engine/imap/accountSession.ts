@@ -270,6 +270,7 @@ export class AccountSession {
       this.shared.semaphore,
       () => (this.usesIdle ? this.t.workIdleCloseMs : this.t.workIdleCloseNoIdleMs),
       () => void this.pingIdle(this.t.watchdogTimeoutMs, false),
+      this.t.workRest,
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');
@@ -1365,6 +1366,10 @@ export class AccountSession {
             // stopped at the cache limit look again.
             if (res.kind === 'incremental') this.prefetcher.noteArrivals(res.added);
             else this.prefetcher.kick();
+          } else if (fresh.role === 'sent') {
+            // The same for Sent: mail that was just sent (here or elsewhere) opens at once.
+            if (res.kind === 'incremental') this.prefetcher.noteArrivals(res.added);
+            else if (res.kind !== 'unchanged') this.prefetcher.kick();
           }
           if (res.kind === 'initial') {
             // Muted conversations get their mark; and from now on, new mail is announced.

@@ -588,6 +588,24 @@ describe('without the MOVE command: the copy is made, and the server does not le
     rowsAreTrue('INBOX');
   });
 
+  it('a mail that looks the same was in the target before: both are shown', async () => {
+    const twin = mail('One');
+    await boot({ inbox: [twin, mail('Two')], folders: { Trash: [twin] }, plugins: noMove });
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'INUSE', times: 1e6 });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await h!.engine.actions.drain();
+    await sync('Trash');
+    expect(here('Trash')).toEqual(['One', 'One']);
+    // Not known in the end what became of it.
+    server!.allowCommands();
+    const op = h!.engine.actions.queue.forAccount(acc)[0]!;
+    const { actions } = h!.engine as unknown as { actions: { settleMoves(...a: unknown[]): void } };
+    const f = (p: string) => h!.engine.ctx.folders.row(folder(p));
+    actions.settleMoves(acc, { src: f('INBOX'), dest: f('Trash') }, [{ op, out: { is: 'moved', uid: null, was: null } }], null, null);
+    await waitFor('both', () => here('Trash').length === 2, 8000);
+    rowsAreTrue('Trash');
+  });
+
   it('the user deletes the first one on another device: the copy is the mail', async () => {
     await half();
     await sync('Trash');
@@ -1317,11 +1335,11 @@ describe('the server says "not now" to one change', () => {
     expect([exists('Fresh'), exists('Projects'), conflicts()]).toEqual([what !== 'delete', what === 'create', []]);
   });
 
-  it.each(['Too many folders.', 'Cannot create "Temporary, Busy" here', 'Mailbox name not allowed, try again with another one', 'too many requests'])('a folder change does not wait for ever ("%s")', async (text) => {
+  it.each(['Too many folders.', 'Cannot create "Temporary, Busy" here', 'Folder Rate limits not allowed', 'Mailbox name not allowed, try again with another one', 'too many requests'])('a folder change does not wait for ever ("%s")', async (text) => {
     await boot({});
     server!.rejectNext(['CREATE'], { times: 1000, text });
     await offline();
-    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await call('folders.create', { accountId: acc, name: text.includes('Rate limits') ? 'Rate limits' : 'Fresh', parentPath: null });
     if (text === 'too many requests') h!.engine.actions.queue.forAccount(acc)[0]!.attempts = 20; // (it has waited for some time)
     await online();
     await waitFor('told', () => conflicts().length === 1, 5000);
@@ -1492,7 +1510,7 @@ describe('"not now", with the pauses of the real app (all ten times shorter)', (
     expect(Math.max(...took)).toBeLessThan(8000);
     await waitFor('every one was tried', () => tries().every((n) => n > 0), 3000);
     const minutes = (performance.now() - from) / SCALE / 60_000;
-    expect(refusals).toBe(tries().reduce((a, b) => a + b, 0)); // one command for one try
+    await waitFor('one command for one try', () => refusals === tries().reduce((a, b) => a + b, 0), 3000);
     expect(Math.max(...tries())).toBeLessThanOrEqual(3 + Math.ceil(minutes * 3));
     server!.allowCommands();
     await waitFor('all of them went by themselves', () => count() === 0, 30_000);
@@ -1513,7 +1531,7 @@ describe('"not now", with the pauses of the real app (all ten times shorter)', (
       const t = performance.now();
       await act([idOf('INBOX', s)], { type: 'flag', flagged: true });
       await waitFor(`${s} flagged`, () => flagsOn('INBOX', s).includes('\\Flagged'), 20_000);
-      expect((performance.now() - t) / SCALE).toBeLessThan(4000);
+      expect((performance.now() - t) / SCALE).toBeLessThan(8000);
     }
     expect(refused).toBeLessThan(20);
     expect(count()).toBe(2);

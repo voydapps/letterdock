@@ -52,9 +52,12 @@ const MAX_WORD_TRIES = 20;
 
 /**
  * Does this refusal of a folder change pass? A change that waits holds up every other folder change, so only clear
- * answers count: "too many folders" does not pass, "too many requests" does.
+ * answers count: "too many folders" does not pass, "too many requests" does. `names`: of the folder. The answer may
+ * repeat them, and they say nothing about the refusal.
  */
-function isNotNow(said: string, tries: number): boolean {
+function isNotNow(text: string, names: readonly string[], tries: number): boolean {
+  let said = text.toLowerCase();
+  for (const n of names) if (n !== '') said = said.replaceAll(n.toLowerCase(), '');
   const code = /^\[([A-Z-]+)/i.exec(said)?.[1]?.toUpperCase() ?? '';
   if (/^(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG|THROTTLED)$/.test(code)) return true;
   if (tries >= MAX_WORD_TRIES || (code !== '' && code !== 'LIMIT')) return false;
@@ -402,9 +405,16 @@ export class FolderOps {
     } catch (e) {
       const err = toAppError(e);
       // (imapflow throws when a folder command is refused, also for a passing reason.)
-      const notNow = err.code === 'SERVER_REJECTED' && isNotNow(err.details ?? '', op.attempts);
+      const notNow = err.code === 'SERVER_REJECTED' && isNotNow(err.details ?? '', this.namesIn(op), op.attempts);
       return this.failed(accountId, op, notNow ? { ...err, retryable: true } : err);
     }
+  }
+
+  /** The paths and names that this change sends to the server. */
+  private namesIn(op: FolderOp): string[] {
+    const d = this.delimiterFor(op.accountId);
+    const paths = op.kind === 'folderRename' ? [op.p.toPath, op.p.fromPath] : 'path' in op.p ? [op.p.path] : [];
+    return [...paths, ...paths.map((p) => leafOf(p, d))];
   }
 
   /** Read the folder list from the server again, in the background. `back`: a folder that comes back, with its mail. */

@@ -196,6 +196,20 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps).toEqual([]);
   });
 
+  it('nothing came back and it is not certain: the words of the engine, and no second try', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    const message =
+      'Letterdock could not tell for sure which messages to put back. They may still be in Trash. Please look there.';
+    answer = async () => {
+      throw { code: 'SERVER_REJECTED', message, retryable: false };
+    };
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([message]);
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
+  });
+
   it('nothing had to be restored: that is not "too late"', async () => {
     const t = await setup();
     await t.push('a-3');

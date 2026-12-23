@@ -376,6 +376,7 @@ export class ActionService implements PendingOpsApi {
       else byKey.set(key, [r.uid]);
     }
     this.queue.atomic(() => {
+      // (Also one that is being sent: its `sent` is only read when the answer is there.)
       for (const o of into) {
         const { next } = o.p.sent!;
         const like = byKey.get(`${o.p.key}|${o.p.date}|${o.p.size}`);
@@ -1725,17 +1726,20 @@ export class ActionService implements PendingOpsApi {
         // (With a move behind it, the row is in the folder that one goes to.)
         const row = !next && found && (!dest || found.folder_id === dest.id) ? found : null;
         this.queue.remove(op);
-        // (Moved, and it is not known where to: the mail is read again anyway, see placeAt.)
-        if (out.is !== 'moved' || out.uid !== null) this.showCopy(op.p, out.is === 'moved' ? out.uid : null);
+        // Where is it? When the server did not tell, it is the mail like it that came since.
+        const copy = out.is === 'moved' && out.uid === null && op.p.sent?.copy !== undefined ? op.p.sent : null;
+        const to = out.is === 'moved' ? (copy?.copy ?? out.uid) : null;
+        const toUv = copy ? copy.uv : destUv;
+        this.showCopy(op.p, to);
 
         if (out.is === 'moved') {
           const copies = this.hiddenCopies(op.p).map((r) => r.id); // Gmail took it out of these too
           this.ctx.messages.deleteMany(copies);
           removed.push(...copies);
           if (src) this.forgetAt(src, out.was, srcUv, op.p, removed);
-          if (next) this.tell(next, { srcFolderId: op.p.destFolderId, srcPath: op.p.destPath, origUid: out.uid, srcUv: destUv });
+          if (next) this.tell(next, { srcFolderId: op.p.destFolderId, srcPath: op.p.destPath, origUid: to, srcUv: toUv });
           else if (row && dest) {
-            this.placeAt(row, dest, out.uid, destUv, removed);
+            this.placeAt(row, dest, to, toUv, removed);
             updated.push(row.id);
           }
           continue;

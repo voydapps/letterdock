@@ -385,7 +385,7 @@ export async function moveMails<T extends MoveItem>(
         res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'refused', notSure: true, error: notToldError(o.what), copied: { uid: null } });
       }
     }
-    if (src) await openBox(c, o.from);
+    if (src) await backToSource();
     // A flag that was set since the copy was made is only on the first one: that one stays, and so does the copy.
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
@@ -463,6 +463,13 @@ export async function moveMails<T extends MoveItem>(
     return new Set(hold.filter((i) => uids.has(at.get(i)!)));
   }
 
+  /** After a look in the target. The numbers in `at` must still be of the same mail: else begin again. */
+  async function backToSource(): Promise<void> {
+    const box = await openBox(c, o.from);
+    // (Object.is: a server that gives no UIDVALIDITY.)
+    if (!box || !Object.is(Number(box.uidValidity), here.uv)) throw lost();
+  }
+
   /** The first mail goes, and the copy was made before: a star and the like that changed since is only on the first. */
   async function bringFlags(items: readonly T[], copyOf: (i: T) => number): Promise<void> {
     const flagsAt = async (uids: number[]): Promise<Map<number, Set<string>>> => {
@@ -474,7 +481,7 @@ export async function moveMails<T extends MoveItem>(
       return out;
     };
     const first = await flagsAt(items.map((i) => at.get(i)!));
-    if (!(await openBox(c, o.to))) return void (await openBox(c, o.from));
+    if (!(await openBox(c, o.to))) return backToSource();
     const copies = await flagsAt(items.map(copyOf));
     for (const flag of ['\\Flagged', '\\Seen', '\\Answered', '$Forwarded']) {
       const differ = (has: boolean): number[] =>
@@ -483,7 +490,7 @@ export async function moveMails<T extends MoveItem>(
       for (const part of chunk(differ(false), BATCH)) await c.messageFlagsRemove(toSequenceSet(part), [flag], { uid: true });
     }
     if (!c.usable) throw lost();
-    await openBox(c, o.from);
+    await backToSource();
   }
 
   function no(i: T, e: AppException): MoveOutcome {
@@ -502,7 +509,7 @@ export async function moveMails<T extends MoveItem>(
       const was = at.get(i)!;
       res.of.set(i, uid !== undefined ? { is: 'moved', uid, was } : ours || maybe.has(i) ? { is: 'moved', uid: null, was } : { is: 'gone' });
     }
-    await openBox(c, o.from);
+    await backToSource();
   }
 
   /**
@@ -555,7 +562,7 @@ export async function moveMails<T extends MoveItem>(
     const looked = new Map<T, number>();
     if (untold.length > 0) {
       for (const [k, hit] of (await inTarget(untold.map((i) => ({ ...i, sent: mark, item: i })))).hits) if (hit.sameSize) looked.set(k.item, hit.uid);
-      await openBox(c, o.from);
+      await backToSource();
     }
     for (const i of items) {
       const [uid, copy] = [at.get(i)!, copyOf(i) ?? looked.get(i) ?? null];

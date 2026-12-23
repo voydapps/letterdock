@@ -2122,6 +2122,31 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     expect(here('INBOX')).toEqual([]);
   });
 
+  it('the folder is rebuilt while its copy gets the star: no other mail is deleted for it', async () => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: true });
+    await sent();
+    const uid = server!.mailbox('INBOX').messages[0]!.uid;
+    server!.rejectNext(['UID STORE'], {
+      when: (c) => JSON.stringify(c.attributes).includes('\\\\Flagged'),
+      // Another mail has the number now.
+      before: () => server!.resetMailbox('INBOX', [mail('Other'), mail('One')]),
+    });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect(uid).toBe(1);
+    expect(on('INBOX')).toContain('Other');
+    expect(on('Trash')).toEqual(['One']);
+    // (What the rebuilt folder still has is shown.)
+    await sync('INBOX');
+    await sync('Trash');
+    expect([here('INBOX'), here('Trash')]).toEqual([on('INBOX'), on('Trash')]);
+  });
+
   it('two mails that look the same: each one has its copy', async () => {
     const twin = mail('One');
     await boot({ inbox: [twin, twin], folders: { Trash: [twin] }, plugins: noMove });

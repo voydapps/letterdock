@@ -9,12 +9,14 @@ import { inflate as inflateCb } from 'node:zlib';
 import type {
   ApplyActionRes,
   MessageId,
+  UnsubscribeAuth,
   UnsubscribeInfo,
   UnsubscribeMethod,
   UnsubscribeMethodKind,
 } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
 import {
+  authServerTrusted,
   evaluateAuth,
   isOneClick,
   parseListId,
@@ -90,6 +92,11 @@ export class UnsubscribeService {
     }
   }
 
+  /** Only a header written by the account's own mail server can confirm a sender. */
+  private authOf(row: MessageRow, h: ListHeaders): UnsubscribeAuth {
+    return evaluateAuth(h.ar, row.from_addr, authServerTrusted(h.ar, this.ctx.accounts.get(row.account_id)));
+  }
+
   async info(messageId: MessageId): Promise<UnsubscribeInfo> {
     const row = this.requireRow(messageId);
     const h = await this.headersOf(row);
@@ -104,7 +111,7 @@ export class UnsubscribeService {
       methods.push({ kind: 'mailto', address: parsed.mailto[0].address, subject: parsed.mailto[0].subject });
     }
     if (first) methods.push({ kind: 'page', host: new URL(first).hostname });
-    const auth = evaluateAuth(h.ar, row.from_addr);
+    const auth = this.authOf(row, h);
     const info: UnsubscribeInfo = {
       available: methods.length > 0 && auth !== 'failed',
       methods,
@@ -137,7 +144,7 @@ export class UnsubscribeService {
     const parsed = parseListUnsubscribe(h.lu);
     const first = parsed.https[0] ?? null;
     return {
-      auth: evaluateAuth(h.ar, row.from_addr),
+      auth: this.authOf(row, h),
       oneClickUrl: first && isOneClick(h.lup) ? first : null,
       pageUrl: first,
       mailto: parsed.mailto[0] ?? null,

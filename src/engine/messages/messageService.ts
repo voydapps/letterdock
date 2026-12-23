@@ -23,7 +23,7 @@ import { mapNetworkError } from '../imap/errors';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
-import { readListHeaders } from '../../shared/listUnsubscribe';
+import { authClearlyFailed, authServerTrusted, evaluateAuth, readListHeaders, type ListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
 import { displayFileName } from '../../shared/fileName';
 import { markFromInternet } from '../../shared/zoneMark';
@@ -120,6 +120,10 @@ export class MessageService {
   ): MessageBody {
     const body = known ?? this.ctx.messages.getBody(row.id);
     const extra = this.ctx.messages.extraHeaders(row.id)!;
+    const allowed = this.ctx.messages.senderImagesAllowed(row.from_addr);
+    const { ar } = this.savedListHeaders(row.id);
+    // "Always load from this sender" is for the real sender, not for someone who only uses the address.
+    const heldBack = allowed && authClearlyFailed(ar, row.from_addr);
     return {
       id: row.id,
       header: rowToHeader(this.requireRow(row.id)),
@@ -133,9 +137,25 @@ export class MessageService {
         .attachments(row.id)
         .map((a) => (a.filename === null ? a : { ...a, filename: displayFileName(a.filename) || null })),
       hasRemoteImages: hasRemoteImages(body?.html ?? null),
-      senderImagesAllowed: this.ctx.messages.senderImagesAllowed(row.from_addr),
+      senderImagesAllowed: allowed && !heldBack,
+      ...(heldBack ? { imagesHeldBack: true } : {}),
+      senderAuth: evaluateAuth(ar, row.from_addr, authServerTrusted(ar, this.ctx.accounts.get(row.account_id))),
       truncated,
     };
+  }
+
+  private savedListHeaders(id: MessageId): ListHeaders {
+    try {
+      return JSON.parse(this.ctx.messages.listHeaders(id) ?? '{}') as ListHeaders;
+    } catch {
+      return {};
+    }
+  }
+
+  /** A message downloaded by an old version has no saved headers: read them once from its saved source. */
+  private async fillListHeaders(id: MessageId): Promise<void> {
+    const src = await this.storedSource(id);
+    if (src) this.ctx.messages.setListHeaders(id, JSON.stringify(readListHeaders(headerPart(src))));
   }
 
   get(id: MessageId): Promise<MessageBody> {
@@ -143,6 +163,11 @@ export class MessageService {
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
     if (cached) {
       this.ctx.messages.touchBody(id, this.ctx.now()); // "last opened" for the cache cleanup
+      if (this.ctx.messages.listHeaders(id) === null) {
+        return this.fillListHeaders(id)
+          .catch(() => undefined)
+          .then(() => this.buildBody(this.requireRow(id), false, cached));
+      }
       return Promise.resolve(this.buildBody(row, false, cached));
     }
     const running = this.inflight.get(id);

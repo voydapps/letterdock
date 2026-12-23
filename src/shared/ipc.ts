@@ -192,6 +192,13 @@ export interface MessageBody {
   hasRemoteImages: boolean; // hint from engine: html contains http(s) img/src/srcset/url()
   /** The sender is on the "always load images" list (senders.allowImages). */
   senderImagesAllowed: boolean;
+  /**
+   * The sender is on that list, but the check of the receiving server clearly says the message is not from them.
+   * `senderImagesAllowed` is false then, and the window says why.
+   */
+  imagesHeldBack?: boolean;
+  /** Sender check from the receiving server's own header. Missing = not known (a message from a file). */
+  senderAuth?: UnsubscribeAuth;
   truncated: boolean; // true if over display cap (html/text are null then)
 }
 
@@ -449,6 +456,11 @@ export interface UpdateAccountReq {
       | 'username'
     >
   >;
+  /**
+   * Required when a server name or the user name changes: the saved password is never sent to another server. The
+   * new servers are checked with it before anything is saved. Error INVALID_INPUT when it is missing.
+   */
+  password?: string;
 }
 export interface UpdateCredentialsReq {
   accountId: AccountId;

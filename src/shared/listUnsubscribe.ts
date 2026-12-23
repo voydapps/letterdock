@@ -1,6 +1,7 @@
 // Pure helpers for the Unsubscribe feature (DESIGN-SPEC 3.13.1). No node / electron imports.
 // Reads List-Unsubscribe (RFC 2369), List-Unsubscribe-Post (RFC 8058), List-Id (RFC 2919) and the
 // topmost Authentication-Results header (RFC 8601), and decides what the user may do.
+import { cleanHost, ownerDomain, sameOwner } from './domains';
 import type { UnsubscribeAuth } from './ipc';
 
 /** The headers we keep from a message (raw, unfolded). Stored as JSON next to the body. */
@@ -11,7 +12,10 @@ export interface ListHeaders {
   lup?: string;
   /** List-Id */
   lid?: string;
-  /** The FIRST (topmost) Authentication-Results header. Lower ones can be forged by the sender. */
+  /**
+   * The FIRST (topmost) Authentication-Results header. Lower ones can be forged by the sender. The first one can be
+   * forged too when the receiving server adds none, so its server name is checked (authServerTrusted).
+   */
   ar?: string;
 }
 
@@ -159,12 +163,16 @@ export interface AuthResults {
   dmarc: Verdict[];
 }
 
+const STARTS_WITH_RESULT = /^\s*(dkim|spf|dmarc|compauth|arc|auth)\s*=/i;
+
 /** Reads the dkim / spf / dmarc results of ONE Authentication-Results value. */
 export function parseAuthResults(value: string | undefined): AuthResults {
   const out: AuthResults = { dkim: [], spf: [], dmarc: [] };
   if (!value) return out;
   // The first part (before the first ;) is the server name. Each later part is one method result.
-  const parts = value.split(';').slice(1);
+  // Microsoft leaves the server name out and starts with a result.
+  const all = value.split(';');
+  const parts = STARTS_WITH_RESULT.test(value) ? all : all.slice(1);
   for (const part of parts) {
     const m = /^\s*(dkim|spf|dmarc)\s*=\s*([a-z]+)/i.exec(part);
     if (!m) continue;
@@ -191,28 +199,100 @@ export function domainAligned(signing: string, fromDomain: string): boolean {
   return s === f || f.endsWith('.' + s);
 }
 
+/** The name of the server that wrote the header (RFC 8601 "authserv-id"), or null when it is left out. */
+export function authServerId(value: string): string | null {
+  if (STARTS_WITH_RESULT.test(value)) return null;
+  const first = value.split(';')[0]!.replace(/\([^()]*\)/g, ' ').trim();
+  const id = cleanHost((first.split(/\s+/)[0] ?? '').replace(/^"|"$/g, ''));
+  return id || null;
+}
+
+const GMX = ['gmx.net', 'gmx.com', 'gmx.de', 'mail.com'];
+const MICROSOFT = ['outlook.com', 'office365.com', 'microsoft.com', 'hotmail.com'];
+const ZOHO = ['zoho.com', 'zohomail.com', 'zoho.eu', 'zohomail.eu'];
+/** Names the big providers write into the header, by the owner of the account's incoming server. */
+const PROVIDER_AUTH_SERVERS: Record<string, string[]> = {
+  'gmail.com': ['google.com'],
+  'office365.com': MICROSOFT,
+  'outlook.com': MICROSOFT,
+  'me.com': ['icloud.com', 'apple.com'],
+  'yahoo.com': ['yahoo.com'],
+  'aol.com': ['yahoo.com', 'aol.com'],
+  'fastmail.com': ['messagingengine.com', 'fastmail.com'],
+  'gmx.com': GMX,
+  'gmx.net': GMX,
+  'mail.com': GMX,
+  'zoho.com': ZOHO,
+  'zoho.eu': ZOHO,
+};
+
+/** The account that received the message. */
+export interface ReceivingAccount {
+  email: string;
+  imap: { host: string };
+  smtp: { host: string };
+}
+
+/**
+ * Was this header written by the server that received the mail for this account? Big providers have known names.
+ * Any other server must share its registered domain with the account's incoming server, outgoing server or address
+ * (`mx2.example.com` for `mail.example.com` or `me@example.com`).
+ */
+export function authServerTrusted(value: string | undefined, account: ReceivingAccount | null | undefined): boolean {
+  if (!value || !account) return false;
+  const id = authServerId(value);
+  const names = PROVIDER_AUTH_SERVERS[ownerDomain(account.imap.host)];
+  if (names === MICROSOFT && id === null) return true;
+  if (id === null) return false;
+  if (names) return names.some((n) => id === n || id.endsWith('.' + n));
+  const address = account.email.split('@').pop() ?? '';
+  return [account.imap.host, account.smtp.host, address].some((h) => sameOwner(id, h));
+}
+
+function domainOfAddress(address: string | null | undefined): string {
+  return address && address.includes('@') ? address.split('@').pop()!.trim() : '';
+}
+
+/**
+ * Is it CLEAR that the sender is not who the message says? Stricter than `failed` of evaluateAuth: mail that is signed
+ * only by a mailing service is common and not clear. DMARC decides when it is there; without it a broken signature
+ * of the sender's own domain, or a server the domain does not allow (spf=fail), is clear.
+ */
+export function authClearlyFailed(authResults: string | undefined, fromAddress: string | null | undefined): boolean {
+  const r = parseAuthResults(authResults);
+  if (r.dmarc.includes('fail')) return true;
+  if (r.dmarc.includes('pass')) return false;
+  const from = domainOfAddress(fromAddress);
+  const own = r.dkim.filter((x) => x.domain === null || (!!from && domainAligned(x.domain, from)));
+  if (own.some((x) => x.verdict === 'pass')) return false;
+  return own.some((x) => x.verdict === 'fail') || r.spf.includes('fail');
+}
+
 /**
  * Sender check for the Unsubscribe button (DESIGN-SPEC 3.13.1):
- *  - failed:   a dkim, spf or dmarc result is `fail`; or dkim passed only for a domain that does
+ *  - failed:   dmarc is `fail`; or dkim or spf is `fail` without dmarc=pass; or dkim passed only for a domain that does
  *              not match the From domain and spf + dmarc do not vouch for the sender.
  *  - verified: dkim pass with a matching signing domain, or spf pass together with dmarc pass.
- *  - unknown:  no header, or no dkim / spf result.
+ *  - unknown:  no header, no dkim / spf result, or a good result from a server we cannot tie to the account
+ *              (`trusted` = authServerTrusted). A bad result counts from any server: nobody forges that for himself.
  */
 export function evaluateAuth(
   authResults: string | undefined,
   fromAddress: string | null | undefined,
+  trusted: boolean,
 ): UnsubscribeAuth {
+  const verified: UnsubscribeAuth = trusted ? 'verified' : 'unknown';
   const r = parseAuthResults(authResults);
   const hasAny = r.dkim.length > 0 || r.spf.length > 0;
   if (!authResults || !hasAny) return 'unknown';
-  if (r.dkim.some((x) => x.verdict === 'fail') || r.spf.includes('fail') || r.dmarc.includes('fail')) {
-    return 'failed';
-  }
-  const fromDomain = fromAddress && fromAddress.includes('@') ? fromAddress.split('@').pop()!.trim() : '';
+  if (r.dmarc.includes('fail')) return 'failed';
+  // dmarc=pass already means that one good proof belongs to the sender's domain (forwarded mail often has spf=fail).
+  if (!r.dmarc.includes('pass') && (r.dkim.some((x) => x.verdict === 'fail') || r.spf.includes('fail'))) return 'failed';
+  const fromDomain = domainOfAddress(fromAddress);
   const dkimPass = r.dkim.filter((x) => x.verdict === 'pass');
   const aligned = !!fromDomain && dkimPass.some((x) => x.domain !== null && domainAligned(x.domain, fromDomain));
-  if (aligned) return 'verified';
-  if (r.spf.includes('pass') && r.dmarc.includes('pass')) return 'verified';
+  if (aligned) return verified;
+  if (r.spf.includes('pass') && r.dmarc.includes('pass')) return verified;
   if (dkimPass.length > 0) return 'failed'; // signed, but not by the sender's own domain
   return 'unknown';
 }

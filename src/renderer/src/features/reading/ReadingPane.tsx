@@ -1054,6 +1054,7 @@ function HtmlFrame({
       }
       const link = target?.closest?.('a,area');
       if (!link) return;
+      if (ev.type === 'auxclick' && ev.button !== 1) return; // the right button opens nothing
       ev.preventDefault();
       const href = safeHref(link.getAttribute('href'));
       if (href === null) return;

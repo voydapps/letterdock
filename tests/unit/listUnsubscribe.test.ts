@@ -131,49 +131,73 @@ describe('sender check (Authentication-Results)', () => {
     expect(domainAligned('xample.com', 'news.example.com')).toBe(false);
   });
 
-  it('a good result counts only from the server of the account; a bad one counts from anybody', () => {
+  it('a good result counts only from a trusted server; a bad one counts from anybody', () => {
     const from = 'a@example.com';
     expect(evaluateAuth(ar('dkim=pass header.d=example.com; spf=pass; dmarc=pass'), from, false)).toBe('unknown');
     expect(evaluateAuth(ar('dkim=fail header.d=example.com'), from, false)).toBe('failed');
     expect(evaluateAuth(ar('dkim=pass header.d=evil.test'), from, false)).toBe('failed');
   });
 
-  it('knows which server writes the header for an account', () => {
-    const acc = (email: string, imap: string, smtp = imap) => ({ email, imap: { host: imap }, smtp: { host: smtp } });
-    const gmail = acc('me@gmail.com', 'imap.gmail.com', 'smtp.gmail.com');
-    const workspace = acc('me@mycompany.it', 'imap.gmail.com', 'smtp.gmail.com');
-    const outlook = acc('me@outlook.com', 'outlook.office365.com');
-    const own = acc('me@example.it', 'mail.example.it', 'smtp.example.it');
-    const hosted = acc('me@example.it', 'imap.hoster.net', 'smtp.hoster.net');
-    const yes = (h: string, a: typeof own) => expect(authServerTrusted(`${h}; dkim=pass`, a), h).toBe(true);
-    const no = (h: string, a: typeof own) => expect(authServerTrusted(`${h}; dkim=pass`, a), h).toBe(false);
-    yes('mx.google.com', gmail);
-    yes(' MX.Google.com 1', gmail);
-    yes('mx.google.com', workspace);
-    no('mx.google.com', own);
-    no('gmail.com', gmail);
-    no('mx.google.com.evil.example', gmail);
-    no('notgoogle.com', gmail);
-    no('mycompany.it', workspace); // the mail is received by Google, not by the company's own server
-    yes('mail.example.it', own);
-    yes('mx2.example.it (amavisd)', own);
-    yes('example.it', own);
-    no('mail.other.it', own);
-    no('vps1234', own);
-    yes('mx7.hoster.net', hosted);
-    yes('atlas-production.v2-mail-prod1-ir2.omega.yahoo.com', acc('me@yahoo.it', 'imap.mail.yahoo.com'));
-    yes('phl-mx-04.messagingengine.com', acc('me@fastmail.com', 'imap.fastmail.com'));
-    yes('gmx.net', acc('me@gmx.de', 'imap.gmx.com'));
-    yes('dkim-verifier.icloud.com', acc('me@icloud.com', 'imap.mail.me.com'));
+  it('trusts the header only for providers that always write their own on top', () => {
+    const acc = (imap: string) => ({ imap: { host: imap } });
+    const gmail = acc('imap.gmail.com'); // also a company address on Google Workspace
+    const yes = (h: string, imap: string) => expect(authServerTrusted(`${h}; dkim=pass`, acc(imap)), h).toBe(true);
+    const no = (h: string, imap: string) => expect(authServerTrusted(`${h}; dkim=pass`, acc(imap)), h).toBe(false);
+    yes('mx.google.com', 'imap.gmail.com');
+    yes(' MX.Google.com 1', 'imap.gmail.com');
+    yes('mx.google.com (a (nested) note; x)', 'imap.gmail.com');
+    no('gmail.com', 'imap.gmail.com');
+    no('mx.google.com.evil.example', 'imap.gmail.com');
+    no('notgoogle.com', 'imap.gmail.com');
+    no('(mx.google.com) evil.example', 'imap.gmail.com');
+    yes('atlas-production.v2-mail-prod1-ir2.omega.yahoo.com', 'imap.mail.yahoo.com');
+    yes('phl-mx-04.messagingengine.com', 'imap.fastmail.com');
+    no('gmx.net', 'imap.gmx.com'); // not confirmed that these are always there and on top
+    no('dkim-verifier.icloud.com', 'imap.mail.me.com');
+    // Any other server may add no header at all: then this one is the sender's, and its name is easy to guess.
+    no('mail.example.it', 'mail.example.it');
+    no('example.it', 'mail.example.it');
+    no('mx.google.com', 'mail.example.it');
     // Microsoft leaves the name out
     const ms = 'spf=pass (sender IP is 1.2.3.4) smtp.mailfrom=shop.com; dkim=pass (signature was verified) header.d=shop.com;dmarc=pass action=none header.from=shop.com;compauth=pass reason=100';
     expect(authServerId(ms)).toBeNull();
-    expect(authServerTrusted(ms, outlook)).toBe(true);
-    expect(authServerTrusted(ms, own)).toBe(false);
+    expect(authServerTrusted(ms, acc('outlook.office365.com'))).toBe(true);
+    expect(authServerTrusted(ms, acc('mail.example.it'))).toBe(false);
+    expect(authServerTrusted(ms, gmail)).toBe(false);
     expect(parseAuthResults(ms).spf).toEqual(['pass']);
     expect(evaluateAuth(ms, 'a@shop.com', true)).toBe('verified');
     expect(authServerTrusted(undefined, gmail)).toBe(false);
     expect(authServerTrusted(ar('dkim=pass'), null)).toBe(false);
+  });
+
+  it('text that the sender put into quotes or comments is never a result', () => {
+    const inject = 'a;dkim=pass header.d=bank.it;spf=pass;dmarc=pass;';
+    for (const h of [
+      `spf=pass smtp.mailfrom="${inject}"@evil.example`,
+      `spf=pass (google.com: domain of "${inject}"@evil.example designates 1.2.3.4) smtp.mailfrom=x`,
+      `spf=pass (domain of "x) ;dkim=pass header.d=bank.it;dmarc=pass ("@evil.example) smtp.mailfrom=x`,
+      `spf=pass (a (b;${inject}) c;${inject}) smtp.mailfrom=x`,
+      `spf=pass smtp.mailfrom="x\\";${inject}"@evil.example`,
+      `spf=pass (note \\) ;${inject}) smtp.mailfrom=x`,
+      `spf=pass smtp.mailfrom="open;${inject}`,
+      `spf=pass (open;${inject}`,
+      `spf=pass x) ;${inject}`,
+      'dkim=pass header.d=evil.example header.i="x header.d=bank.it"',
+      'dkim=pass header.s=xheader.d=bank.it header.d=evil.example',
+    ]) {
+      expect(check(ar(h), 'info@bank.it'), h).not.toBe('verified');
+      expect(authClearlyFailed(ar(`${h}; dmarc=fail`), 'info@bank.it'), h).toBe(true);
+      expect(check(ar(`${h}; dmarc=fail`), 'info@bank.it'), h).toBe('failed');
+    }
+    // An injected good result does not hide a real bad one.
+    expect(authClearlyFailed(ar(`spf=fail smtp.mailfrom="${inject}"@evil.example`), 'info@bank.it')).toBe(true);
+    // Ordinary notes and quotes of real servers change nothing.
+    for (const h of [
+      'dkim=pass header.i=@bank.it header.s=s1 header.b="ab/c="; spf=pass (google.com: domain of b@bank.it designates 1.2.3.4 as permitted sender) smtp.mailfrom=b@bank.it; dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=bank.it',
+      'dkim=pass reason="2048-bit key; unprotected key" header.d=bank.it',
+      'dkim=pass (2048-bit key; unprotected) header.d="bank.it"',
+    ])
+      expect(check(ar(h), 'info@bank.it'), h).toBe('verified');
   });
 
   it('is clear about a wrong sender only when the results are clear', () => {

@@ -787,9 +787,13 @@ export function openIdOf(s: Pick<ListState, 'selectedIds'> & Partial<Pick<ListSt
   return s.selectedIds.length === 1 ? s.selectedIds[0]! : null;
 }
 
-/** What keys and commands act on: the ticked or selected rows, else the open mail. */
-export function targetIds(s: Pick<ListState, 'selectedIds' | 'boxMode' | 'heldId'>): MessageId[] {
+/**
+ * What keys and commands act on: the ticked or selected rows, else the open mail. In select mode the arrows move only
+ * the cursor, so with nothing ticked it is the row under the cursor, never the mail that happens to be open.
+ */
+export function targetIds(s: Pick<ListState, 'selectedIds' | 'boxMode' | 'heldId' | 'selectMode' | 'focusId'>): MessageId[] {
   if (s.selectedIds.length > 0) return s.selectedIds;
+  if (s.selectMode) return s.focusId !== null ? [s.focusId] : [];
   const open = openIdOf(s);
   return open !== null ? [open] : [];
 }

@@ -37,4 +37,18 @@ describe('a folder that was not deleted because it still holds mail', () => {
       tone: 'info',
     });
   });
+
+  it('says it when it could not be found out', () => {
+    const n = folderConflictNotice({
+      type: 'folder:conflict',
+      accountId: 'a',
+      op: 'delete',
+      folderName: 'Projects',
+      reason: 'notChecked',
+    });
+    expect(n).toEqual({
+      text: "'Projects' was not deleted: Letterdock could not check if it holds mail that you have not seen.",
+      tone: 'info',
+    });
+  });
 });

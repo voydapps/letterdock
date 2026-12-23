@@ -14,11 +14,12 @@
 //   - A folder is "pending" while a create or rename op for it waits.
 //   - Ops carry the path the SERVER has when the op runs (`fromPath`, `path`).
 //   - A new op is merged into the newest waiting folder op only (so order never changes).
+import type { ImapFlow, SearchObject } from 'imapflow';
 import type { AppError, FolderId, FolderRole, MessageId } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
-import { knownUids, uidsOf } from '../imap/gapCheck';
+import { hasUnknown, knownMail } from '../imap/gapCheck';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import {
@@ -28,6 +29,7 @@ import {
   type FolderEmptyOp,
   type FolderOp,
   type FolderRenameOp,
+  type KnownMail,
   type PendingQueue,
 } from '../messages/pendingQueue';
 
@@ -60,6 +62,8 @@ const parentPath = (path: string, delimiter: string | null): string | null => {
 
 /** Why a folder was not deleted on the server although the user asked for it. */
 const NOT_EMPTY = { code: 'SERVER_REJECTED' as const, details: 'folder not empty' };
+/** It cannot be found out if the folder holds mail that the user has not seen. */
+const NOT_CHECKED = { code: 'SERVER_REJECTED' as const, details: 'folder not checked' };
 
 const NS_KEY = (accountId: string) => `nsprefix:${accountId}`;
 
@@ -265,10 +269,14 @@ export class FolderOps {
         if (o.kind === 'folderEmpty' && !o.inFlight && o.p.folderId === row.id) this.queue.remove(o);
       }
       const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
-      const here = knownUids(this.ctx, row, this.ctx.accounts.get(accountId)?.syncDays ?? 0);
       const seen = uv === null || next === null
         ? null
-        : { uv, next, known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid), ...(here ? { here } : {}) };
+        : {
+            uv,
+            next,
+            known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid),
+            here: knownMail(this.ctx, row, this.ctx.accounts.get(accountId)?.syncDays ?? 0),
+          };
       this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter, seen });
       this.removeLocal(row);
     });
@@ -412,7 +420,7 @@ export class FolderOps {
     accountId: string,
     op: 'create' | 'rename' | 'delete' | 'empty',
     folderName: string,
-    reason: 'exists' | 'gone' | 'refused' | 'notEmpty',
+    reason: 'exists' | 'gone' | 'refused' | 'notEmpty' | 'notChecked',
     resolvedName?: string,
   ): void {
     this.ctx.hub.emit({ type: 'folder:conflict', accountId, op, folderName, reason, resolvedName });
@@ -449,7 +457,7 @@ export class FolderOps {
         this.finish(op);
         // The folder is still on the server, with all its mail.
         this.rediscover(accountId, op.p);
-        this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.code === NOT_EMPTY.code && err.details === NOT_EMPTY.details ? 'notEmpty' : 'refused');
+        this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.details === NOT_EMPTY.details ? 'notEmpty' : err.details === NOT_CHECKED.details ? 'notChecked' : 'refused');
         break;
       case 'folderEmpty': {
         this.errors.set(String(op.p.folderId), err);
@@ -584,35 +592,38 @@ export class FolderOps {
 
   /**
    * Deleting a folder deletes its mail for good. Right before that the folder is compared with what the user could
-   * know of it: when there is mail that came later, or mail that should have left it, nothing is deleted.
+   * know of it: when there is mail that was never shown here, or mail that should have left it, nothing is deleted.
+   * The same when the two cannot be compared.
    */
   private async execDelete(accountId: string, op: FolderDeleteOp): Promise<FolderOutcome> {
     const { path, seen, keep } = op.p;
-    const no = (text: string) => new AppException(NOT_EMPTY.code, text, { details: NOT_EMPTY.details });
+    const no = (why: typeof NOT_EMPTY, text: string) => new AppException(why.code, text, { details: why.details });
     await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
         const at = (await c.list()).find((e) => e.path === path);
         if (!at) return; // already gone
-        if (keep) throw no('The folder was not deleted, because a message in it could not be moved out.');
+        if (keep) throw no(NOT_EMPTY, 'The folder was not deleted, because a message in it could not be moved out.');
         if (!at.flags.has('\\Noselect') && !at.flags.has('\\NonExistent')) {
-          const mb = await c.mailboxOpen(path, { readOnly: true });
-          let unseen = mb.exists > 0 && (!seen || Number(mb.uidValidity) !== seen.uv);
-          if (!unseen && mb.exists > 0 && seen && mb.uidNext > seen.next) {
-            const later = await c.search({ uid: `${seen.next}:*` }, { uid: true });
-            this.host.requireOk(c, later, 'request');
-            const known = new Set(seen.known);
-            unseen = (later || []).some((u) => u >= seen.next && !known.has(u));
-          }
-          // Mail that an older version skipped (imap/gapCheck.ts), or that this PC lost sight of.
-          if (!unseen && mb.exists > 0 && seen?.here && seen.here.from < seen.next) {
-            const { from, uids } = seen.here;
-            const old = await c.search({ uid: `${from}:${seen.next - 1}` }, { uid: true });
-            this.host.requireOk(c, old, 'request');
-            const known = uidsOf(uids);
-            unseen = (old || []).some((u) => u >= from && u < seen.next && !known.has(u));
+          const { exists, uidValidity, uidNext } = await c.mailboxOpen(path, { readOnly: true });
+          if (exists > 0) {
+            if (uidValidity === undefined) {
+              throw no(
+                NOT_CHECKED,
+                'The folder was not deleted. Letterdock cannot check on this mail server if it holds mail that you have not seen. Delete it on the website of your mail provider.',
+              );
+            }
+            const here = seen?.here;
+            if (seen !== null && !here) {
+              throw no(
+                NOT_CHECKED,
+                'The folder was not deleted, because an older version of Letterdock did not write down which mail you had seen in it. Look at the folder, then delete it again.',
+              );
+            }
+            if (!seen || !here || Number(uidValidity) !== seen.uv || (await this.holdsUnseen(c, { ...seen, here }, uidNext))) {
+              throw no(NOT_EMPTY, 'The folder was not deleted, because it holds mail that you have not seen here yet.');
+            }
           }
           await c.mailboxClose();
-          if (unseen) throw no('The folder was not deleted, because it holds mail that you have not seen here yet.');
         }
         await c.mailboxDelete(path);
       }),
@@ -620,6 +631,25 @@ export class FolderOps {
     this.finish(op);
     this.rediscover(accountId);
     return 'done';
+  }
+
+  /** Is there mail in the open folder that is not in `seen`? Without an answer of the server it throws. */
+  private async holdsUnseen(
+    c: ImapFlow,
+    seen: { next: number; known: number[]; here: KnownMail },
+    /** (Not every server tells it.) */
+    uidNext: number | undefined,
+  ): Promise<boolean> {
+    const search = async (q: SearchObject): Promise<number[]> => {
+      const found = await c.search(q, { uid: true });
+      this.host.requireOk(c, found, 'request');
+      return found || [];
+    };
+    if (!uidNext || uidNext > seen.next) {
+      const known = new Set(seen.known);
+      if ((await search({ uid: `${seen.next}:*` })).some((u) => u >= seen.next && !known.has(u))) return true; // ("5:*" always holds the last mail)
+    }
+    return hasUnknown(search, seen.here, seen.next);
   }
 
   /**

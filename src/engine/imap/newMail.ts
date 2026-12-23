@@ -49,11 +49,16 @@ function read(ctx: EngineContext, folderId: number): Note | null {
 
 function write(ctx: EngineContext, folderId: number, n: Note): void {
   const now = ctx.now();
+  const old: number[] = [];
   for (const [uid, w] of Object.entries(n.waits)) {
     // (Set back: a time in the future would never pass.)
     if (w.since > now) n.waits[uid] = { ...w, since: now, last: now };
-    else if (now - w.since > DAY) delete n.waits[uid];
+    else if (now - w.since > DAY) {
+      delete n.waits[uid];
+      if (!w.over) old.push(Number(uid)); // (the app was closed most of the time)
+    }
   }
+  wantMail(ctx, folderId, old);
   const empty = Object.keys(n.waits).length + Object.keys(n.news).length === 0;
   if (Object.keys(n.waits).length === 0) delete n.stuck;
   writeFolderNote(ctx.db, NAME, folderId, empty ? null : n);
@@ -170,6 +175,10 @@ export function noteArrived(ctx: EngineContext, folderId: number, uids: number[]
 /** New mail that did not come in yet, also what the syncs do not ask for any more: UID -> when it was refused first. */
 export const waitedSince = (ctx: EngineContext, folderId: number): Map<number, number> =>
   new Map(Object.entries(read(ctx, folderId)?.waits ?? {}).filter(([, w]) => isNew(ctx, w)).map(([uid, w]) => [Number(uid), w.since]));
+
+/** All new mail that the server listed and did not give out. */
+export const refusedNews = (ctx: EngineContext, folderId: number): number[] =>
+  Object.keys(read(ctx, folderId)?.waits ?? {}).map(Number);
 
 /** UIDs of stored mail that waits for deliverNews. */
 export const newsUids = (ctx: EngineContext, folderId: number): Set<number> =>

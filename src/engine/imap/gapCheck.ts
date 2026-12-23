@@ -15,11 +15,12 @@
 // now, or a sound for it, would be a surprise. (Rules can be run on a folder by hand.) The choices for senders
 // ("always to Trash") leave it alone for good. Only new mail that the server refused less than a day ago is still new
 // mail (newMail.ts). A clean-up whose numbers were shown before takes neither.
-import type { ImapFlow } from 'imapflow';
+import type { ImapFlow, SearchObject } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { fetchEach, Tries } from './badMail';
-import { activeWaits, newsUids } from './newMail';
+import type { KnownMail } from '../messages/pendingQueue';
+import { activeWaits, newsUids, refusedNews } from './newMail';
 import { fetchedToHeader, type FetchedLike } from './parse';
 import { findMissing, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, learnContacts, stillConnected, upsertFetched } from './syncFolder';
@@ -40,7 +41,10 @@ interface Note {
   left: string;
   /** UIDs that the server did not give out, as a UID set: they are asked for whatever their date is. */
   want?: string;
-  /** Of `left`: UIDs that the server listed and did not give out, so nobody has seen that mail here. */
+  /**
+   * Of `left`: UIDs that the server listed and did not give out, so nobody has seen that mail here. Missing: an older
+   * version wrote this note, and did not say which ones these are.
+   */
   unseen?: string;
   /** When the last complete check ended (0 = never). */
   at: number;
@@ -149,16 +153,43 @@ export function noteGaps(
 }
 
 /**
- * The mail of this folder from `from` on that is here or left out on purpose, as a UID set. Another mail there is one
- * that nobody has seen on this PC, also one that the server does not give out. Null: the folder was not checked yet, so this is not known.
+ * The mail of this folder that the user can know. Another mail there is one that nobody has seen on this PC. When a
+ * check has ended, it is known which mail is left out on purpose; else the "keep mail" window tells it.
  */
-export function knownUids(ctx: EngineContext, folder: FolderRow, days: number): { from: number; uids: string } | null {
+export function knownMail(ctx: EngineContext, folder: FolderRow, days: number): KnownMail {
   const n = readNote(ctx, folder);
-  if (!n || n.at === 0 || n.scope !== scopeOf(folder, days)) return null;
-  const all = uidsOf(n.left);
-  for (const u of [...uidsOf(n.unseen ?? ''), ...uidsOf(n.want ?? '')]) all.delete(u);
-  for (const u of uidsHere(ctx, folder.id)) all.add(u);
-  return { from: n.scope === 0 ? 1 : (folder.oldest_synced_uid ?? 1), uids: toSequenceSet([...all]) };
+  const scope = scopeOf(folder, days);
+  const checked = n !== null && n.at > 0 && n.scope === scope && n.unseen !== undefined;
+  const missed = new Set([...uidsOf(n?.unseen ?? ''), ...uidsOf(n?.want ?? ''), ...refusedNews(ctx, folder.id)]);
+  const all = checked ? uidsOf(n.left) : new Set<number>();
+  for (const u of missed) all.delete(u);
+  for (const u of uidsHere(ctx, folder.id)) {
+    all.add(u);
+    missed.delete(u);
+  }
+  return {
+    from: scope === 0 ? 1 : (folder.oldest_synced_uid ?? 1),
+    uids: toSequenceSet([...all]),
+    ...(missed.size > 0 ? { missed: toSequenceSet([...missed]) } : {}),
+    ...(checked || scope === 0 ? {} : { since: ctx.now() - scope * DAY_MS }),
+  };
+}
+
+/**
+ * Is there mail with a UID below `to` in the open folder that is not in `known`? (The same question as gapStep's.)
+ * `search` must throw when the server gives no answer.
+ */
+export async function hasUnknown(search: (q: SearchObject) => Promise<number[]>, known: KnownMail, to: number): Promise<boolean> {
+  const { from, since } = known;
+  if (from >= to) return false;
+  const range = `${from}:${to - 1}`;
+  const uids = uidsOf(known.uids);
+  const other = (await search({ uid: range })).filter((u) => u >= from && u < to && !uids.has(u));
+  if (other.length === 0 || since === undefined) return other.length > 0;
+  const missed = uidsOf(known.missed ?? '');
+  if (other.some((u) => missed.has(u))) return true;
+  const recent = new Set(await search({ uid: range, since: new Date(since) }));
+  return other.some((u) => recent.has(u));
 }
 
 /** What one check of one folder did so far. */
@@ -261,7 +292,7 @@ export async function gapStep(
         scope,
         left: toSequenceSet(missing),
         at: ctx.now(),
-        ...(unseen.length > 0 ? { unseen: toSequenceSet(unseen) } : {}),
+        unseen: toSequenceSet(unseen),
         ...(still.length > 0 ? { want: toSequenceSet(still) } : {}),
         ...(work.found > 0 ? { found: work.found } : {}),
       });

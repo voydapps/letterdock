@@ -7,7 +7,7 @@ import { withoutLeaving } from './leaving';
 import { fillSnippets } from './snippets';
 import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
 import { fetchEach, fetchWary, isRefusal, Tries } from './badMail';
-import { noteGaps } from './gapCheck';
+import { noteGaps, wantMail } from './gapCheck';
 import { dropWaits, dueWaits, MAX_WAITS, noteArrived, noteWaits, stuckFor } from './newMail';
 import { checkStoredRows, joinTwins, syncedRange } from './rowCheck';
 import {
@@ -234,9 +234,11 @@ async function initialSync(
   const picks = pickInitialUids(found, max);
   const next = nextUid(mb, [...picks, top]);
   let done = 0;
+  const missed = new Set(picks);
   const tries = new Tries(ctx, client, folder.id, 'first');
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const fetched = await tries.fetch(batch);
+    for (const m of fetched) missed.delete(m.uid);
     const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), fetched);
     learnContacts(ctx, added);
     res.added.push(...added);
@@ -268,6 +270,7 @@ async function initialSync(
     oldestSyncedUid: picks.length > 0 ? Math.min(...picks) : next,
     historyComplete: mb.exists <= picks.length,
   });
+  wantMail(ctx, folder.id, [...missed]); // (not possible before: what is noted belongs to the cursors)
   return res;
 }
 

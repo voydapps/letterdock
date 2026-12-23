@@ -47,8 +47,10 @@ function lose(subject: string, known = false): void {
   db().prepare('DELETE FROM message WHERE subject = ? AND folder_id = ?').run(subject, folder('INBOX'));
   if (!known) db().prepare('DELETE FROM sender_mail WHERE mid LIKE ?').run(`<${subject}@x>%`);
 }
-async function boot(o: FakeImapOptions, account: object = {}): Promise<void> {
+/** `before`: what the server does wrong from its first answer on. */
+async function boot(o: FakeImapOptions, account: object = {}, before?: () => void): Promise<void> {
   server = await startFakeImap(o);
+  before?.();
   h = await createHarness(server);
   acc = (await h.addAccount(account)).id;
   await waitFor('all folders synced', () => {
@@ -303,6 +305,137 @@ describe('moves and the check for missing mail', () => {
     expect([on('INBOX'), on('Trash')]).toEqual([['Old', 'Twin'], ['Twin']]);
     expect(here('INBOX')).toEqual(['Old', 'Twin']);
     expect(h!.engine.ctx.messages.row(stays!)).toMatchObject({ pinned_at: 5, folder_id: folder('INBOX') });
+  });
+});
+
+describe('a folder is deleted before its check for missing mail ever ended', () => {
+  const note = () => JSON.parse((db().prepare('SELECT v FROM kv WHERE k = ?').pluck().get(`gap_check:${folder('Projects')}`) as string | undefined) ?? '{}') as { at?: number; want?: string };
+  const remove = () => {
+    expect(note().at ?? 0).toBe(0);
+    return call('folders.delete', { folderId: folder('Projects') });
+  };
+  const stays = async (left: string[]) => {
+    await expect(remove()).rejects.toThrow('not seen here yet');
+    expect(on('Projects')).toEqual(left);
+  };
+  const three = () => ({ folders: { Projects: [mail('One'), mail('Bad'), mail('Three')] } });
+  const skipped = () => db().prepare("DELETE FROM message WHERE subject = 'Bad'").run();
+  const sync = () => call('sync.folder', { folderId: folder('Projects') });
+  /** The server leaves this answer to SELECT out. */
+  const without = (code: string) =>
+    void server!.raw.outputHandlers.unshift((_, response) => {
+      const a = (response as { attributes?: { section?: { value?: string }[] }[] }).attributes?.[0]?.section?.[0];
+      if (a?.value === code) a.value = 'X-NOTHING';
+    });
+
+  it('mail that was refused in the first sync keeps it', async () => {
+    await boot(three(), {}, () => refuse(2));
+    expect(here('Projects')).toEqual(['One', 'Three']);
+    await stays(['Bad', 'One', 'Three']);
+  });
+
+  it('that mail is written down, so it still counts when it is older than the window', async () => {
+    await boot(three(), {}, () => refuse(2));
+    expect(note()).toMatchObject({ at: 0, want: '2' });
+  });
+
+  it.each([0, 200])('new mail that is refused keeps it, also mail that is %s days old', async (days) => {
+    await boot({ folders: { Projects: [mail('Ancient', 300), mail('One')] } });
+    refuse(3);
+    server!.deliver('Projects', mail('Late', days));
+    await waitFor('refused', async () => {
+      await sync();
+      return activeWaits(h!.engine.ctx, folder('Projects')).has(3);
+    });
+    await stays(['Ancient', 'Late', 'One']);
+  });
+
+  it('mail that an older version skipped keeps it: before the check, when the check fails, and when it has to wait', async () => {
+    await boot({ ...three(), inbox: [mail('Busy')] });
+    skipped();
+    await stays(['Bad', 'One', 'Three']);
+
+    await waitFor('the folder is back', () => here('Projects').length === 3);
+    await waitFor('synced', () => h!.engine.ctx.folders.row(folder('Projects'))!.uidnext !== null);
+    skipped();
+    refuse(2);
+    await expect(step('Projects')).rejects.toThrow();
+    await stays(['Bad', 'One', 'Three']);
+
+    server!.allowCommands();
+    await waitFor('the folder is back again', () => h!.engine.ctx.folders.rowByPath(acc, 'Projects')?.uidnext != null);
+    await waitFor('with all its mail', () => sync().then(() => here('Projects').length === 3));
+    skipped();
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000 });
+    await call('messages.apply', { messageIds: [idOf('INBOX', 'Busy')], action: { type: 'delete' } });
+    await waitFor('the move waits', () => [...h!.engine.actions.queue.moveOps()].some((o) => o.attempts > 0));
+    expect(await step('Projects')).toBe('later');
+    await stays(['Bad', 'One', 'Three']);
+  });
+
+  it('new mail that was refused and then forgotten, because the app was closed for days, still counts', async () => {
+    await boot({ folders: { Projects: [mail('Ancient', 300), mail('One')] } });
+    refuse(3);
+    server!.deliver('Projects', mail('Late', 200));
+    const waits = () => activeWaits(h!.engine.ctx, folder('Projects'));
+    await waitFor('refused', () => sync().then(() => waits().has(3)));
+    db().prepare("UPDATE kv SET v = replace(v, '\"since\":', '\"since\":1, \"x\":') WHERE k = ?").run(`new_mail:${folder('Projects')}`);
+    server!.allowCommands();
+    refuse(4);
+    server!.deliver('Projects', mail('Later'));
+    await waitFor('refused too', () => sync().then(() => waits().has(4)));
+    expect([...waits()]).toEqual([4]);
+    server!.allowCommands();
+    await waitFor('here', () => sync().then(() => here('Projects').includes('Later')));
+    expect(here('Projects')).toEqual(['Later', 'One']);
+    await stays(['Ancient', 'Late', 'Later', 'One']);
+  });
+
+  it('a check by an older version did not say which mail was refused: it keeps the folder', async () => {
+    await boot(three());
+    await check('Projects');
+    skipped();
+    const old = { ...note(), left: '2' } as { unseen?: string };
+    delete old.unseen;
+    db().prepare('UPDATE kv SET v = ? WHERE k = ?').run(JSON.stringify(old), `gap_check:${folder('Projects')}`);
+    await expect(call('folders.delete', { folderId: folder('Projects') })).rejects.toThrow('not seen here yet');
+    expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
+  });
+
+  it('older mail that is not downloaded does not keep it, whatever its number is', async () => {
+    await boot({ folders: { Projects: [mail('Ancient', 300), mail('One'), mail('Moved here', 200), mail('Two')] } });
+    expect(here('Projects')).toEqual(['One', 'Two']);
+    await remove();
+    await sent();
+    expect(server!.raw.getMailbox('Projects')).toBeUndefined();
+  });
+
+  it('a server that does not tell UIDNEXT is asked for new mail', async () => {
+    await boot(three(), {}, () => without('UIDNEXT'));
+    server!.deliver('Projects', mail('New'));
+    await stays(['Bad', 'New', 'One', 'Three']);
+  });
+
+  it.each(['seen', 'here'])('a delete that an older version left in the queue (no "%s") does nothing', async (lacks) => {
+    await boot(three());
+    await call('system.networkChanged', { online: false });
+    await waitFor('offline', () => h!.engine.sessions.statuses()[0]?.state === 'offline');
+    await remove();
+    const [op] = h!.engine.actions.queue.folderOps(acc);
+    const p = op!.p as { seen?: { here?: unknown } };
+    if (lacks === 'seen') delete p.seen;
+    else delete p.seen!.here;
+    await call('system.networkChanged', { online: true });
+    await sent();
+    expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
+    expect(h!.eventsOfType('folder:conflict')).toMatchObject([{ op: 'delete', reason: 'notChecked' }]);
+  });
+
+  it('a server without UIDVALIDITY: the text says why it cannot be deleted', async () => {
+    await boot(three(), {}, () => without('UIDVALIDITY'));
+    await expect(remove()).rejects.toThrow('cannot check');
+    expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
+    expect(h!.eventsOfType('folder:conflict')).toMatchObject([{ op: 'delete', reason: 'notChecked' }]);
   });
 });
 

@@ -133,6 +133,8 @@ export function folderConflictNotice(e: FolderConflict): { text: string; tone: '
         : { text: `Folder ${name} is gone from the server, so the change was dropped and the folder is removed from this PC.`, tone: 'info' };
     case 'notEmpty':
       return { text: `${name} was not deleted: it still holds mail. Open it to look, then try again.`, tone: 'info' };
+    case 'notChecked':
+      return { text: `${name} was not deleted: Letterdock could not check if it holds mail that you have not seen.`, tone: 'info' };
     default:
       return { text: `${account} refused to ${verb} the folder ${name}, so the change was undone.`, tone: 'danger' };
   }

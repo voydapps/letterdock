@@ -90,16 +90,34 @@ export interface FolderRenamePayload {
   toPath: string;
 }
 
+/** The mail of a folder that the user can know (imap/gapCheck.ts, knownMail). */
+export interface KnownMail {
+  /** From this UID on the folder is here. What is older was never downloaded: the user can know that, the app says so. */
+  from: number;
+  /** The mail that is here, or left out on purpose, as a UID set. */
+  uids: string;
+  /** The server did not give out these (a UID set): nobody has seen them, whatever their date is. */
+  missed?: string;
+  /** Set when it was never checked what is left out on purpose: that is then all mail older than this time. */
+  since?: number;
+}
+
 /** Delete a folder. The local row is already gone; `path` is the folder on the server. */
 export interface FolderDeletePayload {
   path: string;
   delimiter: string | null;
   /**
-   * What the user could know of the folder when it was deleted: every mail below `next`, and `known`. Null: the
-   * folder was never read. `here`: this is known more exactly, of the mail from `from` on (a UID set). Anything else
-   * in the folder on the server stops the delete.
+   * What the user could know of the folder when it was deleted. Any other mail in the folder on the server stops the
+   * delete. Null: the folder was never read. (An older version did not write down `seen`, or `here`.)
    */
-  seen?: { uv: number; next: number; known: number[]; here?: { from: number; uids: string } } | null;
+  seen?: {
+    uv: number;
+    next: number;
+    /** From `next` on. */
+    known: number[];
+    /** Below `next`. */
+    here?: KnownMail;
+  } | null;
   /** A mail that should have left the folder is still in it: do not delete. */
   keep?: true;
 }

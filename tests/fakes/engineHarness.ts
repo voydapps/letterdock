@@ -250,7 +250,7 @@ export async function waitForInboxCursors(hh: Harness, accountIds: string[]): Pr
   await waitFor('inbox cursors saved', () =>
     accountIds.every((id) => {
       const st = hh.engine.ctx.folders.syncState(hh.folderByRole(id, 'inbox').id);
-      return st !== null && st.uidvalidity !== null && st.oldestSyncedUid !== null;
+      return st !== null && st.uidnext !== null && st.oldestSyncedUid !== null;
     }),
   );
 }

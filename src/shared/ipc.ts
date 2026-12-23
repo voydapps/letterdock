@@ -1873,15 +1873,15 @@ export type AppEvent =
    * was renamed to `resolvedName` instead. 'gone': the folder no longer exists on the server, the
    * change was dropped and the local folder removed. 'refused': the server refused it for good and
    * the local change was undone. 'notEmpty' (delete): the folder holds mail that the user has not seen
-   * here, or that could not be moved out of it, so nothing was deleted and the folder comes back. Show a
-   * short notice.
+   * here, or that could not be moved out of it, so nothing was deleted and the folder comes back.
+   * 'notChecked' (delete): the same, because it cannot be found out if there is such mail. Show a short notice.
    */
   | {
       type: 'folder:conflict';
       accountId: AccountId;
       op: 'create' | 'rename' | 'delete' | 'empty';
       folderName: string;
-      reason: 'exists' | 'gone' | 'refused' | 'notEmpty';
+      reason: 'exists' | 'gone' | 'refused' | 'notEmpty' | 'notChecked';
       resolvedName?: string;
     }
   /**

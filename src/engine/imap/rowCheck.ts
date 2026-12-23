@@ -16,7 +16,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { rowKey } from '../messages/identity';
-import { clearTries, fetchPatiently, goOnWithout } from './badMail';
+import { fetchEach, Tries } from './badMail';
 import { copyWords, fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, diffFlags, FETCH_BATCH, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, noAnswer, stillConnected } from './syncFolder';
@@ -44,9 +44,13 @@ async function existing(client: ImapFlow, uids: number[]): Promise<number[]> {
   return out.filter((u) => asked.has(u));
 }
 
-async function headersOf(ctx: EngineContext, client: ImapFlow, folder: FolderRow, uids: number[]): Promise<Map<number, Found>> {
+/** Without the mail that the server refuses, after enough tries. */
+async function headersOf(ctx: EngineContext, client: ImapFlow, folder: FolderRow, tries: Tries, uids: number[]): Promise<Map<number, Found>> {
   const out = new Map<number, Found>();
-  for (const fetched of await fetchPatiently(ctx, client, folder.id, 'rows', uids)) {
+  const { rows, refused, unasked, error } = await fetchEach(client, uids);
+  const missed = refused.length + unasked.length;
+  if (missed > 0 && !tries.goOnAfter(error, rows.length === 0 && missed > 1)) throw error;
+  for (const fetched of rows) {
     out.set(fetched.uid, { fetched, header: fetchedToHeader(folder.account_id, folder.id, fetched) });
   }
   return out;
@@ -105,12 +109,13 @@ export async function checkStoredRows(
 
   // 1. Ask. Nothing is changed before every answer is there.
   const there = mb.exists > 0 ? await existing(client, rows.map((r) => r.uid)) : [];
-  const at = await headersOf(ctx, client, folder, there);
+  const tries = new Tries(ctx, client, folder.id, 'rows');
+  const at = await headersOf(ctx, client, folder, tries, there);
   /** No answer about one mail: at first the check fails. After some tries it goes on without the answer. */
   let goesOn: boolean | null = null;
   const orFail = (e: unknown = noAnswer()): void => {
     stillConnected(client);
-    if (!(goesOn ??= goOnWithout(ctx, client, folder.id, 'rows', e))) throw e;
+    if (!(goesOn ??= tries.goOnWithout(e))) throw e;
   };
   const silent = new Set(there.filter((u) => !at.has(u)));
   if (silent.size > 0) orFail();
@@ -155,7 +160,7 @@ export async function checkStoredRows(
       continue;
     }
     for (const part of chunk(uids, FETCH_BATCH)) {
-      const found = await headersOf(ctx, client, folder, part);
+      const found = await headersOf(ctx, client, folder, tries, part);
       const alike = part.map((u) => found.get(u)).filter((f): f is Found => f !== undefined && keyOf(f.header) === rowKey(row));
       // (Two mails can look the same: first one that no other row has.)
       to = alike.find((f) => !kept.has(f.header.uid));
@@ -230,7 +235,7 @@ export async function checkStoredRows(
     res.removed.push(...gone);
     res.updated = res.updated.filter((id) => !gone.has(id));
   }
-  clearTries(ctx, folder.id, 'rows');
+  tries.clear();
   if (blind.length + unknown.length + silent.size > 0) {
     ctx.log.warn({ folderId: folder.id, count: blind.length + unknown.length + silent.size }, 'the server gives no answer about some mail that was here before; it stays');
   }

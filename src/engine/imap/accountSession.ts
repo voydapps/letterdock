@@ -29,6 +29,7 @@ import { checkUnsyncedFolder, rowsCheckedFor } from './rowCheck';
 import { loadOlder, syncFolder } from './syncFolder';
 import { GapRunner } from './gapRunner';
 import { isWidenPending, pruneToWindow, setWidenPending, widenFolder } from './history';
+import { anyNotes, askAgainIn, deliverNews, dueWaits } from './newMail';
 import { newMailToAnnounce } from '../notify';
 import { backfillThreadIdsBatch, markThreadIdsDone, threadIdsDone } from './threadIds';
 import { Prefetcher } from '../messages/prefetch';
@@ -125,6 +126,7 @@ export class AccountSession {
   private idleDebounce: TimerHandle | null = null;
   private recheckTimer: TimerHandle | null = null;
   private recheckTries = 0;
+  private askAgainTimer: TimerHandle | null = null;
   private ticker: TimerHandle | null = null;
   private watchdog: TimerHandle | null = null;
   private usesIdle = false;
@@ -187,7 +189,7 @@ export class AccountSession {
       step: (id, fn) =>
         this.run('background', async (c) =>
           this.widening || this.folderLocks.has(id) ? 'later' : this.withFolderLock(id, () => fn(c)),
-        ),
+        ).finally(() => this.handOver(id)),
     });
     this.prefetcher = new Prefetcher(ctx, {
       accountId: account.id,
@@ -314,7 +316,7 @@ export class AccountSession {
   }
 
   private clearTimers(): void {
-    for (const t of [this.retryTimer, this.idleDebounce, this.recheckTimer, this.ticker, this.watchdog]) {
+    for (const t of [this.retryTimer, this.idleDebounce, this.recheckTimer, this.askAgainTimer, this.ticker, this.watchdog]) {
       if (t !== null) this.t.timers.clear(t);
     }
     this.retryTimer = null;
@@ -1043,6 +1045,36 @@ export class AccountSession {
     }, stepOf(this.t.recheckMs, this.recheckTries++));
   }
 
+  /** The server refused new mail: sync those folders again soon, then less and less often. */
+  private planAskAgain(): void {
+    if (this.stopped) return;
+    const { recheckMs, timers } = this.t;
+    const waits = (anyNotes(this.ctx) ? this.syncableFolders() : [])
+      .map((f) => askAgainIn(this.ctx, f.id, recheckMs[0]!, recheckMs.at(-1)!))
+      .filter((ms) => ms !== null);
+    if (this.askAgainTimer !== null) timers.clear(this.askAgainTimer);
+    this.askAgainTimer = null;
+    if (waits.length === 0) return;
+    this.askAgainTimer = timers.set(() => {
+      this.askAgainTimer = null;
+      if (!this.isReady()) return; // (the next connection syncs every folder)
+      const due = this.syncableFolders().filter((f) => dueWaits(this.ctx, f.id, Infinity).length > 0);
+      if (due.length === 0) this.planAskAgain();
+      for (const f of due) {
+        if (f.role === 'inbox') void this.syncInbox();
+        else void this.syncFolderRow(f, 'background').catch((e) => this.syncFailed(f.path, e));
+      }
+    }, Math.min(...waits));
+  }
+
+  /** Rules, light features and the notification for new mail that was stored, also by a sync that broke off. */
+  private async handOver(folderId: FolderId): Promise<void> {
+    if (this.stopped) return; // the next start does it
+    await deliverNews(this.ctx, folderId).catch((e) =>
+      this.ctx.log.warn({ folderId, err: errText(e) }, 'new mail was stored but not announced yet; trying again at the next sync'),
+    );
+  }
+
   /**
    * A sync did not work. Logged once per folder and reason (a repeat goes to debug), and only when the
    * connection is up: a sync that fails because we are offline is no news.
@@ -1195,15 +1227,20 @@ export class AccountSession {
         const cancelled = () => this.stopped || epoch !== this.historyEpoch;
         do {
           this.widenAgain = false;
+          let failed: unknown = null;
           for (const f of this.syncableFolders()) {
             if (cancelled()) return;
             const fresh = this.ctx.folders.row(f.id);
             if (!fresh || fresh.uidvalidity === null) continue;
             await this.run('sync', (c) =>
               widenFolder(this.ctx, c, fresh, this.account.syncDays, cancelled),
-            );
+            ).catch((e) => {
+              if (!this.isReady()) throw e;
+              failed ??= e; // the other folders do not wait for this one
+            });
           }
           if (cancelled()) return;
+          if (failed) throw failed;
           if (!this.widenAgain) setWidenPending(this.ctx, this.account.id, false);
         } while (this.widenAgain);
       });
@@ -1316,7 +1353,10 @@ export class AccountSession {
           if (!fresh) return;
           const res = await this.withFolderLock(folder.id, () =>
             this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays)),
-          );
+          ).catch(async (e) => {
+            await this.handOver(fresh.id);
+            throw e;
+          });
           this.lastSyncAt = this.ctx.now();
           this.loggedSyncErrors.delete(fresh.path);
           this.gaps.synced(fresh.id);
@@ -1326,32 +1366,19 @@ export class AccountSession {
             if (res.kind === 'incremental') this.prefetcher.noteArrivals(res.added);
             else this.prefetcher.kick();
           }
-          // Rules sort the new mail first, so mail that is moved, read or deleted does not notify.
-          await this.ctx.rules?.onNewMail(fresh, res).catch((e) =>
-            this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'rules failed on new mail'),
-          );
-          // Mute and "a reply wakes the snoozed conversation" (also before the notification).
-          await this.ctx.light?.onNewMail(fresh, res).catch((e) =>
-            this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'light features failed on new mail'),
-          );
-          const fresh2 = newMailToAnnounce(this.ctx, fresh, res);
-          // An account hidden from All inboxes sends no new-mail notifications. Read fresh: this.account
-          // is a copy that a settings change does not always replace.
-          if (fresh2.length > 0 && this.ctx.accounts.get(this.account.id)?.inUnified !== false) {
-            this.ctx.hub.emit({
-              type: 'notify:newMail',
-              accountId: this.account.id,
-              messages: fresh2,
-              archiveAvailable: !!(
-                this.ctx.folders.rowByRole(this.account.id, 'archive') ||
-                this.ctx.folders.rowByRole(this.account.id, 'all')
-              ),
-            });
+          if (res.kind === 'initial') {
+            // Muted conversations get their mark; and from now on, new mail is announced.
+            await this.ctx.light?.onNewMail(fresh, res).catch((e) =>
+              this.ctx.log.warn({ err: errText(e) }, 'light features failed on new mail'),
+            );
+            newMailToAnnounce(this.ctx, fresh, res);
           }
+          await this.handOver(fresh.id);
         } while (entry.rerun && !this.stopped);
       } finally {
         this.inflight.delete(folder.id);
         this.endSync();
+        this.planAskAgain();
       }
     };
     entry.promise = exec();

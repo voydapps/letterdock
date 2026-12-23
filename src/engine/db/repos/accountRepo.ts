@@ -1,6 +1,7 @@
 import type { Account, Security } from '../../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
+import { dropOrphanNotes } from '../folderNotes';
 import { hasEmailPlaceholder, resolveUsername } from '../../../shared/providers';
 
 interface AccountRow {
@@ -157,7 +158,10 @@ export class AccountRepo {
   }
 
   remove(id: string): void {
-    this.db.prepare('DELETE FROM account WHERE id = ?').run(id);
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM account WHERE id = ?').run(id); // (its folders and their mail go with it)
+      dropOrphanNotes(this.db);
+    })();
   }
 
   nextSortOrder(): number {

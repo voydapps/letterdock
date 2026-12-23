@@ -9,7 +9,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { attachmentDir } from '../messages/bodyCache';
 import type { FetchedLike } from './parse';
-import { fetchPatiently } from './badMail';
+import { Tries } from './badMail';
 import { chunk, FETCH_BATCH } from './syncDiff';
 import { addSnippets, answered, learnContacts, upsertFetched } from './syncFolder';
 
@@ -95,9 +95,10 @@ export async function widenFolder(
   const found = answered(await client.search({ since }, { uid: true })).filter((u) => u < oldest);
   const picks = [...found].sort((a, b) => b - a).slice(0, WIDEN_MAX_PER_FOLDER);
   let fetched = 0;
+  const tries = new Tries(ctx, client, folder.id, 'widen');
   for (const batch of chunk(picks, FETCH_BATCH)) {
     if (cancelled()) return fetched;
-    const rows: FetchedLike[] = await fetchPatiently(ctx, client, folder.id, 'sync', batch);
+    const rows: FetchedLike[] = await tries.fetch(batch);
     const { added, updated } = upsertFetched(ctx, folder, rows);
     fetched += added.length;
     learnContacts(ctx, added);
@@ -115,6 +116,7 @@ export async function widenFolder(
     });
   }
   if (cancelled()) return fetched;
+  tries.clear();
   if (picks.length > 0) {
     // Mail older than the window may still be on the server: "load older" continues from here.
     ctx.folders.saveSyncState(folder.id, { oldestSyncedUid: Math.min(...picks), historyComplete: false });

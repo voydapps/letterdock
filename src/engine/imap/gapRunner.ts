@@ -3,7 +3,7 @@
 import type { ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import { changesWait, gapCheckDue, gapStep, newGapWork, type GapAnswer, type GapWork } from './gapCheck';
+import { changesWait, gapCheckDue, gapStep, newGapWork, takeFound, type GapAnswer, type GapWork } from './gapCheck';
 
 /** Wait after the first sync, so that starting the app and reading come first. */
 const START_DELAY_MS = 15_000;
@@ -16,6 +16,8 @@ const SETTLED = 60;
 /** The server refused, or did not answer: 1 hour, then 2, 4, ... up to a day. */
 const FAILED = 240;
 const FAILED_MAX = 24 * FAILED;
+/** The connection was good for this long: 2 hours. A pause because it broke ends then. */
+const CALM = 2 * FAILED;
 /** Steps (of 50 mails) of one check of one folder at most. */
 const MAX_STEPS = 10;
 
@@ -59,6 +61,13 @@ export interface GapHost {
   step(folderId: number, fn: (c: ImapFlow) => Promise<GapAnswer>): Promise<GapAnswer>;
 }
 
+interface Pause {
+  until: number;
+  length: number;
+  /** Because the connection broke. */
+  broken: boolean;
+}
+
 /** Checks the folders of one account. */
 export class GapRunner {
   private active = false;
@@ -67,8 +76,12 @@ export class GapRunner {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private timerAt = 0;
   // (Both stay when the connection is lost: one that comes and goes must not start the same check every time.)
-  private notBefore = new Map<number, number>();
+  private pauses = new Map<number, Pause>();
   private failures = new Map<number, number>();
+  /** Folders whose check goes on soon. Until then the user is not told what was found. */
+  private putOff = new Set<number>();
+  /** The last time that a connection broke. */
+  private brokeAt = 0;
 
   constructor(
     private readonly ctx: EngineContext,
@@ -83,6 +96,7 @@ export class GapRunner {
 
   stop(): void {
     this.active = false;
+    this.brokeAt = this.ctx.now();
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -101,7 +115,11 @@ export class GapRunner {
   /** Null: this folder needs no check. Else the time until it may have one. */
   private waitOf(f: FolderRow): number | null {
     if (!gapCheckDue(this.ctx, f, this.host.days())) return null;
-    return Math.max(0, (this.notBefore.get(f.id) ?? 0) - this.ctx.now());
+    const p = this.pauses.get(f.id);
+    if (!p) return 0;
+    const until = p.broken ? Math.min(p.until, this.brokeAt + CALM * this.base) : p.until;
+    const left = Math.max(0, until - this.ctx.now());
+    return left > p.length ? 0 : left; // (longer than the whole pause: the clock was set back)
   }
 
   private on(): boolean {
@@ -133,8 +151,16 @@ export class GapRunner {
         if (!f || this.waitOf(f) !== 0) continue;
         const work = newGapWork();
         const how = await this.check(f, work);
-        found += work.found;
-        this.notBefore.set(id, this.ctx.now() + this.pauseAfter(id, how) * this.base);
+        if (how === 'later' || how === 'broken') this.putOff.add(id);
+        else this.putOff.delete(id);
+        if (how === 'broken') this.brokeAt = this.ctx.now();
+        const length = this.pauseAfter(id, how) * this.base;
+        this.pauses.set(id, { until: this.ctx.now() + length, length, broken: how === 'broken' });
+      }
+      const folders = this.host.folders();
+      // (When the connection is gone, the next one goes on, and tells it then.)
+      if (this.on() && !folders.some((f) => this.putOff.has(f.id) && this.waitOf(f) !== null)) {
+        found = folders.reduce((sum, f) => sum + takeFound(this.ctx, f), 0);
       }
     } catch (e) {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the check for missing mail stopped');

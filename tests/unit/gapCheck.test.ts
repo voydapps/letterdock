@@ -160,7 +160,7 @@ describe('it never says "nothing is missing" without knowing it', () => {
     expect(s.uids()).toHaveLength(60); // the newest first
     expect(s.uids()[0]).toBe(61);
     expect(s.due()).toBe(true);
-    expect(await s.check()).toMatchObject({ how: 'done', fetched: 60 }); // as after a restart
+    expect(await s.check()).toMatchObject({ how: 'done', fetched: 110 }); // as after a restart: the whole sum
     expect(s.uids()).toHaveLength(120);
   });
 
@@ -408,6 +408,123 @@ describe('very much is missing', () => {
     expect(runs[10]! - runs[9]!).toBeGreaterThan(100);
     await wait(60);
     expect(s.events.filter((e) => e.type === 'mail:found')).toEqual([]);
+  });
+
+  /** All lines "found N mails", after it was quiet for a while. */
+  const lines = (s: ReturnType<typeof setup>) => s.events.flatMap((e) => (e.type === 'mail:found' ? [e.count] : []));
+
+  it('put off in the middle, also with a restart: one line with the whole sum, and the whole sum in the log', async () => {
+    const s = setup();
+    for (let u = 1; u <= 64; u++) s.fake.add(u);
+    await s.run();
+    s.lose(...Array.from({ length: 63 }, (_, i) => i + 1));
+    const logged: unknown[] = [];
+    s.ctx.log.info = ((o: { fetched?: number }, msg: string) => {
+      if (msg === 'checked a folder for missing mail') logged.push(o.fetched);
+    }) as never;
+    let steps = 0;
+    const step = async (fn: () => Promise<GapAnswer>) => (++steps === 2 ? 'later' : fn()); // new mail comes in: a sync has the folder
+    const first = runner(s, step);
+    s.ctx.gapCheckDelayMs = 20;
+    first.r.start();
+    await untilTrue(() => steps === 2);
+    await wait(5);
+    expect(s.uids()).toHaveLength(51);
+    expect(lines(s)).toEqual([]);
+    first.r.stop();
+    const second = runner(s, step);
+    second.r.start();
+    await untilTrue(() => !s.due());
+    await wait(40);
+    second.r.synced(s.folder().id);
+    await wait(20);
+    second.r.stop();
+    expect(lines(s)).toEqual([63]);
+    expect(logged).toEqual([63]);
+  });
+
+  it('a check that fails does not hold back the line about what was found', async () => {
+    const s = setup();
+    for (let u = 1; u <= 64; u++) s.fake.add(u);
+    await s.run();
+    s.lose(...Array.from({ length: 63 }, (_, i) => i + 1));
+    let steps = 0;
+    const { r } = runner(s, async (fn) => {
+      if (++steps === 2) throw new Error('refused');
+      return fn();
+    });
+    r.start();
+    await untilTrue(() => lines(s).length > 0);
+    expect(lines(s)).toEqual([50]);
+    await untilTrue(() => lines(s).length > 1);
+    r.stop();
+    expect(lines(s)).toEqual([50, 13]);
+  });
+
+  it('the clock is set back by months: no check runs again and again, and none waits for months', async () => {
+    const s = setup();
+    s.fake.add(1);
+    await s.run();
+    s.lose(1);
+    let back = 0;
+    let looks = 0;
+    const row = s.ctx.folders.row.bind(s.ctx.folders);
+    const { r, runs } = runner(s, async () => {
+      throw new Error('refused');
+    });
+    s.ctx.folders.row = (id) => {
+      looks++;
+      return row(id);
+    };
+    s.ctx.now = () => Date.now() - back;
+    r.start();
+    await untilTrue(() => runs.length === 1);
+    back = 60 * DAY;
+    r.synced(s.folder().id);
+    await wait(150);
+    r.stop();
+    expect(runs.length).toBeGreaterThan(1);
+    expect(runs.length).toBeLessThan(4);
+    expect(looks).toBeLessThan(20);
+  });
+
+  it('after many breaks the pause is long; it ends when the connection was good for a while', async () => {
+    const s = setup();
+    s.fake.add(1);
+    await s.run();
+    s.lose(1);
+    let bad = true;
+    const { r, runs } = runner(s, async (fn) => {
+      if (bad) {
+        s.fake.usable = false;
+        await fn().catch(() => undefined);
+        throw new Error('connection lost');
+      }
+      return fn();
+    });
+    let skip = 0;
+    s.ctx.now = () => Date.now() + skip;
+    for (let i = 0; i < 9; i++) {
+      r.start();
+      const n = runs.length;
+      await untilTrue(() => runs.length > n);
+      await wait(2);
+      r.stop();
+      skip += 24 * 240; // (the pause is over)
+    }
+    skip -= 24 * 240 - 10; // the last pause is not
+    bad = false;
+    s.fake.usable = true;
+    r.start();
+    const n = runs.length;
+    await wait(60);
+    expect(runs).toHaveLength(n);
+    skip += 2 * 240;
+    r.synced(s.folder().id);
+    await wait(150);
+    r.stop();
+    expect(s.due()).toBe(false);
+    expect(s.uids()).toEqual([1]);
   });
 
   it('a connection that comes and goes does not repeat a failed check; the tries slow down', async () => {

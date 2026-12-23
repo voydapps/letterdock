@@ -15,7 +15,7 @@ afterEach(async () => {
 const mail = (n: number) => ({ raw: rawMessage({ subject: `M${n}`, messageId: `<m${n}@x>`, text: `text ${n}` }) });
 
 /** Every FETCH of headers that covers this UID is answered with NO, as Gmail and Exchange do. */
-function refuse(uid: number): void {
+function refuse(uid: number, on: () => boolean = () => true): void {
   const covers = (set: string) =>
     set.split(',').some((p) => {
       const [a, b] = p.split(':').map((x) => (x === '*' ? Infinity : Number(x)));
@@ -25,7 +25,7 @@ function refuse(uid: number): void {
   if (!original) throw new Error('no UID FETCH');
   imap!.raw.setCommandHandler('UID FETCH', (conn, parsed, data, callback) => {
     const p = parsed as { tag: string; attributes?: { value?: unknown }[] };
-    if (!covers(String(p.attributes?.[0]?.value)) || !JSON.stringify(p.attributes).includes('ENVELOPE')) return original(conn, parsed, data, callback);
+    if (!covers(String(p.attributes?.[0]?.value)) || !JSON.stringify(p.attributes).includes('ENVELOPE') || !on()) return original(conn, parsed, data, callback);
     conn.send({ tag: p.tag, command: 'NO', attributes: [{ type: 'TEXT', value: 'Some messages could not be FETCHed (Failure)' }] }, 'REFUSED', parsed, data);
     callback();
   });
@@ -59,6 +59,37 @@ describe('one mail that the server refuses to give out', () => {
       return h!.inboxMessages(acc.id).length === 3;
     }, 20_000);
     expect(h.inboxMessages(acc.id).map((m) => m.subject).sort()).toEqual(['M1', 'M2', 'M4']);
+  });
+});
+
+describe('a server that refuses new mail for a short time', () => {
+  const told = () => h!.eventsOfType('notify:newMail').flatMap((e) => e.messages.map((m) => m.subject));
+
+  it('the mail comes in soon after, with rules and a notification', async () => {
+    imap = await startFakeImap({ inbox: [mail(1)] });
+    h = await createHarness(imap, { connTimings: { recheckMs: [40, 80] } });
+    const acc = await h.addAccount();
+    await waitFor('synced', () => h!.engine.sessions.statuses()[0]?.state === 'online' && h!.engine.ctx.folders.rowByRole(acc.id, 'inbox')?.uidnext);
+    // More often than the three tries after which the folder went on without the mail for hours.
+    let left = 12;
+    refuse(2, () => left-- > 0);
+    imap.deliver('INBOX', mail(2));
+    await waitFor('announced', () => told().length > 0, 10_000);
+    expect(told()).toEqual(['M2']);
+    const row = h.engine.ctx.db.prepare("SELECT rules_done FROM message WHERE subject = 'M2'").get();
+    expect(row).toEqual({ rules_done: 1 });
+  });
+
+  it('good mail next to a refused one is announced at once', async () => {
+    imap = await startFakeImap({ inbox: [mail(1)] });
+    h = await createHarness(imap);
+    const acc = await h.addAccount();
+    await waitFor('synced', () => h!.engine.sessions.statuses()[0]?.state === 'online' && h!.engine.ctx.folders.rowByRole(acc.id, 'inbox')?.uidnext);
+    refuse(3);
+    imap.deliver('INBOX', mail(2));
+    imap.deliver('INBOX', mail(3));
+    await waitFor('announced', () => told().length > 0, 10_000);
+    expect(told()).toEqual(['M2']);
   });
 });
 

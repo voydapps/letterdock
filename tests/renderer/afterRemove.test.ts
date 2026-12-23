@@ -11,6 +11,7 @@ type Req = Record<string, unknown>;
 let roots: Root[] = [];
 const marked: number[] = [];
 const windows: number[] = [];
+const gets: Req[] = [];
 
 const header = (id: number): MessageHeader => ({
   id,
@@ -37,10 +38,12 @@ async function screen(afterRemove: 'stay' | 'next') {
   vi.resetModules();
   marked.length = 0;
   windows.length = 0;
+  gets.length = 0;
   (window as unknown as { api: unknown }).api = {
     invoke: (channel: string, req: Req) => {
       if (channel === 'messages.get') {
         const id = req.messageId as number;
+        gets.push(req);
         return Promise.resolve({
           id,
           header: header(id),
@@ -187,6 +190,8 @@ describe('after deleting: open the next message', () => {
     );
     await s.wait(90);
     expect(marked).toEqual([2]);
+    // The engine was told it opened by itself, and was asked again once the user touched it.
+    expect(gets).toEqual([{ messageId: 1 }, { messageId: 2, auto: true }, { messageId: 2 }]);
   });
 
   it('opening by the arrows marks as before', async () => {

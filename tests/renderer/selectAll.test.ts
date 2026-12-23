@@ -229,6 +229,17 @@ describe('select all past the loaded rows', () => {
     expect(s.list.getState().all).toBeNull();
   });
 
+  it('ends when the last loaded row is unticked', async () => {
+    const s = await screen({ rows: 2, more: true, snap: snapshot(80) });
+    await s.click(s.head());
+    await s.click(s.button('Select all 80'));
+    await s.click(s.box(1));
+    expect(s.bar()).toBe('79 selected');
+    await s.click(s.box(2));
+    expect(s.bar()).toBeNull();
+    expect(s.list.getState().all).toBeNull();
+  });
+
   it('Ctrl+A twice selects all; Escape clears', async () => {
     const s = await screen({ more: true, snap: snapshot(80) });
     await s.key(s.listbox(), 'a', { ctrlKey: true });
@@ -272,17 +283,15 @@ describe('select all past the loaded rows', () => {
     await act(async () => s.useBulk.getState().stop());
     expect(of('job.cancel')).toEqual([{ jobId }]);
     await act(async () =>
-      s.useBulk
-        .getState()
-        .event({
-          jobId,
-          done: 1500,
-          total: 2328,
-          failed: 0,
-          finished: true,
-          stopped: true,
-          undoToken: 'job-tok',
-        }),
+      s.useBulk.getState().event({
+        jobId,
+        done: 1500,
+        total: 2328,
+        failed: 0,
+        finished: true,
+        stopped: true,
+        undoToken: 'job-tok',
+      }),
     );
     await s.wait();
     expect(s.useBulk.getState().progress).toBeNull();

@@ -636,6 +636,7 @@ export class ActionService implements PendingOpsApi {
         this.undoStore.delete(k);
       }
       result.undoToken = token;
+      result.undoCount = allEntries.length;
     }
 
     for (const a of accounts) this.kick(a);

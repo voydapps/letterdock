@@ -189,7 +189,7 @@ export function createEngine(opts: EngineOptions): Engine {
     'folders.count': (r) => folderSvc.count(r),
 
     'messages.list': (r) => messages.list(r),
-    'messages.get': (r) => messages.get(r.messageId),
+    'messages.get': (r) => messages.get(r.messageId, r.auto),
     'messages.getHeaders': (r) => messages.getHeaders(r.messageIds),
     'messages.rawSource': (r) => messages.rawSource(r.messageId),
     'messages.apply': (r) => actions.apply(r),

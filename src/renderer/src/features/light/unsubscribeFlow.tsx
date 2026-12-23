@@ -237,7 +237,7 @@ function TrashDialog({ req }: { req: UnsubscribeRequest }) {
               const res = await call('messages.trashFromSender', { accountId: req.header.accountId, address });
               close();
               const token = res.undoToken;
-              if (token) useUndo.getState().push({ tokens: [token], count: res.succeeded.length, kind: 'delete' });
+              if (token) useUndo.getState().push({ tokens: [token], count: res.undoCount ?? res.succeeded.length, kind: 'delete' });
               else toast(`${res.succeeded.length} ${res.succeeded.length === 1 ? 'message' : 'messages'} moved to Trash`);
               void useList.getState().refresh();
             } catch (e) {

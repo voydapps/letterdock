@@ -55,6 +55,11 @@ export function UndoToast() {
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const open = shown.length > 0 || result !== null;
+  // Closed under the pointer (Ctrl+Z): no "leave" event comes, so the pause must not stay.
+  if (!open && (hover || focus)) {
+    setHover(false);
+    setFocus(false);
+  }
   const paused = hover || focus;
   const stays = !!result?.partial;
 

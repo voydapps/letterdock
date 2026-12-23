@@ -730,7 +730,7 @@ function Card({
             </dl>
           ) : null}
           {h.draft ? null : <RepliedNote answered={h.answered} forwarded={h.forwarded} />}
-          <CardBody header={h} />
+          <CardBody header={h} held={held} />
         </div>
       </Collapsible>
       ) : null}

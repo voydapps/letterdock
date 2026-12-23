@@ -221,7 +221,7 @@ export const schemas: Schemas = {
     sort: z.enum(['date', 'sender', 'subject']).optional(),
     direction: z.enum(['asc', 'desc']).optional(),
   }),
-  'messages.get': z.object({ messageId: id }),
+  'messages.get': z.object({ messageId: id, auto: z.boolean().optional() }),
   'messages.getHeaders': z.object({ messageIds: z.array(id).max(500) }),
   'messages.rawSource': z.object({ messageId: id }),
   'messages.saveEml': z.object({ messageId: id }),

@@ -1021,7 +1021,8 @@ export const MessageRow = memo(function MessageRow({
         const alone = !own && (st.boxMode || st.selectMode);
         if (!own && !alone) st.selectOnly(m.id);
         const ids = alone ? [m.id] : useList.getState().selectedIds;
-        const picked = useList.getState().items.filter((x) => ids.includes(x.id));
+        const dragged = new Set(ids);
+        const picked = useList.getState().items.filter((x) => dragged.has(x.id));
         startDrag(e.nativeEvent, ids, picked.map((x) => x.accountId), m.subject);
       }}
       onDragEnd={endDrag}
@@ -1291,7 +1292,8 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
   const multi = ids.length > 1;
   const st = useList.getState();
   if (useUi.getState().view.kind === 'snoozed') return snoozedMenu(m, ids);
-  const sel = st.items.filter((x) => ids.includes(x.id));
+  const picked = new Set(ids);
+  const sel = st.items.filter((x) => picked.has(x.id));
   const sameAccount = new Set(sel.map((x) => x.accountId)).size <= 1;
   const inJunk = sel.length > 0 && sel.every((x) => roleOf(x) === 'junk');
   const isDraft = m.draft || roleOf(m) === 'drafts';

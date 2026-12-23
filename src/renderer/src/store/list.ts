@@ -336,7 +336,10 @@ function leaveBoxMode(s: ListState): Partial<ListState> {
 
 /** Outside select mode, unticking (or losing) the last ticked row ends the ticking. */
 function settle(s: ListState): Partial<ListState> {
-  return s.boxMode && !s.selectMode && !s.all && s.selectedIds.length === 0 ? leaveBoxMode(s) : {};
+  if (!s.boxMode || s.selectedIds.length > 0) return {};
+  // With nothing ticked on screen "Select all" ends too: there would be nothing to act on by.
+  if (!s.selectMode) return leaveBoxMode(s);
+  return s.all ? { all: null } : {};
 }
 
 /** Drop sticky rows that are no longer selected or open (the user moved on). */

@@ -2205,7 +2205,7 @@ select.inp {
 }
 /* The end of a mail or of the settings can be scrolled above the toast. */
 .app .rbody {
-  padding-bottom: calc(var(--rbody-pb) + var(--toast-h, 0px));
+  --rbody-pb: calc(32px + var(--toast-h, 0px));
 }
 .app.has-toast .scont {
   padding-bottom: 80px;

@@ -33,7 +33,7 @@ import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
 import { activePreset } from '../../store/app';
 import { ConversationPane, ConversationView } from './ConversationView';
 import { DeleteButton, toolbarFolded, toolbarKeys } from './toolbarBits';
-import { releaseAutoOpen, releaseOnInput } from '../../lib/autoOpen';
+import { isHeld, releaseAutoOpen, releaseOnInput, useCountOpenOnRelease } from '../../lib/autoOpen';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { AddressButton, AddressLinks } from '../../components/ContactPopover';
 import { canMute, canSnoozeRole, openSnoozeMenu, setMuted, setPinned, snoozeMenuEntries } from '../../lib/light';
@@ -228,7 +228,7 @@ export function MessageView({
   useEffect(() => {
     if (file) return; // a file message arrives with the window
     let alive = true;
-    call('messages.get', { messageId: header.id })
+    call('messages.get', { messageId: header.id, ...(isHeld(header.id) ? { auto: true } : {}) })
       .then((body) => alive && setState({ status: 'ready', body }))
       .catch((e) => alive && setState({ status: 'error', error: asAppError(e) }));
     return () => {
@@ -243,6 +243,7 @@ export function MessageView({
   const ready = state.status === 'ready';
   // Opened by itself after a delete ("Open the next message"): no timer until the user touches it.
   const held = useList((s) => s.autoId === header.id) && !windowMode;
+  useCountOpenOnRelease(header.id, held);
   const seenRef = useRef(seen);
   // The flag went from read to unread while this message was open: the user did it, so do not read it again by timer.
   const markedUnreadRef = useRef(false);
@@ -1544,14 +1545,19 @@ export function BodyPanel({ body, senderAddress, attachments, trackerNote = true
  * The body of one open card in a conversation (DESIGN-SPEC 3.10.4): the same picture, images and
  * attachments as a single message, without the toolbar and the subject (the card has its own header).
  */
-export function CardBody({ header }: { header: MessageHeader }) {
+export function CardBody({ header, held = false }: { header: MessageHeader; held?: boolean }) {
   const epoch = useApp((s) => s.epoch);
   const [state, setState] = useState<BodyState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
+  const heldRef = useRef(held);
+  useEffect(() => {
+    heldRef.current = held;
+  }, [held]);
+  useCountOpenOnRelease(header.id, held);
 
   useEffect(() => {
     let alive = true;
-    call('messages.get', { messageId: header.id })
+    call('messages.get', { messageId: header.id, ...(heldRef.current ? { auto: true } : {}) })
       .then((body) => alive && setState({ status: 'ready', body }))
       .catch((e) => alive && setState({ status: 'error', error: asAppError(e) }));
     return () => {

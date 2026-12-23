@@ -39,6 +39,8 @@ interface Fetching {
   promise: Promise<MessageBody>;
   /** Started by the background download (lane 'background'). */
   prefetch: boolean;
+  /** Asked for by the app itself: saved without an "opened" time. */
+  auto: boolean;
   /** The connection job has begun. A prefetch that has not begun yet is replaced by a user open. */
   started: boolean;
   aborted: boolean;
@@ -130,34 +132,38 @@ export class MessageService {
     };
   }
 
-  get(id: MessageId): Promise<MessageBody> {
+  get(id: MessageId, auto = false): Promise<MessageBody> {
+    const opened = () => {
+      if (!auto) this.ctx.messages.touchBody(id, this.ctx.now()); // "last opened" for the cache cleanup
+    };
     const row = this.requireRow(id);
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
     if (cached) {
-      this.ctx.messages.touchBody(id, this.ctx.now()); // "last opened" for the cache cleanup
+      opened();
       return Promise.resolve(this.buildBody(row, false, cached));
     }
     const running = this.inflight.get(id);
     if (running) {
-      if (!running.prefetch) return running.promise;
-      if (running.started) {
-        // The background download is fetching this one right now: wait for it (one download), and
-        // then count it as opened.
+      if (!running.prefetch && !running.auto) return running.promise;
+      if (running.started || running.auto) {
+        // A download that does not count as an open is running: wait for it (one download), and
+        // then count this one.
         return running.promise.then((b) => {
-          this.ctx.messages.touchBody(id, this.ctx.now());
+          opened();
           return b;
         });
       }
       // Only queued: the open goes first on the 'user' lane; the queued job does nothing.
       running.aborted = true;
     }
-    return this.startFetch(row, 'user').promise;
+    return this.startFetch(row, 'user', auto).promise;
   }
 
-  private startFetch(row: MessageRow, lane: Priority): Fetching {
+  private startFetch(row: MessageRow, lane: Priority, auto = false): Fetching {
     const entry: Fetching = {
       promise: undefined as unknown as Promise<MessageBody>,
       prefetch: lane === 'background',
+      auto,
       started: false,
       aborted: false,
       savedBytes: 0,
@@ -366,7 +372,7 @@ export class MessageService {
         ftsBodyText: ftsText(text, html),
       },
       this.ctx.now(),
-      { prefetched: ctl.prefetch },
+      { prefetched: ctl.prefetch || ctl.auto },
     );
     ctl.savedBytes = saved + atts.reduce((n, a) => n + (a.cachedPath ? a.size : 0), 0);
     // Unsubscribe headers (DESIGN-SPEC 3.13.1): read once, here, while the source is in memory.

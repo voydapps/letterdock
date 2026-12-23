@@ -552,6 +552,8 @@ export interface ApplyActionRes {
    * within UNDO_WINDOW_MS. Absent for read/flag changes and for permanent deletes.
    */
   undoToken?: string;
+  /** How many messages `undoToken` puts back (rows that did not move or are gone for good are not in it). */
+  undoCount?: number;
   /**
    * `deletePermanent` was asked without `confirm: true`: nothing was changed (`succeeded` is empty).
    * Ask the user ("Delete N messages permanently? This can't be undone."), then send it again with
@@ -1311,7 +1313,11 @@ export interface IpcMethods {
 
   // messages
   'messages.list': { req: ListMessagesReq; res: ListMessagesRes };
-  'messages.get': { req: { messageId: MessageId }; res: MessageBody }; // fetches+caches body if needed
+  /**
+   * Fetches and caches the body if needed. `auto`: the app opened the message by itself ("Open the
+   * next message"), so it does not count as opened until it is asked for again without `auto`.
+   */
+  'messages.get': { req: { messageId: MessageId; auto?: boolean }; res: MessageBody };
   'messages.getHeaders': { req: { messageIds: MessageId[] }; res: MessageHeader[] };
   'messages.rawSource': { req: { messageId: MessageId }; res: { source: string } };
   /**

@@ -239,7 +239,7 @@ export async function applyToRealMessages(ids: MessageId[], action: MessageActio
   }
   if (res.succeeded.length === 0) return false;
   const label = describe(action, res.succeeded.length, permanent || (action.type === 'delete' && !res.undoToken));
-  reportLeft(action, label, res.undoToken, res.succeeded.length);
+  reportLeft(action, label, res.undoToken, res.undoCount ?? res.succeeded.length);
   if (action.type === 'move') {
     const dest = folderById(action.destFolderId);
     if (dest) useUi.getState().rememberFolder(dest.accountId, dest.id);
@@ -411,7 +411,7 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
     gone && !(rows.length === 1 && n <= 1)
       ? `${rows.length === 1 ? 'Conversation' : `${rows.length} conversations`} deleted ${action.type === 'deletePermanent' ? 'permanently' : 'for good'} (${countMessages(n)})`
       : describe(action, n, gone);
-  if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: n, kind: undoKindOf(action) });
+  if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: res.undoCount ?? n, kind: undoKindOf(action) });
   else toast(label);
   if (action.type === 'move') {
     const dest = folderById(action.destFolderId);

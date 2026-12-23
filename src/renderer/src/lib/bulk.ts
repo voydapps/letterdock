@@ -245,6 +245,8 @@ function takeAway(ids: MessageId[]): void {
 interface Outcome {
   tokens: string[];
   done: number;
+  /** How many of them the tokens put back. */
+  undoable: number;
   failed: number;
   total: number;
   stopped: boolean;
@@ -261,7 +263,7 @@ function report(action: MessageAction, permanent: boolean, o: Outcome): void {
         : 'move';
     useUndo.getState().push({
       tokens: o.tokens,
-      count: o.done,
+      count: o.undoable,
       kind,
       ...(o.stopped ? { note: `${countMessages(o.done)} ${DONE_WORDS[kind]}. Stopped.` } : {}),
     });
@@ -299,6 +301,7 @@ export async function runInParts(
   const out: Outcome = {
     tokens: [],
     done: 0,
+    undoable: 0,
     failed: 0,
     total,
     stopped: false,
@@ -335,8 +338,12 @@ export async function runInParts(
               action,
               ...(opts.confirm ? { confirm: true } : {}),
             });
-        out.done += grouped ? (res as ConversationActRes).messageCount : res.succeeded.length;
-        if (res.undoToken) out.tokens.push(res.undoToken);
+        const changed = grouped ? (res as ConversationActRes).messageCount : res.succeeded.length;
+        out.done += changed;
+        if (res.undoToken) {
+          out.tokens.push(res.undoToken);
+          out.undoable += res.undoCount ?? changed;
+        }
         if (res.failed.length > 0) {
           out.failed += res.failed.length;
           out.error = res.failed[0]!.error.message;
@@ -415,6 +422,8 @@ export async function runSelection(
     report(action, opts.permanent, {
       tokens: end_.undoToken ? [end_.undoToken] : [],
       done: end_.done,
+      // The contract: `done` counts messages the job's one token puts back.
+      undoable: end_.done,
       failed: end_.failed,
       total,
       stopped: !!end_.stopped,

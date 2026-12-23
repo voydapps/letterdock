@@ -18,15 +18,15 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { clearTries, countTry, fetchPatiently, MAX_TRIES } from './badMail';
 import { fetchedToHeader, type FetchedLike } from './parse';
-import { chunk, findMissing, toSequenceSet } from './syncDiff';
+import { findMissing, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, learnContacts, stillConnected, upsertFetched } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 const AGAIN_MS = 7 * DAY_MS;
 /** Mails per step. Between two steps other work gets its turn. */
 const STEP = 50;
-/** UIDs in one command (a very long line is refused by some servers). */
-const UID_BATCH = 500;
+/** More than this in one folder is not a few skipped mails: it is downloaded, but the app does not call it "missing". */
+const MANY = 100;
 
 /** What is written down per folder (table kv; it is not in the backups, so a repaired database checks again). */
 interface Note {
@@ -39,6 +39,8 @@ interface Note {
   at: number;
   /** Something is missing, or the check did not finish. */
   open?: boolean;
+  /** Very much was missing: say nothing about it. */
+  quiet?: boolean;
 }
 
 const keyOf = (folderId: number): string => `gap_check:${folderId}`;
@@ -113,19 +115,22 @@ export function noteGaps(
 
 /** What one check of one folder did so far. */
 export interface GapWork {
-  scope: number | null;
+  /** Folder numbers and window that the lists below belong to. */
+  about: string;
+  /** Still to download, newest first. Null: compare first. */
+  todo: number[] | null;
   /** Looked at, and not downloaded. */
   left: Set<number>;
   fetched: number;
   /** Fetched mail that was nowhere on this PC. */
   found: number;
 }
-export const newGapWork = (): GapWork => ({ scope: null, left: new Set(), fetched: 0, found: 0 });
+export const newGapWork = (): GapWork => ({ about: '', todo: null, left: new Set(), fetched: 0, found: 0 });
 
 export type GapAnswer = 'more' | 'done' | 'later';
 
 /**
- * One step: compare, and download at most STEP missing mails. 'more': call it again. 'done': nothing is missing
+ * One step: compare (at the start and at the end), and download at most STEP missing mails. 'more': call it again. 'done': nothing is missing
  * any more, and that is written down. 'later': something changed meanwhile or waits; ask again later. It throws
  * when the server refuses or the connection breaks; the check is not done then.
  */
@@ -136,14 +141,13 @@ export async function gapStep(
   days: () => number,
   work: GapWork,
 ): Promise<GapAnswer> {
-  const folder = ctx.folders.row(folderId);
-  if (!folder || folder.uidvalidity === null || folder.uidnext === null) return 'later';
+  const now = ctx.folders.row(folderId);
+  if (!now || now.uidvalidity === null || now.uidnext === null) return 'later';
+  const folder: FolderRow & { uidvalidity: number; uidnext: number } = { ...now, uidvalidity: now.uidvalidity, uidnext: now.uidnext };
   const window = days();
   const scope = scopeOf(folder, window);
-  if (work.scope !== scope) {
-    work.scope = scope;
-    work.left.clear();
-  }
+  const about = `${folder.uidvalidity} ${scope}`;
+  if (work.about !== about) Object.assign(work, { about, todo: null, left: new Set() });
   /** Nothing waits, and the range is still the one we asked for. */
   const same = (): boolean => {
     const f = ctx.folders.row(folderId);
@@ -166,49 +170,59 @@ export async function gapStep(
   const to = folder.uidnext - 1; // (what is newer belongs to the next sync, with its rules and notifications)
   const mb = await client.mailboxOpen(folder.path, { readOnly: true });
   if (Number(mb.uidValidity) !== folder.uidvalidity) return 'later'; // a normal sync rebuilds the folder
-  const server =
-    mb.exists > 0 && to >= from
-      ? answered(await client.search({ uid: `${from}:${to}` }, { uid: true })).filter((u) => u >= from && u <= to)
-      : [];
-  stillConnected(client);
-  const missing = findMissing(server, before);
-  let picks = missing.filter((u) => !work.left.has(u));
   const since = new Date(ctx.now() - window * DAY_MS);
-  if (picks.length > 0 && scope !== 0) {
-    const inWindow = new Set<number>();
-    for (const part of chunk(picks, UID_BATCH)) {
-      for (const u of answered(await client.search({ uid: toSequenceSet(part), since }, { uid: true }))) inWindow.add(u);
-    }
-    for (const u of picks) if (!inWindow.has(u)) work.left.add(u);
-    picks = picks.filter((u) => inWindow.has(u));
-  }
-  const note = readNote(ctx, folder);
-  if (picks.length === 0) {
+  if (work.todo === null && (await compare())) return 'done';
+  const todo = work.todo;
+  if (todo === null || !same()) return 'later';
+
+  /** Makes the list of what to download. True: nothing is missing, and that is written down. */
+  async function compare(): Promise<boolean> {
+    const server =
+      mb.exists > 0 && to >= from
+        ? answered(await client.search({ uid: `${from}:${to}` }, { uid: true })).filter((u) => u >= from && u <= to)
+        : [];
     stillConnected(client);
-    if (!same()) return 'later';
-    writeNote(ctx, folder, { uidvalidity: folder.uidvalidity, scope, left: toSequenceSet(missing), at: ctx.now() });
-    clearTries(ctx, folderId, 'gap');
-    // Always in the log, also when nothing was missing. Numbers only.
-    ctx.log.info(
-      {
-        accountId: folder.account_id,
-        folderId,
-        role: folder.role,
-        whole: scope === 0,
-        from,
-        to,
-        onServer: server.length,
-        missing: missing.length + work.fetched,
-        fetched: work.fetched,
-        leftOut: missing.length,
-      },
-      'checked a folder for missing mail',
-    );
-    return 'done';
+    const missing = findMissing(server, before);
+    let picks = missing.filter((u) => !work.left.has(u));
+    if (picks.length > 0 && scope !== 0) {
+      const inWindow = new Set(answered(await client.search({ uid: `${from}:${to}`, since }, { uid: true })));
+      for (const u of picks) if (!inWindow.has(u)) work.left.add(u);
+      picks = picks.filter((u) => inWindow.has(u));
+    }
+    stillConnected(client);
+    if (!same()) return false;
+    if (picks.length > MANY) {
+      const n = readNote(ctx, folder) ?? { uidvalidity: folder.uidvalidity, scope, left: '', at: 0 };
+      writeNote(ctx, folder, { ...n, open: true, quiet: true }); // (also for the rest, after a pause or a restart)
+    }
+    if (picks.length === 0) {
+      writeNote(ctx, folder, { uidvalidity: folder.uidvalidity, scope, left: toSequenceSet(missing), at: ctx.now() });
+      clearTries(ctx, folderId, 'gap');
+      // Always in the log, also when nothing was missing. Numbers only.
+      ctx.log.info(
+        {
+          accountId: folder.account_id,
+          folderId,
+          role: folder.role,
+          whole: scope === 0,
+          from,
+          to,
+          onServer: server.length,
+          missing: missing.length + work.fetched,
+          fetched: work.fetched,
+          leftOut: missing.length,
+        },
+        'checked a folder for missing mail',
+      );
+      return true;
+    }
+    work.todo = picks.sort((a, b) => b - a);
+    return false;
   }
 
   // 2. Download, newest first.
-  picks = picks.sort((a, b) => b - a).slice(0, STEP);
+  const note = readNote(ctx, folder);
+  const picks = todo.slice(0, STEP);
   const got = (await fetchPatiently(ctx, client, folderId, 'gap', picks)).filter((m) => picks.includes(m.uid));
   const silent = picks.filter((u) => !got.some((m) => m.uid === u));
   if (silent.length > 0) {
@@ -233,6 +247,7 @@ export async function gapStep(
   const { added } = upsertFetched(ctx, folder, fresh);
   const stored = uidsHere(ctx, folderId);
   for (const m of fresh) if (!stored.has(m.uid)) work.left.add(m.uid); // a draft that is not shown on purpose
+  work.todo = todo.length > STEP ? todo.slice(STEP) : null;
   if (added.length > 0) {
     const known = uidsOf(note?.left ?? '');
     const twin = ctx.db.prepare('SELECT 1 FROM message WHERE account_id = ? AND message_id = ? AND id <> ? LIMIT 1');
@@ -243,7 +258,7 @@ export async function gapStep(
       // Not worth telling: hidden mail, another copy of a mail we have (Gmail labels), and mail that was left
       // out on purpose and comes in now because the window is wider.
       const twice = r.message_id !== null && twin.get(r.account_id, r.message_id, id) !== undefined;
-      if (r.flag_deleted === 0 && !twice && !known.has(r.uid)) work.found++;
+      if (r.flag_deleted === 0 && !twice && !note?.quiet && !known.has(r.uid)) work.found++;
     }
     work.fetched += added.length;
     const lowest = Math.min(...fresh.map((m) => m.uid));

@@ -8,12 +8,16 @@ import { changesWait, gapCheckDue, gapStep, newGapWork, type GapAnswer, type Gap
 /** Wait after the first sync, so that starting the app and reading come first. */
 const START_DELAY_MS = 15_000;
 const PAUSE_MS = 300;
-/** Something waited, or changed meanwhile. */
-const LATER_MS = 2 * 60_000;
-/** The server refused, or did not answer. */
-const FAILED_MS = 60 * 60_000;
-/** Between two checks of a folder, whatever a sync says. */
-const SETTLED_MS = 15 * 60_000;
+// How long a folder is left alone after a check, as a multiple of START_DELAY_MS (so tests can be quick).
+/** Something waited or changed meanwhile, or it was enough for one time: 2 minutes. The connection broke: 2, 4, 8, ... */
+const LATER = 8;
+/** Between two checks, whatever a sync says: 15 minutes. */
+const SETTLED = 60;
+/** The server refused, or did not answer: 1 hour, then 2, 4, ... up to a day. */
+const FAILED = 240;
+const FAILED_MAX = 24 * FAILED;
+/** Mails that one check of one folder downloads at most. */
+const MAX_PER_CHECK = 500;
 
 /** Adds up what all accounts found, so that the app shows one line and not one per folder. */
 class FoundMail {
@@ -61,7 +65,10 @@ export class GapRunner {
   private running = false;
   private again = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private timerAt = 0;
+  // (Both stay when the connection is lost: one that comes and goes must not start the same check every time.)
   private notBefore = new Map<number, number>();
+  private failures = new Map<number, number>();
 
   constructor(
     private readonly ctx: EngineContext,
@@ -71,7 +78,6 @@ export class GapRunner {
   /** The account is online and its folders were synced. */
   start(): void {
     this.active = true;
-    this.notBefore.clear();
     this.plan();
   }
 
@@ -84,20 +90,30 @@ export class GapRunner {
   /** A sync of this folder ended. */
   synced(folderId: number): void {
     const f = this.active ? this.ctx.folders.row(folderId) : null;
-    if (f && this.due(f)) this.plan();
+    const wait = f && this.waitOf(f);
+    if (wait !== null) this.plan(Math.max(wait, this.base));
   }
 
-  private due(f: FolderRow): boolean {
-    return (this.notBefore.get(f.id) ?? 0) <= this.ctx.now() && gapCheckDue(this.ctx, f, this.host.days());
+  private get base(): number {
+    return this.ctx.gapCheckDelayMs ?? START_DELAY_MS;
+  }
+
+  /** Null: this folder needs no check. Else the time until it may have one. */
+  private waitOf(f: FolderRow): number | null {
+    if (!gapCheckDue(this.ctx, f, this.host.days())) return null;
+    return Math.max(0, (this.notBefore.get(f.id) ?? 0) - this.ctx.now());
   }
 
   private on(): boolean {
     return this.active && this.host.ready();
   }
 
-  private plan(ms = this.ctx.gapCheckDelayMs ?? START_DELAY_MS): void {
+  private plan(ms = this.base): void {
     if (this.running) this.again = true;
-    if (!this.active || this.running || this.timer) return;
+    const at = Date.now() + ms;
+    if (!this.active || this.running || (this.timer && this.timerAt <= at)) return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timerAt = at;
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.run();
@@ -111,16 +127,14 @@ export class GapRunner {
     this.running = true;
     this.again = false;
     let found = 0;
-    let later = false;
     try {
       for (const { id } of this.on() ? this.host.folders() : []) {
         const f = this.on() ? this.ctx.folders.row(id) : null;
-        if (!f || !this.due(f)) continue;
+        if (!f || this.waitOf(f) !== 0) continue;
         const work = newGapWork();
         const how = await this.check(f, work);
         found += work.found;
-        if (how === 'later') later = true;
-        else this.notBefore.set(id, this.ctx.now() + (how === 'done' ? SETTLED_MS : FAILED_MS));
+        this.notBefore.set(id, this.ctx.now() + this.pauseAfter(id, how) * this.base);
       }
     } catch (e) {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the check for missing mail stopped');
@@ -128,21 +142,35 @@ export class GapRunner {
       this.running = false;
       all.end(found);
       if (this.again) this.plan();
-      else if (later) this.plan(LATER_MS);
+      else if (this.on()) this.planNext();
     }
   }
 
-  private async check(f: FolderRow, work: GapWork): Promise<'done' | 'later' | 'failed'> {
+  private pauseAfter(id: number, how: 'done' | 'later' | 'failed' | 'broken'): number {
+    if (how === 'later') return LATER;
+    const fails = how === 'done' ? 0 : (this.failures.get(id) ?? 0) + 1;
+    this.failures.set(id, fails);
+    return how === 'done' ? SETTLED : Math.min((how === 'broken' ? LATER : FAILED) * 2 ** (fails - 1), FAILED_MAX);
+  }
+
+  private planNext(): void {
+    const waits = this.host.folders().map((f) => this.waitOf(f)).filter((w) => w !== null);
+    if (waits.length > 0) this.plan(Math.max(this.base, Math.min(...waits)));
+  }
+
+  private async check(f: FolderRow, work: GapWork): Promise<'done' | 'later' | 'failed' | 'broken'> {
+    let client: ImapFlow | null = null;
     try {
       for (;;) {
         if (!this.on() || changesWait(this.ctx, f)) return 'later';
-        const how = await this.host.step(f.id, (c) => gapStep(this.ctx, c, f.id, () => this.host.days(), work));
+        const how = await this.host.step(f.id, (c) => gapStep(this.ctx, (client = c), f.id, () => this.host.days(), work));
         if (how === 'later') return how;
         await new Promise<void>((r) => setTimeout(r, this.ctx.gapPauseMs ?? PAUSE_MS));
         if (how === 'done') return how;
+        if (work.fetched >= MAX_PER_CHECK) return 'later'; // enough for one time
       }
     } catch (e) {
-      if (!this.on()) return 'later'; // the next connection starts again
+      if (!this.on() || (client as ImapFlow | null)?.usable === false) return 'broken';
       this.ctx.log.info(
         { accountId: f.account_id, folderId: f.id, fetched: work.fetched, err: String((e as Error)?.message ?? e) },
         'could not check a folder for missing mail; trying again later',

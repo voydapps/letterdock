@@ -48,9 +48,10 @@ export async function pruneToWindow(
   for (const [folderId, ids] of byFolder) {
     total += ids.length;
     all.push(...ids);
-    // The next "load older" starts below what is left.
-    const min = ctx.messages.minUid(folderId);
+    // The next "load older" starts below what is left of the downloaded range. (Older mail that a search on the
+    // server listed does not make that range longer: what is between was never downloaded.)
     const st = ctx.folders.syncState(folderId);
+    const min = ctx.messages.minUid(folderId, st?.oldestSyncedUid ?? 1);
     if (st) {
       ctx.folders.saveSyncState(folderId, {
         oldestSyncedUid: min ?? st.uidnext ?? st.oldestSyncedUid,

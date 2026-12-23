@@ -99,7 +99,7 @@ function expectEssentials(db: Db, ids: { pinned: number; source: number }): void
   // The folder is synced from the start again, but only if it is still the same folder on the server.
   expect(db.prepare('SELECT uidvalidity, uidnext, oldest_synced_uid, history_complete FROM folder').get()).toEqual({ uidvalidity: 77, uidnext: null, oldest_synced_uid: null, history_complete: 0 });
   // Never sent by itself after a repair; the pointer to a message that is gone is cleared.
-  expect(db.prepare('SELECT state, last_error, meta_json FROM outbox').all()).toEqual([{ state: 'failed', last_error: OUTBOX_AFTER_REPAIR, meta_json: '{"sourceMessageId":null}' }]);
+  expect(db.prepare('SELECT state, maybe_sent, last_error, meta_json FROM outbox').all()).toEqual([{ state: 'failed', maybe_sent: 1, last_error: OUTBOX_AFTER_REPAIR, meta_json: '{"sourceMessageId":null}' }]);
   expect(n(db, 'SELECT COUNT(*) AS n FROM body')).toBe(0);
   expect(db.pragma('foreign_key_check')).toEqual([]);
   expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
@@ -320,15 +320,88 @@ describe('opening', () => {
   });
 });
 
+describe('nothing is sent a second time after a repair', () => {
+  const box = (db: Db) => db.prepare('SELECT id, state, maybe_sent, accepted_at, data_at FROM outbox ORDER BY id').all();
+  function outgoing(dir: string): void {
+    const db = new Database(file(dir));
+    const add = (id: number, state: string, over: Record<string, unknown>, withFile = true) => {
+      const path = join(dir, 'outbox', `${id}.eml`);
+      if (withFile) writeFileSync(path, 'raw');
+      db.prepare('INSERT INTO outbox (id, account_id, raw_path, created_at, state, subject, meta_json, data_at, accepted_at, settled, maybe_sent) VALUES (?,?,?,1,?,?,?,?,?,?,?)').run(
+        id, 'acc-1', path, state, `s${id}`, JSON.stringify({ sourceMessageId: null, ...(over.scheduledId ? { scheduledId: over.scheduledId } : {}) }), over.data ?? null, over.accepted ?? null, over.settled ?? 0, over.maybe ?? 0);
+    };
+    add(20, 'sending', { data: 5 });
+    add(21, 'sent', { data: 5, accepted: 6, settled: 1 });
+    add(22, 'failed', { data: 5, maybe: 1 });
+    add(23, 'failed', {}, false); // its file was lost: the user can still edit it
+    add(24, 'queued', { scheduledId: 6 });
+    const sched = (id: number, status: string) => {
+      const path = join(dir, 'scheduled', `${id}.eml`);
+      writeFileSync(path, 'raw');
+      db.prepare("INSERT INTO scheduled_send (id, account_id, draft_id, send_at, created_at, status, raw_path, meta_json, message_id, sending_since) VALUES (?,'acc-1','x',1,1,?,?,'{}','<s@x>',5)").run(id, status, path);
+    };
+    sched(6, 'sending'); // its Outbox row is there
+    sched(7, 'sending'); // ... and this one is lost
+    db.prepare("INSERT INTO draft_tombstone VALUES ('acc-1', '<old@x>', 1)").run();
+    db.prepare("INSERT INTO draft_old_copy VALUES ('acc-1', '<old2@x>', 1, 5, 77, 1)").run();
+    db.prepare("UPDATE draft_state SET source_key = 'fingerprint'").run();
+    db.close();
+  }
+
+  it('from the live database: waiting mail is "may have been sent", sent mail stays sent', () => {
+    const dir = tempDir();
+    seed(dir);
+    outgoing(dir);
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect(box(db)).toEqual([
+      { id: 9, state: 'failed', maybe_sent: 1, accepted_at: null, data_at: null },
+      { id: 20, state: 'failed', maybe_sent: 1, accepted_at: null, data_at: 5 },
+      { id: 21, state: 'sent', maybe_sent: 0, accepted_at: 6, data_at: 5 },
+      { id: 22, state: 'failed', maybe_sent: 1, accepted_at: null, data_at: 5 },
+      { id: 23, state: 'failed', maybe_sent: 0, accepted_at: null, data_at: null },
+      { id: 24, state: 'failed', maybe_sent: 1, accepted_at: null, data_at: null },
+    ]);
+    // 5 waits for its time, 6 is closed by its Outbox row, 7 needs the user.
+    expect(db.prepare('SELECT id, status FROM scheduled_send ORDER BY id').all()).toEqual([
+      { id: 5, status: 'scheduled' }, { id: 6, status: 'sending' }, { id: 7, status: 'held' },
+    ]);
+    expect(db.prepare('SELECT source_key FROM draft_state').get()).toEqual({ source_key: 'fingerprint' });
+    expect(n(db, 'SELECT COUNT(*) AS n FROM draft_tombstone') + n(db, 'SELECT COUNT(*) AS n FROM draft_old_copy')).toBe(2);
+  });
+
+  it('from a backup: the backup has every column; everything waits for the user; finished mail is not brought back', () => {
+    const dir = tempDir();
+    seed(dir);
+    outgoing(dir);
+    const db0 = new Database(file(dir));
+    const path = backupNow(db0, { dataDir: dir, now: NOW - 1000 })!;
+    const live = db0.prepare('SELECT * FROM outbox WHERE id = 22').get();
+    db0.close();
+    const copy = new Database(path, { readonly: true });
+    expect(copy.prepare('SELECT * FROM outbox WHERE id = 22').get()).toEqual(live);
+    expect(copy.prepare('SELECT source_key FROM draft_state').get()).toEqual({ source_key: 'fingerprint' });
+    copy.close();
+    // Since the backup: 20 and 21 were finished, and 7 left.
+    for (const f of ['outbox/20.eml', 'outbox/21.eml', 'scheduled/7.eml']) rmSync(join(dir, f));
+    writeFileSync(file(dir), 'garbage garbage');
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect((box(db) as { id: number; state: string }[]).map((r) => [r.id, r.state])).toEqual([[9, 'failed'], [22, 'failed'], [24, 'failed']]);
+    expect(db.prepare('SELECT id, status FROM scheduled_send ORDER BY id').all()).toEqual([{ id: 5, status: 'held' }, { id: 6, status: 'held' }]);
+    // Old orders to delete drafts on the server are not repeated.
+    expect(n(db, 'SELECT COUNT(*) AS n FROM draft_tombstone') + n(db, 'SELECT COUNT(*) AS n FROM draft_old_copy')).toBe(0);
+  });
+});
+
 describe('backups', () => {
   it('are made before an update, are small, and only the newest three stay', () => {
     const dir = tempDir();
     seed(dir);
     const size = statSync(file(dir)).size;
-    const old = new Database(file(dir));
-    // As if the last update had not been done yet.
-    old.exec('DROP INDEX idx_body_cache; ALTER TABLE message DROP COLUMN body_tries; ALTER TABLE message DROP COLUMN body_tries_version; ALTER TABLE body DROP COLUMN incomplete; PRAGMA user_version = 19');
-    old.close();
+    // As if one more update were waiting.
+    const more = [...MIGRATIONS, { version: LATEST_VERSION + 1, sql: 'CREATE TABLE extra (a)' }];
+    const up = openDatabase(file(dir), { migrations: more, beforeMigrate: (d) => backupNow(d, { dataDir: dir, now: NOW }) });
+    up.exec(`DROP TABLE extra; PRAGMA user_version = ${LATEST_VERSION}`);
+    up.close();
     const { db } = mail(dir);
     expect(db.pragma('user_version', { simple: true })).toBe(LATEST_VERSION);
     const [b] = listBackups(dir);

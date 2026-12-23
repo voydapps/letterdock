@@ -37,6 +37,7 @@ const RESTART_WINDOW_MS = 10 * 60_000;
 export const SLOW_START_MS = 30_000;
 /** After a kill the process must be gone (its files are free) before the next one starts. */
 const EXIT_WAIT_MS = 10_000;
+const REPAIR_FINISH_MS = 5000;
 
 /** The problem inside the error of a failed start (see engine/index.ts). */
 function problemFrom(e: unknown): DbProblem {
@@ -110,6 +111,7 @@ export class EngineHost {
     let late = false;
     const done = new AbortController();
     const slow = setTimeout(() => {
+      if (this.stopping) return;
       late = true;
       this.opts.log.warn('the engine needs long to start');
       refuse(makeError('INTERNAL', 'Letterdock is still preparing your mail. Try again in a moment.', { retryable: true }));
@@ -162,12 +164,25 @@ export class EngineHost {
       if (!running) await this.killAndWait();
       const d = await this.opts.onDbProblem(problem, running);
       if (this.stopping || d.action === 'quit' || d.action === 'later') return;
-      if (running) await this.killAndWait();
+      if (running) {
+        await this.finishWork();
+        await this.killAndWait();
+      }
       if (this.stopping) return;
       this.spawn(true, d.action === 'recover' ? d.recovery : undefined);
     } finally {
       this.asking = false;
     }
+  }
+
+  /** Before a repair: let a message that is being sent right now finish, so it is not left unclear. */
+  private async finishWork(): Promise<void> {
+    const peer = this.peer;
+    if (!peer) return;
+    this.watchdog.stop();
+    await peer.request('engine.shutdown', { limitMs: REPAIR_FINISH_MS }, REPAIR_FINISH_MS + 1500).catch((e) =>
+      this.opts.log.warn({ err: toAppError(e) }, 'the engine did not finish its work before the repair'),
+    );
   }
 
   /** Stop the engine without the automatic restart, and wait until the process is gone. */
@@ -245,6 +260,7 @@ export class EngineHost {
    */
   async shutdown(limitMs: number): Promise<void> {
     this.stopping = true; // its exit is no crash any more
+    this.watchdog.stop();
     if (this.restartTimer) clearTimeout(this.restartTimer);
     const peer = this.peer;
     if (peer) {
@@ -265,6 +281,7 @@ export class EngineHost {
 
   private stop(): void {
     this.stopping = true;
+    this.watchdog.stop();
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.child?.kill();
     this.child = null;

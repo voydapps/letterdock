@@ -520,12 +520,12 @@ export function createEngine(opts: EngineOptions): Engine {
       scheduled.stop();
       snooze.stop();
       messages.close();
-      await housekeeping.stop();
       ctx.contacts.stop();
       if (limitMs !== undefined) {
         const end = Date.now() + limitMs;
         const left = (max = Infinity) => Math.max(0, Math.min(max, end - Date.now()));
         // Little patience for work that goes on at the next start anyway, then cut the connections.
+        await within(housekeeping.stop(), left(1000));
         await compose.shutdown(left(3000));
         actions.stop();
         await within(actions.drain(), left(1000));
@@ -539,6 +539,7 @@ export function createEngine(opts: EngineOptions): Engine {
         else ctx.log.warn('closing with work in progress');
         return;
       }
+      await housekeeping.stop();
       await compose.shutdown().catch(() => undefined);
       actions.stop();
       await actions.drain().catch(() => undefined);

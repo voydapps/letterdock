@@ -17,6 +17,8 @@ const KEPT_OPS = ['flag', 'move', 'replied', 'folderCreate', 'folderRename'];
 export interface CopyOptions {
   /** Also copy changes that wait for the server (only from the live database: old ones are out of date). */
   pendingOps: boolean;
+  /** Tables to leave out. */
+  skip?: Set<string>;
   /** Only these tables ('message' stands for the marked messages and what belongs to them). */
   only?: Set<string>;
 }
@@ -213,7 +215,7 @@ export function raiseSequence(db: Db, table: string, seq: number): void {
  */
 export function* copySteps(src: Db, dst: Db, opts: CopyOptions): Generator<void, CopyResult> {
   const damaged = new Set<string>();
-  const wanted = (t: string) => !opts.only || opts.only.has(t);
+  const wanted = (t: string) => (!opts.only || opts.only.has(t)) && !opts.skip?.has(t);
   const from = tablesOf(src);
   const into = tablesOf(dst);
   const names = [...from.keys()].filter((t) => into.has(t) && !NOT_COPIED.has(t) && wanted(t));

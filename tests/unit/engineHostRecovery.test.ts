@@ -155,6 +155,47 @@ describe('watchdog', () => {
   });
 });
 
+describe('closing', () => {
+  it('no restart while the app closes, also when the engine hangs or is slow to finish', async () => {
+    FakeChild.script = [(_c, ch) => (ch === 'engine.shutdown' ? new Promise(() => undefined) : {})];
+    start();
+    await pass(10_000);
+    const c = FakeChild.all[0]!;
+    c.answersPing = false;
+    await pass(55_000); // nearly a minute of silence, then the user quits
+    void host.shutdown(30_000);
+    await pass(29_000);
+    expect(c.killed).toBe(false); // it gets its time
+    await pass(10 * 60_000);
+    expect(c.killed).toBe(true);
+    expect(FakeChild.all).toHaveLength(1);
+    expect(events).toEqual([]);
+  });
+
+  it('quitting during a very long start opens no dialog and starts nothing', async () => {
+    FakeChild.script = [() => new Promise(() => undefined)];
+    start();
+    await pass(10_000);
+    void host.shutdown(3000);
+    await pass(10 * 60_000);
+    expect(slowStart).not.toHaveBeenCalled();
+    expect(problems).toEqual([]);
+    expect(FakeChild.all).toHaveLength(1);
+  });
+
+  it('a repair of a running engine lets it finish its work first', async () => {
+    const asked: string[] = [];
+    FakeChild.script = [(_c, ch) => { asked.push(ch); return {}; }];
+    answer = { action: 'recover', recovery: 'repair' };
+    start();
+    await pass(100);
+    FakeChild.all[0]!.ask('engine.dbProblem', { kind: 'corrupt', detail: 'x' });
+    await pass(100);
+    expect(asked).toEqual(['engine.init', 'engine.shutdown']);
+    expect(FakeChild.all).toHaveLength(2);
+  });
+});
+
 describe('start', () => {
   it('a very slow start (big update) is not cut off; requests fail meanwhile and work afterwards', async () => {
     let finish!: () => void;

@@ -19,13 +19,17 @@ import resetUrlSnippets from './018_reset_url_snippets.sql?raw';
 import bodyOpenedAt from './019_body_opened_at.sql?raw';
 import sendOnce from './020_send_once.sql?raw';
 import robustBodies from './021_robust_bodies.sql?raw';
+import draftOldCopy from './022_draft_old_copy.sql?raw';
 
 export interface Migration {
   version: number;
   sql: string;
 }
 
-/** Append new migrations here; never edit an applied one. */
+/**
+ * Append new migrations here, with the next number; never edit an applied one. No number twice, none left out
+ * (tests/unit/migrationNumbers.test.ts checks this list against the files).
+ */
 export const MIGRATIONS: Migration[] = [
   { version: 1, sql: init },
   { version: 2, sql: m2m3 },
@@ -48,6 +52,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 19, sql: bodyOpenedAt },
   { version: 20, sql: sendOnce },
   { version: 21, sql: robustBodies },
+  { version: 22, sql: draftOldCopy },
 ];
 
 /** The database version this app makes (`PRAGMA user_version`). */

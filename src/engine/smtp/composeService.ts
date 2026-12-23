@@ -576,7 +576,19 @@ export class ComposeService implements DraftsApi {
       if (o.draft_id !== draftId) this.repo.deleteDraft(o.draft_id);
     }
     // A draft without a Message-ID (written elsewhere) gets the one of this session: the row is matched by it.
-    if (!row.message_id) this.ctx.messages.setMessageId(row.id, mine.message_id);
+    // Its copy on the server still has none, so remember where it is: saving replaces it.
+    // (Read again: a sync may have changed the row while the body was loaded, and UID and UIDVALIDITY must
+    // be from the same moment.)
+    const cur = this.ctx.messages.row(row.id);
+    if (cur && !cur.message_id && rowKey(cur) === rowKey(row)) {
+      const uidvalidity = this.ctx.folders.syncState(cur.folder_id)?.uidvalidity ?? null;
+      this.ctx.db.transaction(() => {
+        this.ctx.messages.setMessageId(cur.id, mine.message_id);
+        if (cur.uid > 0 && uidvalidity !== null) {
+          this.repo.noteOldCopy({ account_id: account.id, message_id: mine.message_id, folder_id: cur.folder_id, uid: cur.uid, uidvalidity });
+        }
+      })();
+    }
     this.repo.upsertDraft({ ...mine, server_folder_id: folder.id, local_message_pk: row.id });
     return draft;
   }
@@ -905,7 +917,10 @@ export class ComposeService implements DraftsApi {
     }
     const removed: number[] = [];
     let pk: number | null = null;
+    let replaced = false;
     this.ctx.db.transaction(() => {
+      // Only with the UID of the new copy is it certain that the server has it.
+      if (uid !== undefined) replaced = this.repo.releaseOldCopy(cur.account_id, cur.message_id);
       pk = cur.local_message_pk;
       const row = this.localRow(cur);
       if (!row || row.folder_id !== folderId) {
@@ -940,6 +955,7 @@ export class ComposeService implements DraftsApi {
       this.ctx.folders.recomputeCounts(folderId);
       this.ctx.hub.changed({ folderIds: [folderId], updated: [pk], removed });
     }
+    if (replaced) void this.purgeServerDrafts(cur.account_id);
   }
 
   // ---------- DraftsApi ----------
@@ -979,6 +995,13 @@ export class ComposeService implements DraftsApi {
     const removed: number[] = [];
     for (const id of addedIds) {
       const row = this.ctx.messages.row(id);
+      if (row && !row.message_id && this.isReleasedCopy(row)) {
+        // The replaced copy of a draft: not shown, and deleted on the server.
+        this.ctx.messages.deleteById(id);
+        removed.push(id);
+        void this.purgeServerDrafts(row.account_id);
+        continue;
+      }
       if (!row?.message_id) continue;
       if (this.repo.hasTombstone(row.account_id, row.message_id)) {
         // A copy of a draft that was sent or thrown away: not shown, and deleted on the server.
@@ -1002,12 +1025,21 @@ export class ComposeService implements DraftsApi {
             this.ctx.hub.changed({ folderIds: [folderId], removed: [old] });
           }
           this.repo.setLocalRow(d.draft_id, id);
+          // Seen on the server: a copy without a Message-ID that it replaces can go.
+          if (this.repo.releaseOldCopy(d.account_id, d.message_id)) void this.purgeServerDrafts(d.account_id);
         }
         break;
       }
     }
     if (removed.length > 0) this.ctx.folders.recomputeCounts(folderId);
     return removed;
+  }
+
+  private isReleasedCopy(row: MessageRow): boolean {
+    const uv = this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null;
+    return this.repo
+      .releasedCopies(row.account_id)
+      .some((c) => c.folder_id === row.folder_id && c.uid === row.uid && c.uidvalidity === uv);
   }
 
   isLocalDraft(messageId: number): boolean {
@@ -1041,6 +1073,7 @@ export class ComposeService implements DraftsApi {
     this.ctx.db.transaction(() => {
       this.repo.deleteDraft(d.draft_id);
       if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now());
+      this.repo.releaseOldCopy(d.account_id, d.message_id);
     })();
     if (mayHaveCopy) void this.purgeServerDrafts(d.account_id);
     this.trackSync(d.draft_id, d.account_id, null);
@@ -1099,6 +1132,31 @@ export class ComposeService implements DraftsApi {
         this.repo.clearTombstone(accountId, t.message_id);
       }
       if (gone > 0) void session.syncFolderById(folder.id, 'background').catch(() => undefined);
+    }
+    await this.purgeOldCopies(accountId);
+  }
+
+  /** Delete replaced copies that have no Message-ID, by their exact place (table draft_old_copy). */
+  private async purgeOldCopies(accountId: string): Promise<void> {
+    for (const old of this.repo.releasedCopies(accountId)) {
+      if (this.stopped) return;
+      const folder = this.ctx.folders.row(old.folder_id);
+      const session = this.sessions.has(accountId) ? this.sessions.get(accountId) : null;
+      if (!folder || !session || !session.isReady()) return; // offline: the next flush does it
+      const done = await session.run('user', async (c) => {
+        const mb = await c.mailboxOpen(folder.path);
+        if (Number(mb.uidValidity) !== old.uidvalidity) {
+          // The server numbered the folder again: this UID can be any mail now. Leave everything alone.
+          this.ctx.log.info({ folder: folder.path }, 'a replaced draft copy cannot be found any more; nothing deleted');
+          return true;
+        }
+        const there = await c.search({ uid: String(old.uid) }, { uid: true });
+        if (Array.isArray(there) && there.length === 0) return true; // gone already
+        return (await c.messageDelete(String(old.uid), { uid: true })) !== false;
+      });
+      if (!done) return; // refused: tried again when the account comes online the next time
+      this.repo.forgetOldCopy(accountId, old.message_id);
+      void session.syncFolderById(folder.id, 'background').catch(() => undefined);
     }
   }
 

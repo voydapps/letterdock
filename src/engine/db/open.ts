@@ -22,8 +22,8 @@ export const DB_FILE = 'mail.db';
 export const DAMAGED_DIR = 'damaged';
 /** A backup this new is good enough before a database update. */
 const RECENT_BACKUP_MS = 10 * 60_000;
-export const OUTBOX_AFTER_REPAIR =
-  'The mail database was repaired. Look in your Sent folder first: this message may have been sent already.';
+/** Shown between "This message may have been sent." and "Check with the receiver before you send it again." */
+export const OUTBOX_AFTER_REPAIR = 'The mail database was repaired while it waited in the Outbox.';
 
 export interface OpenMailOptions {
   dataDir: string;
@@ -124,25 +124,59 @@ function openDamaged(file: string, nativeBinding?: string): Db | null {
   }
 }
 
+/** Rows that came from a backup, and whether the live tables could be read completely. */
+interface OutgoingSource {
+  outbox: Set<number>;
+  scheduled: Set<number>;
+  complete: boolean;
+}
+
 /**
- * Unsent mail after a repair. The database may be older than what really happened, so nothing is sent
- * without the user: Outbox rows wait as "failed", and scheduled mail that comes from a backup is "held".
- * The file of a message is deleted when it was sent or cancelled: a row without its file is dropped.
+ * Unsent mail after a repair. The data may be older than what really happened, so nothing goes out a
+ * second time by itself:
+ *   - Every waiting Outbox row becomes "failed, may have been sent" (maybe_sent). The Outbox only looks
+ *     for such a message in the Sent folder; it is sent again only when the user says so.
+ *   - A row of a backup whose message file is gone was sent or cancelled since then: it is dropped. (The
+ *     file is deleted when a message is finished.) A row of the live database stays: it can be edited.
+ *   - Scheduled mail is "held" (the user decides) when it comes from a backup, when the tables were
+ *     damaged, or when it was on its way and its Outbox row is lost.
  */
-function calmOutgoing(db: Db, fromBackup: { scheduled: Set<number> }): void {
-  for (const r of db.prepare("SELECT id, raw_path FROM outbox WHERE state IN ('queued', 'sending', 'failed')").all() as { id: number; raw_path: string }[]) {
-    if (!r.raw_path || !existsSync(r.raw_path)) db.prepare('DELETE FROM outbox WHERE id = ?').run(r.id);
+function calmOutgoing(db: Db, from: OutgoingSource): void {
+  const files = (table: string) =>
+    db.prepare(`SELECT id, raw_path AS path FROM ${table}`).all() as { id: number; path: string | null }[];
+  const gone = (r: { path: string | null }) => !r.path || !existsSync(r.path);
+  for (const r of files('outbox')) {
+    if (from.outbox.has(r.id) && gone(r)) db.prepare('DELETE FROM outbox WHERE id = ?').run(r.id);
   }
-  db.prepare("UPDATE outbox SET state = 'failed', last_error = ? WHERE state IN ('queued', 'sending')").run(OUTBOX_AFTER_REPAIR);
-  for (const r of db.prepare('SELECT id, raw_path FROM scheduled_send').all() as { id: number; raw_path: string }[]) {
-    if (!fromBackup.scheduled.has(r.id)) continue;
-    if (!r.raw_path || !existsSync(r.raw_path)) db.prepare('DELETE FROM scheduled_send WHERE id = ?').run(r.id);
-    else db.prepare("UPDATE scheduled_send SET status = 'held', outbox_id = NULL WHERE id = ?").run(r.id);
+  db.prepare("UPDATE outbox SET state = 'failed', maybe_sent = 1, last_error = ? WHERE state IN ('queued', 'sending')").run(OUTBOX_AFTER_REPAIR);
+  const hold = db.prepare("UPDATE scheduled_send SET status = 'held', outbox_id = NULL, sending_since = NULL WHERE id = ?");
+  for (const r of files('scheduled_send')) {
+    if (!from.scheduled.has(r.id)) continue;
+    if (gone(r)) db.prepare('DELETE FROM scheduled_send WHERE id = ?').run(r.id);
+    else hold.run(r.id);
+  }
+  const inOutbox = new Set<number>();
+  for (const r of db.prepare('SELECT meta_json AS j FROM outbox').all() as { j: string | null }[]) {
+    try {
+      const id = (JSON.parse(r.j ?? '{}') as { scheduledId?: unknown }).scheduledId;
+      if (typeof id === 'number') inOutbox.add(id);
+    } catch {
+      /* damaged: its scheduled row is held below */
+    }
+  }
+  for (const r of db.prepare("SELECT id, status FROM scheduled_send WHERE status IN ('scheduled', 'sending')").all() as { id: number; status: string }[]) {
+    if (r.status === 'sending' ? !inOutbox.has(r.id) : !from.complete) hold.run(r.id);
   }
   for (const f of db.prepare('SELECT token, path FROM compose_file').all() as { token: string; path: string }[]) {
     if (!existsSync(f.path)) db.prepare('DELETE FROM compose_file WHERE token = ?').run(f.token);
   }
 }
+
+/**
+ * Orders to delete a copy of a draft on the server. In an old backup they are out of date: the draft may
+ * be in use again. Leaving them out can only leave an extra copy in Drafts.
+ */
+const NOT_FROM_BACKUP = new Set(['draft_tombstone', 'draft_old_copy']);
 
 function build(o: OpenMailOptions): Omit<DbRepairSummary, 'movedTo'> {
   const file = join(o.dataDir, DB_FILE);
@@ -156,8 +190,8 @@ function build(o: OpenMailOptions): Omit<DbRepairSummary, 'movedTo'> {
   let backupAt: number | null = null;
   try {
     beginCopy(dst);
-    const scheduledIds = () =>
-      new Set((dst.prepare('SELECT id FROM scheduled_send').all() as { id: number }[]).map((r) => r.id));
+    const idsOf = (table: 'outbox' | 'scheduled_send') =>
+      (dst.prepare(`SELECT id FROM ${table}`).all() as { id: number }[]).map((r) => r.id);
     old = openDamaged(file, o.nativeBinding);
     let damaged: Set<string> | 'all' = 'all';
     if (old) {
@@ -166,7 +200,7 @@ function build(o: OpenMailOptions): Omit<DbRepairSummary, 'movedTo'> {
       if (accounts === 0) damaged = 'all'; // nothing useful in it
       o.log.warn({ damaged: damaged === 'all' ? damaged : [...damaged], accounts }, 'read what was left of the mail database');
     }
-    const known = scheduledIds();
+    const known = { outbox: new Set(idsOf('outbox')), scheduled: new Set(idsOf('scheduled_send')) };
     if (damaged === 'all' || damaged.size > 0) {
       for (const b of listBackups(o.dataDir)) {
         if (!isGoodBackup(b.path, o.nativeBinding)) continue;
@@ -177,6 +211,7 @@ function build(o: OpenMailOptions): Omit<DbRepairSummary, 'movedTo'> {
           backupDb = openDatabase(fromBackupFile, { nativeBinding: o.nativeBinding });
           copyAll(backupDb, dst, {
             pendingOps: false,
+            skip: NOT_FROM_BACKUP,
             ...(damaged === 'all' ? {} : { only: new Set([...damaged, 'message']) }),
           });
           backupAt = b.at;
@@ -188,8 +223,11 @@ function build(o: OpenMailOptions): Omit<DbRepairSummary, 'movedTo'> {
         }
       }
     }
-    const added = new Set([...scheduledIds()].filter((id) => !known.has(id)));
-    calmOutgoing(dst, { scheduled: added });
+    calmOutgoing(dst, {
+      outbox: new Set(idsOf('outbox').filter((id) => !known.outbox.has(id))),
+      scheduled: new Set(idsOf('scheduled_send').filter((id) => !known.scheduled.has(id))),
+      complete: damaged !== 'all' && !damaged.has('outbox') && !damaged.has('scheduled_send'),
+    });
     raiseSequence(dst, 'outbox', highestFile(join(o.dataDir, 'outbox')));
     raiseSequence(dst, 'scheduled_send', highestFile(join(o.dataDir, 'scheduled')));
     finishCopy(dst);

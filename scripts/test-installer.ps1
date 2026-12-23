@@ -4,8 +4,9 @@
 # 4) assert it succeeded, the app files were replaced, the uninstall entry still exists, and the mailto: and
 # .eml registration is written (.eml must NOT become the default); 5) run the uninstaller and assert the
 # registration is gone. Between 4 and 5 the installed app is really started (packaged start test) with a
-# throwaway data folder and no accounts; that run must not register anything with Windows. The uninstaller runs
-# twice: the mailto: command of another app must survive it, the one of this install must not.
+# throwaway data folder and no accounts; that run must not register anything with Windows. What the running app
+# registers (mailto: command, start at sign-in, notification keys) is written by hand here: both kinds of
+# update must keep it. The uninstaller runs twice: entries of other programs survive it, ours do not.
 param([string]$ReleaseDir = 'release')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This script replaces the installed Letterdock. It runs on GitHub Actions only.' }
@@ -29,6 +30,72 @@ function Install-Silent {
 function Find-UninstallEntry {
   Get-ChildItem $regKey | ForEach-Object { Get-ItemProperty $_.PSPath } |
     Where-Object { $_.DisplayName -like 'Letterdock*' } | Select-Object -First 1
+}
+
+function Get-RegValueOrNull([string]$Path, [string]$Name) {
+  $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+  if (-not $item) { return $null }
+  return $item.GetValue($Name, $null)
+}
+
+# What Electron writes when the running app registers itself with Windows: the mailto: command, the start at
+# sign-in (value name = appId) and a CLSID key with a random name for notifications.
+$mailtoCommand = 'HKCU:\Software\Classes\mailto\shell\open\command'
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$approvedKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run'
+$runName = 'app.letterdock'
+$clsidRoot = 'HKCU:\Software\Classes\CLSID'
+$ourClsid = '{0D0C0001-1E77-4D0C-8000-000000000001}'
+$ourClsid2 = '{0D0C0001-1E77-4D0C-8000-000000000002}'
+$otherClsid = '{0D0C0001-1E77-4D0C-8000-000000000003}'
+$otherExe = 'C:\Program Files\OtherMail\other.exe'
+$otherApp = "`"$otherExe`" `"%1`""
+function Set-MailtoCommand([string]$Value) {
+  New-Item -Path $mailtoCommand -Force | Out-Null
+  Set-Item -LiteralPath $mailtoCommand -Value $Value
+}
+function Set-RunEntry([string]$Command) {
+  foreach ($k in @($runKey, $approvedKey)) { if (-not (Test-Path -LiteralPath $k)) { New-Item -Path $k -Force | Out-Null } }
+  New-ItemProperty -LiteralPath $runKey -Name $runName -Value $Command -PropertyType String -Force | Out-Null
+  New-ItemProperty -LiteralPath $approvedKey -Name $runName -Value ([byte[]](2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)) -PropertyType Binary -Force | Out-Null
+}
+function Set-ToastServer([string]$Clsid, [string]$Command) {
+  $k = "$clsidRoot\$Clsid"
+  New-Item -Path "$k\LocalServer32" -Force | Out-Null
+  Set-Item -LiteralPath $k -Value 'Electron Notification Activator'
+  New-ItemProperty -LiteralPath $k -Name 'CustomActivator' -Value 1 -PropertyType DWord -Force | Out-Null
+  Set-Item -LiteralPath "$k\LocalServer32" -Value $Command
+}
+function Set-RegisteredByApp {
+  Set-MailtoCommand "`"$exe`" `"%1`""
+  Set-RunEntry "`"$exe`" --hidden"
+  # Two keys side by side: deleting one while going through the list must not skip the other.
+  Set-ToastServer $ourClsid $exe
+  Set-ToastServer $ourClsid2 $exe
+  Set-ToastServer $otherClsid $otherExe
+}
+function Assert-RegisteredByApp([string]$When) {
+  if ((Get-RegValueOrNull $mailtoCommand '') -ne "`"$exe`" `"%1`"") { throw "mailto: command lost $When" }
+  if ((Get-RegValueOrNull $runKey $runName) -ne "`"$exe`" --hidden") { throw "start-at-sign-in entry lost $When" }
+  if ($null -eq (Get-RegValueOrNull $approvedKey $runName)) { throw "start-at-sign-in on/off mark lost $When" }
+  foreach ($c in @($ourClsid, $ourClsid2, $otherClsid)) { if (-not (Test-Path -LiteralPath "$clsidRoot\$c")) { throw "notification key lost $When" } }
+}
+function Get-RunNames {
+  $item = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue
+  if (-not $item) { return '' }
+  return (@($item.GetValueNames()) | Sort-Object) -join '|'
+}
+function Get-ToastServers {
+  $found = foreach ($k in (Get-ChildItem $clsidRoot -ErrorAction SilentlyContinue)) {
+    if ([string]$k.GetValue('') -like '*Notification Activator*') { $k.PSChildName }
+  }
+  return (@($found) | Sort-Object) -join '|'
+}
+function Uninstall-Silent {
+  # _?= makes the NSIS uninstaller run in place, so -Wait really waits for it.
+  $u = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
+  if ($u.ExitCode -ne 0) { throw "Uninstaller exited with $($u.ExitCode)" }
+  Stop-App
 }
 
 # Packaged start test: the installed exe must really come up, not only exist on disk. LETTERDOCK_DATA_DIR
@@ -130,8 +197,10 @@ $marker = [byte[]](1, 2, 3, 4)
 $staleLen = (Get-Item $exe).Length
 
 Write-Host '== Step 3: silent install over the broken install'
+Set-RegisteredByApp
 $code = Install-Silent
 if ($code -ne 0) { throw "Update install exited with $code (expected 0)" }
+Assert-RegisteredByApp 'after an update whose old uninstaller failed'
 
 Write-Host '== Step 4: assertions'
 if (-not (Test-Path $exe)) { throw 'Letterdock.exe missing after update' }
@@ -142,11 +211,6 @@ if (-not $entry) { throw 'Uninstall registry entry missing' }
 if ($entry.UninstallString -notlike '*Uninstall Letterdock.exe*') { throw "Unexpected UninstallString: $($entry.UninstallString)" }
 if (-not (Test-Path 'HKCU:\Software\Classes\Letterdock.Url.mailto')) { throw 'mailto registration missing' }
 
-function Get-RegValueOrNull([string]$Path, [string]$Name) {
-  $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
-  if (-not $item) { return $null }
-  return $item.GetValue($Name, $null)
-}
 function Assert-EmlRegistered {
   if (-not (Test-Path 'HKCU:\Software\Classes\Letterdock.eml')) { throw '.eml ProgID missing' }
   if ((Get-RegValueOrNull 'HKCU:\Software\Classes\Letterdock.eml' '') -ne 'Email message') { throw '.eml ProgID name wrong' }
@@ -166,34 +230,13 @@ function Assert-EmlDefaultNotTaken {
 Assert-EmlRegistered
 Assert-EmlDefaultNotTaken
 
-# The command that Electron writes when the running app registers itself for mailto: links.
-$mailtoCommand = 'HKCU:\Software\Classes\mailto\shell\open\command'
-$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-function Set-MailtoCommand([string]$Value) {
-  New-Item -Path $mailtoCommand -Force | Out-Null
-  Set-Item -LiteralPath $mailtoCommand -Value $Value
-}
-function Get-RunNames {
-  $item = Get-Item -LiteralPath $runKey -ErrorAction SilentlyContinue
-  if (-not $item) { return '' }
-  return (@($item.GetValueNames()) | Sort-Object) -join '|'
-}
-# Electron registers the exe for notifications under HKCU CLSID (value 'Electron Notification Activator').
-function Get-ToastServers {
-  $found = foreach ($k in (Get-ChildItem 'HKCU:\Software\Classes\CLSID' -ErrorAction SilentlyContinue)) {
-    if ([string]$k.GetValue('') -like '*Notification Activator*') { $k.PSChildName }
-  }
-  return (@($found) | Sort-Object) -join '|'
-}
-function Uninstall-Silent {
-  # _?= makes the NSIS uninstaller run in place, so -Wait really waits for it.
-  $u = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
-  if ($u.ExitCode -ne 0) { throw "Uninstaller exited with $($u.ExitCode)" }
-  Stop-App
-}
+Write-Host '== Step 4a: a normal update (the old uninstaller works) keeps what the user chose'
+$code = Install-Silent
+if ($code -ne 0) { throw "Second update install exited with $code (expected 0)" }
+Assert-RegisteredByApp 'after a normal update'
+Assert-EmlRegistered
 
 Write-Host '== Step 4b: start the installed app'
-$otherApp = '"C:\Program Files\OtherMail\other.exe" "%1"'
 Set-MailtoCommand $otherApp
 $runBefore = Get-RunNames
 $toastBefore = Get-ToastServers
@@ -202,15 +245,21 @@ if ((Get-ToastServers) -ne $toastBefore) { throw 'the test run registered itself
 if ((Get-RegValueOrNull $mailtoCommand '') -ne $otherApp) { throw 'the test run changed the mailto: command' }
 if ((Get-RunNames) -ne $runBefore) { throw 'the test run changed the programs that start at sign-in' }
 
-Write-Host '== Step 5a: uninstall leaves the mailto: command of another app alone'
+Write-Host '== Step 5a: uninstall leaves the entries of other programs alone'
+Set-RunEntry "`"$otherExe`" --hidden"
 Uninstall-Silent
+if ((Get-RegValueOrNull $runKey $runName) -ne "`"$otherExe`" --hidden") { throw "uninstall removed another program's start-at-sign-in entry" }
+if (-not (Test-Path -LiteralPath "$clsidRoot\$otherClsid")) { throw "uninstall removed another program's notification key" }
 if ((Get-RegValueOrNull $mailtoCommand '') -ne $otherApp) { throw 'uninstall removed the mailto: command of another app' }
 $code = Install-Silent
 if ($code -ne 0) { throw "Install after uninstall exited with $code" }
 
 Write-Host '== Step 5b: uninstall removes the registration'
-Set-MailtoCommand "`"$exe`" `"%1`""
+Set-RegisteredByApp
 Uninstall-Silent
+if ($null -ne (Get-RegValueOrNull $runKey $runName) -or $null -ne (Get-RegValueOrNull $approvedKey $runName)) { throw 'start-at-sign-in entry of this install still there after uninstall' }
+foreach ($c in @($ourClsid, $ourClsid2)) { if (Test-Path -LiteralPath "$clsidRoot\$c") { throw 'notification key of this install still there after uninstall' } }
+if (-not (Test-Path -LiteralPath "$clsidRoot\$otherClsid")) { throw "uninstall removed another program's notification key" }
 if ($null -ne (Get-RegValueOrNull $mailtoCommand '')) { throw 'mailto: command of this install still there after uninstall' }
 if (Test-Path 'HKCU:\Software\Classes\Letterdock.eml') { throw '.eml ProgID still there after uninstall' }
 if ($null -ne (Get-RegValueOrNull 'HKCU:\Software\Letterdock\Capabilities\FileAssociations' '.eml')) { throw '.eml capability entry still there after uninstall' }

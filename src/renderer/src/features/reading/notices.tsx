@@ -81,7 +81,7 @@ export function UnsubscribeButton({ header, u }: { header: MessageHeader; u: Uns
         onClick={u.start}
       >
         {u.busy ? <span className="spin" aria-hidden="true" /> : <Icon name="bell-off" />}
-        <span className="ulbl">{u.busy ? 'Unsubscribing...' : label}</span>
+        <span>{u.busy ? 'Unsubscribing...' : label}</span>
       </button>
       {u.note ? (
         <span className="unsub-note" role="status">

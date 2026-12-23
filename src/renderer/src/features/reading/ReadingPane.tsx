@@ -7,6 +7,7 @@ import { openIdOf, useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { useAccountColor } from '../../lib/hooks';
 import { useFileMode } from './fileMode';
+import { useColorChoice, type ColorToggle } from './colorChoice';
 import { applyToMessages, deleteMessages, roleOf } from '../../lib/actions';
 import { registerPrintSource } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
@@ -170,17 +171,8 @@ export function MessageView({
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const remoteImages = useApp((s) => s.settings?.remoteImages ?? 'block');
   const [showSource, setShowSource] = useState(false);
-  // Dark theme colors for Designed mail (DESIGN-SPEC 3.6.1 E). Memory only; a new message starts fresh (keyed view).
-  const [colorOverride, setColorOverride] = useState<'original' | 'dark' | null>(null);
-  const [autoFallback, setAutoFallback] = useState(false);
-  const [colorInfo, setColorInfo] = useState<{ dark: boolean } | null>(null);
-  const toggleColors = colorInfo
-    ? {
-        label: colorInfo.dark ? 'Show original colors' : 'Show in dark mode',
-        icon: (colorInfo.dark ? 'sun' : 'moon') as 'sun' | 'moon',
-        run: () => setColorOverride(colorInfo.dark ? 'original' : 'dark'),
-      }
-    : null;
+  // A new message starts fresh (keyed view).
+  const { colorOverride, autoFallback, setAutoFallback, setColorInfo, toggle: toggleColors } = useColorChoice();
   const account = accounts.find((a) => a.id === header.accountId);
   const folder = folders.find((f) => f.id === header.folderId);
   // Unsubscribe options come from the stored headers when the message opens (DESIGN-SPEC 3.13.1). Not for Sent, Drafts or the message window.
@@ -335,9 +327,9 @@ export function MessageView({
               autoFallback={autoFallback}
               onAutoFallback={() => setAutoFallback(true)}
               onColorInfo={setColorInfo}
-              onToggleColors={toggleColors?.run ?? null}
+              onToggleColors={toggleColors?.button ? toggleColors.run : null}
               printRef={printRef}
-              toggleLabel={toggleColors ? { label: toggleColors.label, icon: toggleColors.icon } : null}
+              toggleLabel={toggleColors?.button ? { label: toggleColors.label, icon: toggleColors.icon } : null}
               notices={notices}
               trackerNote={!outgoing}
             />
@@ -384,21 +376,16 @@ export function SourceDialog({ id, onClose }: { id: number; onClose: () => void 
  * A loaded message body with its own state for images and dark-mode colors, and its attachments.
  * Used by the cards of a conversation and by the read-only view of a scheduled message.
  */
-export function BodyPanel({ body, senderAddress, attachments, trackerNote = true }: { body: MessageBody; senderAddress: string | null; attachments?: React.ReactNode; trackerNote?: boolean }) {
+export function BodyPanel({ body, senderAddress, attachments, trackerNote = true, colorRef }: { body: MessageBody; senderAddress: string | null; attachments?: React.ReactNode; trackerNote?: boolean; colorRef?: React.RefObject<ColorToggle | null> }) {
   const remoteImages = useApp((s) => s.settings?.remoteImages ?? 'block');
   const [imagesLoaded, setImagesLoaded] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
-  const [colorOverride, setColorOverride] = useState<'original' | 'dark' | null>(null);
-  const [autoFallback, setAutoFallback] = useState(false);
-  const [colorInfo, setColorInfo] = useState<{ dark: boolean } | null>(null);
+  const { colorOverride, autoFallback, setAutoFallback, setColorInfo, toggle: toggleColors } = useColorChoice();
   const printRef = useRef<() => string | undefined | null>(() => null);
-  const toggleColors = colorInfo
-    ? {
-        label: colorInfo.dark ? 'Show original colors' : 'Show in dark mode',
-        icon: (colorInfo.dark ? 'sun' : 'moon') as 'sun' | 'moon',
-        run: () => setColorOverride(colorInfo.dark ? 'original' : 'dark'),
-      }
-    : null;
+  // The "..." menu of a conversation card reads the choice when it opens.
+  useEffect(() => {
+    if (colorRef) colorRef.current = toggleColors;
+  });
   const autoImages = !!body.senderImagesAllowed && remoteImages === 'allowKnownSenders';
   const alwaysLoad = async () => {
     if (!senderAddress) return;
@@ -425,9 +412,9 @@ export function BodyPanel({ body, senderAddress, attachments, trackerNote = true
         autoFallback={autoFallback}
         onAutoFallback={() => setAutoFallback(true)}
         onColorInfo={setColorInfo}
-        onToggleColors={toggleColors?.run ?? null}
+        onToggleColors={toggleColors?.button ? toggleColors.run : null}
         printRef={printRef}
-        toggleLabel={toggleColors ? { label: toggleColors.label, icon: toggleColors.icon } : null}
+        toggleLabel={toggleColors?.button ? { label: toggleColors.label, icon: toggleColors.icon } : null}
         trackerNote={trackerNote}
       />
       {attachments ?? <Attachments list={body.attachments.filter((a) => !a.inline)} />}
@@ -439,7 +426,7 @@ export function BodyPanel({ body, senderAddress, attachments, trackerNote = true
  * The body of one open card in a conversation (DESIGN-SPEC 3.10.4): the same picture, images and
  * attachments as a single message, without the toolbar and the subject (the card has its own header).
  */
-export function CardBody({ header, held = false }: { header: MessageHeader; held?: boolean }) {
+export function CardBody({ header, held = false, colorRef }: { header: MessageHeader; held?: boolean; colorRef?: React.RefObject<ColorToggle | null> }) {
   const epoch = useApp((s) => s.epoch);
   const [state, setState] = useState<BodyState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -485,7 +472,7 @@ export function CardBody({ header, held = false }: { header: MessageHeader; held
       </div>
     );
   const role = roleOf(header);
-  return <BodyPanel body={state.body} senderAddress={header.from?.address ?? null} trackerNote={role !== 'sent' && role !== 'drafts' && !header.draft} />;
+  return <BodyPanel colorRef={colorRef} body={state.body} senderAddress={header.from?.address ?? null} trackerNote={role !== 'sent' && role !== 'drafts' && !header.draft} />;
 }
 
 export { cleanUpEntry } from './Toolbar';

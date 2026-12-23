@@ -14,6 +14,7 @@ import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
 import { fullDate, initials, senderName } from '../../lib/format';
 import { toastError } from '../../store/toasts';
+import type { ColorToggle } from './colorChoice';
 import { CardBody, MessageView, SourceDialog, cleanUpEntry } from './ReadingPane';
 import { MutedNotice, RepliedNote } from './notices';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
@@ -645,6 +646,8 @@ function Card({
     };
   }, [open, held, markDelay, m.isDraft, h.id, threadId, scroller]);
 
+  // Filled by the open body; a closed card has no color choice.
+  const colorRef = useRef<ColorToggle | null>(null);
   const label = `Message from ${name}, ${cardDate(h.date)}, ${m.isDraft ? 'draft, ' : ''}${open ? 'expanded' : 'collapsed'}${isUnread ? ', unread' : ''}`;
   const activate = () => (m.isDraft ? editDraft(h.id) : onToggle());
   const onHeadKey = (e: RKE<HTMLButtonElement>) => {
@@ -715,7 +718,7 @@ function Card({
               <IconButton icon="reply" label="Reply" size="sm" onClick={() => openCompose({ mode: 'reply', sourceMessageId: h.id })} />
               <IconButton icon="replyall" label="Reply all" size="sm" onClick={() => openCompose({ mode: 'replyAll', sourceMessageId: h.id })} />
               <IconButton icon="fwd" label="Forward" size="sm" onClick={() => openCompose({ mode: 'forward', sourceMessageId: h.id })} />
-              <IconButton icon="more" label="More actions for this message" size="sm" aria-haspopup="menu" onClick={(e) => openMenuAt(e.currentTarget, cardMenu(h, onSource, () => setSeenLocal(false)))} />
+              <IconButton icon="more" label="More actions for this message" size="sm" aria-haspopup="menu" onClick={(e) => openMenuAt(e.currentTarget, cardMenu(h, onSource, () => setSeenLocal(false), colorRef.current))} />
             </span>
           </div>
           {details ? (
@@ -730,7 +733,7 @@ function Card({
             </dl>
           ) : null}
           {h.draft ? null : <RepliedNote answered={h.answered} forwarded={h.forwarded} />}
-          <CardBody header={h} held={held} />
+          <CardBody header={h} held={held} colorRef={colorRef} />
         </div>
       </Collapsible>
       ) : null}
@@ -738,7 +741,7 @@ function Card({
   );
 }
 
-function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void): MenuEntry[] {
+function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void, color: ColorToggle | null): MenuEntry[] {
   return [
     {
       label: h.seen ? 'Mark as unread' : 'Mark as read',
@@ -753,6 +756,7 @@ function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void):
       },
     },
     { label: 'Print', icon: 'print', onSelect: () => void printMessage(h.id) },
+    ...(color ? [{ label: color.label, icon: color.icon, onSelect: color.run }] : []),
     { label: 'View source', onSelect: onSource },
     { label: 'Save as .eml...', icon: 'download', onSelect: () => void saveAsEml(h.id) },
     { label: 'Open in new window', icon: 'open-window', onSelect: () => openInWindow(h) },

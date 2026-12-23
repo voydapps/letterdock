@@ -9,6 +9,7 @@ import { useFileMode } from './fileMode';
 import { call } from '../../lib/api';
 import { buildSrcdoc, cidRefs, loadTrackerLib, sanitizeEmailHtml, trackerLibIfLoaded, type SanitizedHtml, type TrackerApi } from '../../lib/sanitize';
 import { planBody, type RenderPlan } from '../../lib/emailTheme';
+import type { ColorInfo } from './colorChoice';
 import { foldQuotedHtml } from '../../lib/quotes';
 import { HtmlFrame } from './HtmlFrame';
 import { TextBody } from './TextBody';
@@ -53,7 +54,7 @@ export function BodyView({
   colorOverride: 'original' | 'dark' | null;
   autoFallback: boolean;
   onAutoFallback: () => void;
-  onColorInfo: (info: { dark: boolean } | null) => void;
+  onColorInfo: (info: ColorInfo | null) => void;
   onToggleColors: (() => void) | null;
   printRef: React.MutableRefObject<() => string | undefined | null>;
   toggleLabel: { label: string; icon: 'sun' | 'moon' } | null;
@@ -152,9 +153,14 @@ export function BodyView({
   }, [printRef, body, sanitized, imagesLoaded]);
   const designedInDark = !!plan && darkTheme && plan.kind === 'designed';
   const colorsDark = !!plan && (plan.variant === 'transform' || plan.variant === 'darkaware');
+  // Simple mail gets the choice too, unless Settings already keep every mail on a light background.
+  const simpleInDark = !!plan && darkTheme && plan.kind === 'simple' && emailDarkMode !== 'light';
+  const simpleDark = plan?.variant === 'simple';
   useEffect(() => {
-    onColorInfo(designedInDark ? { dark: colorsDark } : null);
-  }, [designedInDark, colorsDark, onColorInfo]);
+    onColorInfo(
+      designedInDark ? { dark: colorsDark, kind: 'designed' } : simpleInDark ? { dark: simpleDark, kind: 'simple' } : null,
+    );
+  }, [designedInDark, colorsDark, simpleInDark, simpleDark, onColorInfo]);
 
   if (body.truncated) {
     return (

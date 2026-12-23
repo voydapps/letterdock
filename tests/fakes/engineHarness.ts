@@ -45,6 +45,8 @@ export interface HarnessOptions {
   online?: boolean;
   /** Other waits, or a fake clock, for the connection logic. */
   connTimings?: Partial<ConnTimings>;
+  /** Real pauses between the tries of queued changes, times this. Default: no tries by themselves for a while. */
+  actionPauseScale?: number;
   log?: Logger;
   appVersion?: string;
   /** The worker thread that reads big mail (see REAL_PARSE_WORKER). Default: none, all in this process. */
@@ -73,6 +75,10 @@ export interface Harness {
   eventsOfType<T extends AppEvent['type']>(type: T): Extract<AppEvent, { type: T }>[];
   cleanup(): Promise<void>;
 }
+
+/** `ACTION_PAUSE_SCALE=0.02 npx vitest ...` runs every test with the pauses of the real app. */
+const PAUSE_SCALE = (o: HarnessOptions): number | undefined =>
+  o.actionPauseScale ?? (process.env['ACTION_PAUSE_SCALE'] ? Number(process.env['ACTION_PAUSE_SCALE']) : undefined);
 
 export async function createHarness(
   server: FakeImapServer,
@@ -118,7 +124,8 @@ export async function createHarness(
     },
     discoverDeps: { fetchText: async () => null, resolveMx: async () => [] },
     imapTrustedCa: server.ca,
-    actionRetryDelaysMs: [],
+    // Without a scale nothing is tried again by itself soon. With one: the real pauses, all shorter by the same factor.
+    ...(PAUSE_SCALE(opts) !== undefined ? { actionPauseScale: PAUSE_SCALE(opts) } : { actionRetryDelaysMs: [] }),
     smtpTrustedCa: opts.smtp?.ca,
     sendRetryDelaysMs: opts.sendRetryDelaysMs ?? [30, 30, 30],
     now: opts.now,

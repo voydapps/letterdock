@@ -215,8 +215,8 @@ type Outcome = 'done' | 'stalled';
 
 const RETRY_BASE_MS = 5_000;
 const RETRY_MAX_MS = 5 * 60_000;
-/** The pause before the next try of a change that did not work so many times. */
-const pauseAfter = (tries: number): number => Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (Math.max(1, tries) - 1));
+/** After a pass that ended early because the server refused so much. Shorter than any rest. */
+const NEXT_PASS_MS = 1_000;
 
 /** A queued change of a message that is not a move, and where the message is on the server when it is sent. */
 interface Spot<O> {
@@ -444,6 +444,7 @@ export class ActionService implements PendingOpsApi {
   async flushAll(accountId: string): Promise<void> {
     for (let i = 0; i < 6; i++) {
       await this.send(accountId, false);
+      if (this.runners.has(accountId)) continue; // (another pass has begun, for what came in during the last one)
       if (this.queue.count(accountId) === 0 || !this.canRun(accountId) || this.retryTimers.has(accountId)) {
         return;
       }
@@ -457,6 +458,14 @@ export class ActionService implements PendingOpsApi {
     this.retryTimers.clear();
   }
 
+  /** The pause before the next try of a change that did not work so many times. */
+  private pauseAfter(tries: number): number {
+    return Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** (Math.max(1, tries) - 1)) * this.scale;
+  }
+  private get scale(): number {
+    return this.ctx.actionPauseScale ?? 1;
+  }
+
   /** Run a server call, retrying temporary network errors a few times in a row. */
   private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     const delays = this.ctx.actionRetryDelaysMs ?? [1000, 4000];
@@ -465,8 +474,9 @@ export class ActionService implements PendingOpsApi {
         return await fn();
       } catch (e) {
         const err = toAppError(e);
-        if (!err.retryable || attempt >= delays.length) throw e;
-        await sleep(delays[attempt]!);
+        // (Not now? Then this change rests, and the others must not wait for it.)
+        if (!err.retryable || err.code === 'SERVER_REJECTED' || attempt >= delays.length) throw e;
+        await sleep(delays[attempt]! * this.scale);
       }
     }
   }
@@ -1161,17 +1171,24 @@ export class ActionService implements PendingOpsApi {
     const paths = new Map<FolderId, string[]>();
     const delimiter = this.ctx.folders.rowsForAccount(accountId).find((f) => f.delimiter)?.delimiter ?? null;
     let resting = this.resting.get(accountId);
-    if (!resting) this.resting.set(accountId, (resting = new Resting((op) => pauseAfter(op.attempts))));
+    if (!resting) this.resting.set(accountId, (resting = new Resting((op) => this.pauseAfter(op.attempts), this.pauseAfter(1))));
     resting.start(all);
-    const held = new HeldOps((op) => this.placesOf(op, paths, delimiter), resting);
+    let held = new HeldOps((op) => this.placesOf(op, paths, delimiter), resting);
     this.held.set(accountId, held);
     for (;;) {
       if (this.stopped || !this.canRun(accountId)) return;
-      if (held.full) return this.retryIn(accountId, RETRY_BASE_MS);
+      if (held.full) return this.retryIn(accountId, NEXT_PASS_MS * this.scale);
+      // Something new came in while the old changes are tried again: that goes first, in a new pass.
+      if (held.retrying && this.rerun.has(accountId)) return this.retryIn(accountId, NEXT_PASS_MS * this.scale);
       paths.clear(); // (a rename that ran changes them)
       const batch = this.queue.nextBatch(accountId, held);
       if (batch.length === 0) {
-        if (held.any) this.retryIn(accountId, resting.next());
+        if (!held.retrying && resting.anyDue) {
+          this.held.set(accountId, (held = held.retry()));
+          continue;
+        }
+        resting.finish(this.queue.forAccount(accountId));
+        if (resting.any) this.retryIn(accountId, resting.next());
         return;
       }
       this.queue.setInFlight(batch, true);
@@ -1196,7 +1213,7 @@ export class ActionService implements PendingOpsApi {
         release();
       }
       if (outcome === 'stalled') {
-        this.retryIn(accountId, pauseAfter(Math.min(...batch.map((o) => o.attempts))));
+        this.retryIn(accountId, this.pauseAfter(Math.min(...batch.map((o) => o.attempts))));
         return;
       }
     }
@@ -1213,7 +1230,7 @@ export class ActionService implements PendingOpsApi {
     const tooMuch = isTooMuch(err.details ?? err.message);
     if (tooMuch) this.slowDown.add(accountId);
     if (err.code !== 'SERVER_REJECTED' || tooMuch || !this.canRun(accountId)) return 'stalled';
-    this.held.get(accountId)!.refuse(ops);
+    this.held.get(accountId)!.refuse(ops, this.queue.forAccount(accountId).at(-1)!.id);
     return 'done';
   }
 

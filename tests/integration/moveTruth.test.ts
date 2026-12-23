@@ -592,15 +592,19 @@ describe('Resting', () => {
 
   it('a clock that was set back does not make a change wait for hours', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
-    const op = { kind: 'delete' } as never;
-    const r = new Resting(() => 5000);
-    r.add([op], 'k');
-    expect([r.has(op, ''), r.next()]).toEqual([true, 5000]);
+    const op = { kind: 'delete', id: 1 } as never;
+    const r = new Resting(() => 5000, 5000);
     r.start(false);
-    expect(r.any).toBe(true);
+    r.add([op]);
+    r.addKind('k', 1);
+    expect([r.has(op, '', true), r.anyDue, r.next()]).toEqual([true, false, 5000]);
     vi.setSystemTime(Date.now() - 3 * 3_600_000);
     expect(r.next()).toBeLessThanOrEqual(5 * 60_000);
     r.start(false);
+    expect([r.has(op, '', true), r.has(op, '', false), r.has({ kind: 'delete', id: 1 } as never, 'k', false)]).toEqual([false, true, false]);
+    r.finish([op]); // (it waits behind another one)
+    expect(r.next()).toBe(5000);
+    r.finish([]);
     expect(r.any).toBe(false);
   });
 });
@@ -1303,6 +1307,66 @@ describe('the server says "not now" to one change', () => {
     await actions.drain();
     expect(asked).toEqual(names);
     expect(flagsOn('Projects', 'Three')).toContain('\\Flagged');
+  });
+});
+
+describe('"not now", with the pauses of the real app (all ten times shorter)', () => {
+  const SCALE = 0.1;
+  const names = Array.from({ length: 14 }, (_, i) => `F${i}`);
+  let refusals = 0;
+  async function start(many: string[], more: FakeImapOptions = {}): Promise<void> {
+    await boot({ ...more, folders: { ...Object.fromEntries(many.map((n) => [n, [mail(`in ${n}`)]])), ...more.folders } }, { actionPauseScale: SCALE });
+    refusals = 0;
+    // (Flags: a refused STORE fails as an error, like most commands. The folder is seen in its SELECT.)
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1e6, before: () => refusals++, when: (p) => JSON.stringify(p.attributes).includes('Flagged') });
+  }
+  /** How long a new delete needs to get to the server, as if the pauses were the real ones. */
+  async function newDelete(subject: string): Promise<number> {
+    const t = performance.now();
+    await act([idOf('INBOX', subject)], { type: 'delete' });
+    await waitFor(`${subject} deleted`, () => on('Trash').includes(subject), 20_000);
+    return (performance.now() - t) / SCALE;
+  }
+  const tries = () => h!.engine.actions.queue.forAccount(acc).filter((o) => o.kind === 'flag').map((o) => o.attempts);
+
+  it('14 folders are not ready: every one is tried, not too often, and a new change goes at once', { timeout: 40_000 }, async () => {
+    const subjects = ['A', 'B', 'C', 'D'];
+    await start(names, { inbox: subjects.map((s) => mail(s)) });
+    const from = performance.now();
+    for (const n of names) await act([idOf(n, `in ${n}`)], { type: 'flag', flagged: true });
+    const took: number[] = [];
+    for (const s of subjects) {
+      took.push(await newDelete(s));
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    expect(Math.max(...took)).toBeLessThan(8000);
+    await waitFor('every one was tried', () => tries().every((n) => n > 0), 3000);
+    const minutes = (performance.now() - from) / SCALE / 60_000;
+    expect(refusals).toBe(tries().reduce((a, b) => a + b, 0)); // one command for one try
+    expect(Math.max(...tries())).toBeLessThanOrEqual(3 + Math.ceil(minutes * 3));
+    server!.allowCommands();
+    await waitFor('all of them went by themselves', () => count() === 0, 30_000);
+    for (const n of names) expect(flagsOn(n, `in ${n}`)).toContain('\\Flagged');
+  });
+
+  it('two mails that are never ready do not hold up the others of their folder', { timeout: 40_000 }, async () => {
+    const good = ['G0', 'G1', 'G2', 'G3', 'G4'];
+    await boot({ inbox: [mail('Bad 1'), mail('Bad 2'), ...good.map((s) => mail(s))] }, { actionPauseScale: SCALE });
+    const bad = ['Bad 1', 'Bad 2'].map((s) => uidOn('INBOX', s));
+    let refused = 0;
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1e6, before: () => refused++, when: (p) => bad.some((u) => String(p.attributes?.[0]?.value).split(',').includes(String(u))) });
+    await act([idOf('INBOX', 'Bad 1')], { type: 'flag', flagged: true });
+    await act([idOf('INBOX', 'Bad 2')], { type: 'markRead', read: true }); // (another command of the same kind)
+    await h!.engine.actions.drain();
+    for (const s of good) {
+      if (s === 'G1') await waitFor('both were refused some times', () => tries().length === 2 && Math.min(...tries()) >= 3, 20_000);
+      const t = performance.now();
+      await act([idOf('INBOX', s)], { type: 'flag', flagged: true });
+      await waitFor(`${s} flagged`, () => flagsOn('INBOX', s).includes('\\Flagged'), 20_000);
+      expect((performance.now() - t) / SCALE).toBeLessThan(4000);
+    }
+    expect(refused).toBeLessThan(20);
+    expect(count()).toBe(2);
   });
 });
 

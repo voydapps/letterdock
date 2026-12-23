@@ -4,9 +4,9 @@
 //   - behind a folder change: every other folder change, and mail in that folder;
 //   - a folder change behind mail that is still to go into, out of or away in that folder. Deleting or emptying a
 //     folder too early would delete that mail for good.
-// What was refused also rests until its own next try (`Resting`): a pass that starts because the user changed something
-// else passes over it without asking the server. And a pass ends after some refusals: the next one passes over
-// those and goes on behind them.
+// What was refused also rests until its own next try (`Resting`). A pass first sends what the server did not refuse yet
+// and passes over the rest without asking, so a new change of the user goes out at once. Only then it tries again what
+// is due (`retrying`). And a pass ends after some refusals: the next one goes on behind them.
 import { isFolderOp, type PendingOp } from './pendingQueue';
 
 export interface OpPlaces {
@@ -28,34 +28,65 @@ const REST_MAX_MS = 5 * 60_000;
 /** What was refused in the passes before, and when it may be tried again (Date.now()). One per account. */
 export class Resting {
   private ops = new Map<PendingOp, number>();
-  /** All changes of one kind for the same folders (see ENOUGH). */
-  private kinds = new Map<string, number>();
+  /**
+   * All changes of one kind for the same folders (see ENOUGH), up to this op id: a newer change is tried for itself
+   * first, because it need not be the folder that is not ready.
+   */
+  private kinds = new Map<string, { until: number; upTo: number }>();
+  /** When the pass began. What is refused during a pass is not due in that pass, however long the pass takes. */
+  private at = 0;
 
   constructor(
     /** The pause after the tries that this change had. */
-    readonly pauseOf: (op: PendingOp) => number,
+    private readonly pauseOf: (op: PendingOp) => number,
+    private readonly kindPause: number,
   ) {}
 
-  /** Forget what may be tried again. `all`: everything. */
+  private due(until: number): boolean {
+    return until <= this.at || until - this.at > REST_MAX_MS;
+  }
+
+  /** A pass begins. `all`: everything is due. */
   start(all: boolean): void {
-    const now = Date.now();
-    for (const m of [this.ops, this.kinds] as Map<unknown, number>[]) for (const [k, until] of m) if (all || until <= now || until - now > REST_MAX_MS) m.delete(k);
+    this.at = Date.now();
+    if (!all) return;
+    for (const op of this.ops.keys()) this.ops.set(op, 0);
+    this.kinds.clear();
   }
   get any(): boolean {
     return this.ops.size + this.kinds.size > 0;
   }
-  has(op: PendingOp, kind: string): boolean {
-    return this.ops.has(op) || this.kinds.has(kind);
+  /** Is there something to try again? */
+  get anyDue(): boolean {
+    return [...this.ops.values()].some((t) => this.due(t));
   }
-  /** `kind`: set when all of that kind must rest too. */
-  add(ops: readonly PendingOp[], kind: string | null): void {
+  /** `retrying`: what is due may go. */
+  has(op: PendingOp, kind: string, retrying: boolean): boolean {
+    const until = this.ops.get(op);
+    if (until !== undefined) return !retrying || !this.due(until);
+    const k = this.kinds.get(kind);
+    return k !== undefined && op.id <= k.upTo && !this.due(k.until);
+  }
+  add(ops: readonly PendingOp[]): void {
     const until = Date.now() + Math.min(...ops.map(this.pauseOf));
     for (const op of ops) this.ops.set(op, until);
-    if (kind !== null) this.kinds.set(kind, until);
+  }
+  addKind(kind: string, upTo: number): void {
+    this.kinds.set(kind, { until: Date.now() + this.kindPause, upTo });
+  }
+  /** A pass went through the whole queue. What was due and is still there waits for something else: look again later. */
+  finish(queue: readonly PendingOp[]): void {
+    const there = new Set(queue);
+    for (const [op, until] of this.ops) {
+      if (!there.has(op)) this.ops.delete(op);
+      else if (this.due(until)) this.add([op]);
+    }
+    for (const [k, { until }] of this.kinds) if (this.due(until)) this.kinds.delete(k);
   }
   /** How long until the first of them may be tried again. */
   next(): number {
-    return Math.min(REST_MAX_MS, Math.max(0, Math.min(...this.ops.values(), ...this.kinds.values()) - Date.now()));
+    const first = Math.min(...this.ops.values(), ...[...this.kinds.values()].map((k) => k.until));
+    return Math.min(REST_MAX_MS, Math.max(0, first - Date.now()));
   }
 }
 
@@ -67,12 +98,19 @@ export class HeldOps {
   /** Folders with a change that waits, and their delimiter. */
   private folders = new Map<string, string | null>();
   private tries = new Map<string, number>();
-  private commands = 0;
 
   constructor(
     private readonly placesOf: (op: PendingOp) => OpPlaces,
     private readonly resting: Resting,
+    readonly retrying = false,
+    /** Refused commands of this pass. */
+    private commands = 0,
   ) {}
+
+  /** The second half of the pass: what was refused before and is due. */
+  retry(): HeldOps {
+    return new HeldOps(this.placesOf, this.resting, true, this.commands);
+  }
 
   /** Is there anything that waits? */
   get any(): boolean {
@@ -83,14 +121,15 @@ export class HeldOps {
     return this.commands >= MAX_REFUSED;
   }
 
-  /** The server refused these (one command). */
-  refuse(ops: readonly PendingOp[]): void {
+  /** The server refused these (one command). `lastId`: the newest change in the queue. */
+  refuse(ops: readonly PendingOp[], lastId: number): void {
     this.commands++;
     for (const op of ops) this.hold(op);
     const k = this.kindOf(ops[0]!);
     const n = (this.tries.get(k) ?? 0) + 1;
     this.tries.set(k, n);
-    this.resting.add(ops, n >= ENOUGH && !isFolderOp(ops[0]!) ? k : null);
+    this.resting.add(ops);
+    if (n >= ENOUGH && !this.retrying && !isFolderOp(ops[0]!)) this.resting.addKind(k, lastId);
   }
 
   /** Must this one wait? Then what comes behind it waits for it as well. */
@@ -101,7 +140,9 @@ export class HeldOps {
   }
 
   private blocked(op: PendingOp): boolean {
-    if (this.resting.any && this.resting.has(op, this.kindOf(op))) return true;
+    const kind = this.kindOf(op);
+    if (this.resting.has(op, kind, this.retrying)) return true;
+    if (this.retrying && !isFolderOp(op) && (this.tries.get(kind) ?? 0) >= ENOUGH) return true;
     const at = this.placesOf(op);
     if (isFolderOp(op)) return this.folders.size > 0 || [...this.mailIn].some((p) => at.folder.some((f) => within(p, f, at.delimiter)));
     return (

@@ -314,6 +314,8 @@ export interface EngineContext {
   draftRetryMs?: number;
   /** Pauses between retries of a failed server action. Default [1000, 4000]; tests use []. */
   actionRetryDelaysMs?: number[];
+  /** All pauses between tries of queued changes, times this (tests: the real proportions, only shorter). Default 1. */
+  actionPauseScale?: number;
   /** Pauses before the automatic re-sends of a message that failed temporarily. */
   sendRetryDelaysMs?: number[];
   /** Waits between two looks into the Sent folder for a message that may have been sent. */

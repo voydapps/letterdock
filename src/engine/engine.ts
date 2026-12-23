@@ -65,6 +65,7 @@ export interface EngineOptions {
   smtpTrustedCa?: string | Buffer;
   smtpOverrides?: Record<string, unknown>;
   actionRetryDelaysMs?: number[];
+  actionPauseScale?: number;
   sendRetryDelaysMs?: number[];
   /** Pause between two scheduled messages that go out one after the other (default 2000). */
   scheduledSpacingMs?: number;
@@ -153,6 +154,7 @@ export function createEngine(opts: EngineOptions): Engine {
     smtpTrustedCa: opts.smtpTrustedCa,
     smtpOverrides: opts.smtpOverrides,
     actionRetryDelaysMs: opts.actionRetryDelaysMs,
+    actionPauseScale: opts.actionPauseScale,
     sendRetryDelaysMs: opts.sendRetryDelaysMs,
     scheduledSpacingMs: opts.scheduledSpacingMs,
     prefetchStartDelayMs: opts.prefetchStartDelayMs,

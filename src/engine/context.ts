@@ -1,5 +1,6 @@
 import type { AppError, AppEvent, AppSettings } from '../shared/ipc';
 import type { Credential, OAuthSessionInfo } from '../shared/internal';
+import type { SignInGate } from './accounts/signInGate';
 import type { ContactService } from './contacts/contactService';
 import type { Db } from './db/connection';
 import type { AccountRepo } from './db/repos/accountRepo';
@@ -268,6 +269,8 @@ export interface EngineContext {
   contacts: ContactService;
   hub: EventHub;
   secrets: SecretsClient;
+  /** Every sign-in reads the account and its password together from here. */
+  signInGate: SignInGate;
   log: Logger;
   settings: () => AppSettings;
   now: () => number;

@@ -13,6 +13,9 @@ export interface CommandFailure {
   command?: string;
 }
 
+/** Connections that ended because the server sent nothing while a command waited for its answer. */
+const silent = new WeakSet<ImapFlow>();
+
 const lastFailure = new WeakMap<ImapFlow, CommandFailure>();
 
 function noteCommandFailure(client: ImapFlow | undefined, entry: unknown): void {
@@ -40,6 +43,29 @@ export function clearCommandFailure(client: ImapFlow): void {
   lastFailure.delete(client);
 }
 
+/** An upload is given at least this speed before it counts as dead. */
+const MIN_UPLOAD_BYTES_PER_MS = 32;
+
+/**
+ * Windows takes a whole upload into its own buffers at once, so its progress cannot be seen: the line
+ * looks silent until the server answers. Give an upload time by its size instead.
+ */
+function allowUploads(client: ImapFlow, silenceMs: number): void {
+  const append = client.append.bind(client);
+  const setLimit = (ms: number) => {
+    const { socket } = client as unknown as { socket?: { setTimeout?(ms: number): void } | false | null };
+    if (socket) socket.setTimeout?.(ms);
+  };
+  client.append = async (path, content, ...rest) => {
+    setLimit(silenceMs + Math.ceil(Buffer.byteLength(content) / MIN_UPLOAD_BYTES_PER_MS));
+    try {
+      return await append(path, content, ...rest);
+    } finally {
+      setLimit(silenceMs);
+    }
+  };
+}
+
 export function createImapClient(
   account: Pick<Account, 'imap' | 'username'>,
   cred: Credential,
@@ -48,6 +74,13 @@ export function createImapClient(
   trustedCa?: string | Buffer,
   /** Quiet time before imapflow enters IDLE (its default is 15 s). */
   autoIdleDelayMs?: number,
+  /**
+   * A command that waits for its answer while no byte comes in or goes out for this long ends with a
+   * closed connection. Every byte starts the time again, so a slow download is never cut; an upload
+   * gets extra time for its size.
+   * A connection that is quiet by design (IDLE) gets a NOOP instead.
+   */
+  silenceMs = 90_000,
 ): ImapFlow {
   const auth =
     cred.kind === 'password'
@@ -71,12 +104,16 @@ export function createImapClient(
     ...(autoIdleDelayMs !== undefined ? { autoIdleDelay: autoIdleDelayMs } : {}),
     connectionTimeout: 20_000,
     greetingTimeout: 16_000,
-    socketTimeout: 5 * 60_000,
+    socketTimeout: silenceMs,
     // Certificates are always verified (ARCHITECTURE 5.2: never silently ignore TLS errors).
     tls: trustedCa ? { rejectUnauthorized: true, ca: trustedCa } : { rejectUnauthorized: true },
   });
+  allowUploads(client, silenceMs);
   // imapflow emits 'error' on socket problems; an unhandled one would crash the process.
-  client.on('error', (err: Error) => log?.debug({ err: err.message }, 'imap client error'));
+  client.on('error', (err: Error & { code?: string }) => {
+    if (err.code === 'ETIMEOUT') silent.add(client);
+    log?.debug({ err: err.message }, 'imap client error');
+  });
   return client;
 }
 
@@ -147,6 +184,8 @@ export class WorkPool {
     private readonly global: Semaphore,
     /** How long an unused connection stays open. */
     private readonly idleCloseMs: () => number = () => 60_000,
+    /** A connection went silent in the middle of a job (the network may be gone without a word). */
+    private readonly onSilent: () => void = () => undefined,
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -203,6 +242,10 @@ export class WorkPool {
       this.giveBack(client);
     } catch (e) {
       if (client) this.discard(client);
+      if (client && silent.has(client)) {
+        this.dropIdle(); // most likely just as dead: the next job must not wait for them as well
+        this.onSilent();
+      }
       job.reject(e);
     } finally {
       if (client) this.busy.delete(client);

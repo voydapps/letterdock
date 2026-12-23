@@ -31,6 +31,10 @@ export interface ConnTimings {
   pollNoBudgetMs: number;
   pollOthersMs: number;
   watchdogMs: number;
+  /** A work command without any byte in either direction for this long is given up (real time). */
+  workSilenceMs: number;
+  /** The same for the IDLE connection; it is quiet by design, so this is how often it gets a NOOP. */
+  idleSilenceMs: number;
   /** An unused work connection closes after this long (longer without IDLE, so a poll can reuse it). */
   workIdleCloseMs: number;
   workIdleCloseNoIdleMs: number;
@@ -82,6 +86,8 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   pollNoBudgetMs: 5 * MIN,
   pollOthersMs: 10 * MIN,
   watchdogMs: 10 * MIN,
+  workSilenceMs: 90 * SEC,
+  idleSilenceMs: 5 * MIN,
   workIdleCloseMs: MIN,
   workIdleCloseNoIdleMs: 150 * SEC,
   lostRetryMs: SEC,

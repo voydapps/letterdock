@@ -1559,11 +1559,9 @@ export class ComposeService implements DraftsApi {
     let raw: Buffer;
     let from: string;
     try {
-      const account = this.ctx.accounts.get(row.account_id);
-      if (!account) throw new AppException('NOT_FOUND', 'The account was removed.');
       raw = await readFile(row.raw_path).catch(() => Buffer.alloc(0));
       if (raw.length === 0) throw new AppException('NOT_FOUND', 'The saved message file is missing. Edit the message and send it again.');
-      const cred = await this.ctx.secrets.getCredential(account.id, this.forceRefresh.delete(id));
+      const { account, cred } = await this.ctx.signInGate.read(row.account_id, this.forceRefresh.delete(id));
       await this.checkpoint('beforeConnect');
       transport = createSmtpTransport(account.smtp, account.username, cred, this.ctx);
       from = account.email;

@@ -250,18 +250,10 @@ export class AccountService {
     }
     // The checks and the test run first; nothing is changed when they fail.
     const newPassword = await this.passwordForNewServer(cur, req);
-    if (newPassword !== null) {
-      // Stop first: a running connection must not take the new password to the old server. Then the password, then
-      // the servers: a message sent in between can never bring the old password to the new server.
-      if (this.sessions.has(cur.id)) await this.sessions.get(cur.id).stop('connecting');
-      try {
-        await this.ctx.secrets.set(cur.id, { password: newPassword });
-      } catch (e) {
-        await this.sessions.restart(cur.id, false); // goes on with the old password
-        throw e;
-      }
-    }
-    const next = this.ctx.accounts.update(req.accountId, p)!;
+    const next =
+      newPassword === null
+        ? this.ctx.accounts.update(req.accountId, p)!
+        : await this.moveToNewServer(cur, p, newPassword);
     const connectionChanged =
       p.imap !== undefined || p.username !== undefined || p.enabled !== undefined || newPassword !== null;
     const days = p.syncDays !== undefined && p.syncDays !== cur.syncDays;
@@ -293,6 +285,60 @@ export class AccountService {
     }
     this.ctx.hub.emit({ type: 'accounts:changed' });
     return next;
+  }
+
+  /** Refuses when another edit changed the servers since `a` was read: a tested password is only good for those. */
+  private sameServers(a: Account): void {
+    const now = this.ctx.accounts.get(a.id);
+    if (!now) throw new AppException('NOT_FOUND', 'Account not found.');
+    if (now.imap.host !== a.imap.host || now.smtp.host !== a.smtp.host || now.username !== a.username) {
+      throw new AppException('INVALID_INPUT', 'The servers of this account were just changed. Try again.');
+    }
+  }
+
+  /** Put the old password back. Without one, or when that fails, none is left and the user is asked to sign in. */
+  private async keepPassword(accountId: string, password: string | null): Promise<void> {
+    const { secrets, accounts, log } = this.ctx;
+    if (password !== null && accounts.get(accountId)) {
+      const saved = await secrets.set(accountId, { password }).then(
+        () => true,
+        () => false,
+      );
+      if (saved) return;
+    }
+    await secrets
+      .delete(accountId)
+      .catch((e) => log.error({ accountId, err: String(e) }, 'could not remove a password'));
+  }
+
+  /**
+   * Save new servers and their password as one step. No sign-in (receiving or sending) can start in
+   * between: it waits at the gate and then gets the new pair, or the old one when this failed.
+   */
+  private async moveToNewServer(cur: Account, p: UpdateAccountReq['patch'], password: string): Promise<Account> {
+    const { secrets, signInGate, accounts } = this.ctx;
+    try {
+      return await signInGate.change(cur.id, async () => {
+        // A login that is under way has the old password: end it, so it cannot meet the new servers.
+        if (this.sessions.has(cur.id)) await this.sessions.get(cur.id).stop('connecting');
+        this.sameServers(cur); // the password was tested with these
+        const old = await secrets.getCredential(cur.id).catch(() => null);
+        try {
+          await secrets.set(cur.id, { password });
+          const next = accounts.update(cur.id, p);
+          if (!next) throw new AppException('NOT_FOUND', 'Account not found.');
+          return next;
+        } catch (e) {
+          // The new password may be stored already, and the old servers must never get it: put the old
+          // one back. When that fails, have none: the account then asks the user to sign in.
+          await this.keepPassword(cur.id, old?.kind === 'password' ? old.password : null);
+          throw e;
+        }
+      });
+    } catch (e) {
+      await this.sessions.restart(cur.id, false); // goes on as before
+      throw e;
+    }
   }
 
   /**
@@ -336,7 +382,10 @@ export class AccountService {
     if (!password) throw new AppException('INVALID_INPUT', 'Enter the password.');
     const test = await this.testImap(resolveUsername(a.username, a.email), { kind: 'password', password }, a.imap);
     if (!test.ok) throw new AppException(test.error!.code, test.error!.message, test.error);
-    await this.ctx.secrets.set(accountId, { password });
+    await this.ctx.signInGate.change(accountId, async () => {
+      this.sameServers(a); // the password was tested with these
+      await this.ctx.secrets.set(accountId, { password });
+    });
     this.ctx.log.info({ accountId }, 'credentials updated; reconnecting');
     // Drops the old connection and the sign-in-again state and connects at once (no waiting timer).
     await this.sessions.restart(accountId);

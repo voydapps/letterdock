@@ -4,6 +4,7 @@ import type { AppEvent, AppSettings, ComposeMode, IpcReq, IpcRes } from '../shar
 import type { EngineChannel } from '../shared/channels';
 import type { DbRecovery, DbRepairSummary, MainToEngineMethods } from '../shared/internal';
 import { makeNetworkDeps, type DiscoverDeps } from './accounts/autodiscover';
+import { SignInGate } from './accounts/signInGate';
 import { AccountService } from './accounts/accountService';
 import { EventHub, type EngineContext, type SecretsClient } from './context';
 import type { Db } from './db/connection';
@@ -152,6 +153,10 @@ export function createEngine(opts: EngineOptions): Engine {
     connTimings: opts.connTimings,
     recentMoves: new Map(),
   } as unknown as EngineContext;
+  ctx.signInGate = new SignInGate(
+    (id) => ctx.accounts.get(id),
+    (id, force) => ctx.secrets.getCredential(id, force),
+  );
   ctx.contacts = new ContactService(ctx);
   const sessions = new SessionManager(ctx, opts.online ?? true);
   const accounts = new AccountService(ctx, sessions, opts.discoverDeps ?? makeNetworkDeps());

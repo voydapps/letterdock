@@ -119,6 +119,93 @@ describe('another server needs the password again', () => {
     await waitFor('online again', () => h!.engine.sessions.statuses()[0]?.state === 'online');
   });
 
+  /** An update to new servers that stands still while the new password is being saved. */
+  async function inTheWindow(o: { fail?: 'password' | 'account' }) {
+    server = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'One' }) }] });
+    smtp = await startFakeSmtp();
+    h = await createHarness(server, { smtp });
+    const a = await h.addAccount();
+    await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+    // Every login from now on: which server got which password.
+    const OLD = 'the old password';
+    h.secrets.set(a.id, OLD);
+    const ctx = h.engine.ctx;
+    const pairs: string[] = [];
+    const read = ctx.signInGate.read.bind(ctx.signInGate);
+    ctx.signInGate.read = async (id, force) => {
+      const r = await read(id, force);
+      pairs.push(`${r.account.imap.host}|${(r.cred as { password: string }).password}`);
+      return r;
+    };
+    const set = ctx.secrets.set;
+    let go!: () => void;
+    const wait = new Promise<void>((res) => (go = res));
+    let inside = false;
+    ctx.secrets.set = async (id, secret) => {
+      await set(id, secret); // like the real store: readable before it is saved
+      if (secret.password !== TEST_PASSWORD) return;
+      inside = true;
+      await wait;
+      if (o.fail === 'password') throw new Error('disk full');
+    };
+    if (o.fail === 'account') {
+      const update = ctx.accounts.update.bind(ctx.accounts);
+      ctx.accounts.update = (id, p) => {
+        if (p.imap) throw new Error('database is locked');
+        return update(id, p);
+      };
+    }
+    const patch = { imap: { ...a.imap, host: 'localhost' }, smtp: { ...a.smtp, host: 'localhost' } };
+    const done = call<Account>('accounts.update', { accountId: a.id, patch, password: TEST_PASSWORD });
+    done.catch(() => undefined);
+    await waitFor('in the window', () => inside);
+    const logins = server.loginCount();
+    await call('system.networkChanged', { online: true });
+    await call('sync.account', { accountId: a.id });
+    await call('sync.all', undefined);
+    await call('scheduled.recheck', { reason: 'resume' });
+    await call('system.networkChanged', { online: false });
+    await call('system.networkChanged', { online: true });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(server.loginCount()).toBe(logins);
+    expect(pairs).toEqual([]);
+    go();
+    return { a, done, pairs, OLD, h };
+  }
+
+  it('an online event or Retry while the servers change never mixes passwords and servers', async () => {
+    const w = await inTheWindow({});
+    await w.done;
+    await waitFor('online again', () => h!.engine.sessions.statuses()[0]?.state === 'online');
+    expect(new Set(w.pairs)).toEqual(new Set([`localhost|${TEST_PASSWORD}`]));
+  });
+
+  it.each(['password', 'account'] as const)('a failed change (%s) goes on with the old pair', async (fail) => {
+    const w = await inTheWindow({ fail });
+    await expect(w.done).rejects.toThrow();
+    await waitFor('signs in again', () => w.pairs.length > 0);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(new Set(w.pairs)).toEqual(new Set([`${w.a.imap.host}|${w.OLD}`]));
+    expect(h!.secrets.get(w.a.id)).toBe(w.OLD);
+    expect(h!.engine.ctx.accounts.get(w.a.id)).toEqual(w.a);
+  });
+
+  it('two changes at the same time: the second one must be checked again', async () => {
+    server = await startFakeImap({});
+    smtp = await startFakeSmtp();
+    h = await createHarness(server, { smtp });
+    const a = await h.addAccount();
+    const res = await Promise.allSettled([
+      call('accounts.update', { accountId: a.id, patch: { imap: { ...a.imap, host: 'localhost' } }, password: TEST_PASSWORD }),
+      call('accounts.updateCredentials', { accountId: a.id, password: TEST_PASSWORD }),
+      call('accounts.update', { accountId: a.id, patch: { smtp: { ...a.smtp, host: 'localhost' } }, password: TEST_PASSWORD }),
+    ]);
+    // Tested against servers that are not the account's any more: refused, never saved.
+    expect(res.filter((r) => r.status === 'rejected').length).toBeGreaterThanOrEqual(1);
+    const now = h.engine.ctx.accounts.get(a.id)!;
+    expect([now.imap.host, now.smtp.host].filter((x) => x === 'localhost')).toHaveLength(1);
+  });
+
   it('a Microsoft account keeps its servers', async () => {
     server = await startFakeImap({});
     h = await createHarness(server);

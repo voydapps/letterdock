@@ -254,6 +254,7 @@ export class AccountSession {
       () => Math.min(4, Math.max(1, this.ctx.settings().maxWorkConnectionsPerAccount)),
       this.shared.semaphore,
       () => (this.usesIdle ? this.t.workIdleCloseMs : this.t.workIdleCloseNoIdleMs),
+      () => void this.pingIdle(),
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');
@@ -370,9 +371,17 @@ export class AccountSession {
     const force = this.forceTokenRefresh;
     this.forceTokenRefresh = false;
     try {
-      const cred = await Promise.race([this.ctx.secrets.getCredential(this.account.id, force), o.gaveUp]);
+      // The account and its password as one pair (they may be changing right now).
+      const { account, cred } = await Promise.race([this.ctx.signInGate.read(this.account.id, force), o.gaveUp]);
       if (o.cancelled) throw superseded();
-      const client = createImapClient(this.account, cred, this.ctx.log, this.ctx.imapTrustedCa, autoIdleDelayMs);
+      const client = createImapClient(
+        account,
+        cred,
+        this.ctx.log,
+        this.ctx.imapTrustedCa,
+        autoIdleDelayMs,
+        autoIdleDelayMs === undefined ? this.t.workSilenceMs : this.t.idleSilenceMs,
+      );
       o.client = client;
       await Promise.race([client.connect(), o.gaveUp]);
       this.sure = false;
@@ -889,12 +898,17 @@ export class AccountSession {
    */
   private async checkAlive(by: RetryReason): Promise<void> {
     this.pool?.dropIdle();
-    const c = this.idleClient;
-    if (!c) {
+    if (!this.idleClient) {
       if (by === 'resume') this.pool?.dropAll(); // only work connections: open them again when needed
       return;
     }
-    if (this.aliveCheck) return;
+    await this.pingIdle();
+  }
+
+  /** Ask the main connection for a sign of life; without one it is replaced. */
+  private async pingIdle(): Promise<void> {
+    const c = this.idleClient;
+    if (!c || this.aliveCheck) return;
     this.aliveCheck = true;
     let timer: TimerHandle | null = null;
     try {
@@ -951,10 +965,7 @@ export class AccountSession {
     };
     every(this.t.tickMs, 'ticker', () => this.tick());
     if (this.usesIdle) {
-      every(this.t.watchdogMs, 'watchdog', () => {
-        const c = this.idleClient;
-        if (c) c.noop().catch(() => this.idleLost(c));
-      });
+      every(this.t.watchdogMs, 'watchdog', () => void this.pingIdle());
     }
   }
 

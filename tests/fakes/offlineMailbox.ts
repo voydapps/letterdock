@@ -45,6 +45,8 @@ export interface OfflineMailbox {
   state(): Map<number, string>;
   /** Start a job and wait for its last event. */
   job(channel: string, req: Record<string, unknown>): Promise<JobProgress>;
+  /** Run `fn` once, right after the first part of a big change that did something. Not by a timer: that can be late. */
+  afterFirstPart(fn: () => void): void;
   close(): Promise<void>;
 }
 
@@ -127,6 +129,18 @@ export function offlineMailbox(o: { now?: () => number; db?: Db; settings?: Part
         listeners.add(on);
         engine.handle(channel, { ...req, jobId }).catch(reject);
       });
+    },
+    afterFirstPart(fn) {
+      const { actions } = engine;
+      const real = actions.applyPart;
+      actions.applyPart = async (...a) => {
+        const r = await real.apply(actions, a);
+        if (r.res.succeeded.length > 0 && actions.applyPart !== real) {
+          actions.applyPart = real;
+          fn();
+        }
+        return r;
+      };
     },
     async close() {
       await engine.shutdown().catch(() => undefined);

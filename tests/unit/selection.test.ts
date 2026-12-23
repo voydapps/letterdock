@@ -2,6 +2,7 @@
 // brings back exactly those (DESIGN-SPEC 0.8 C6).
 import { afterEach, describe, expect, it } from 'vitest';
 import { MAX_PINS_PER_FOLDER, type JobProgress, type ListScope, type SelectionSnapshot, type UndoRes } from '../../src/shared/ipc';
+import { PART } from '../../src/engine/messages/actionService';
 import { changedIds, FOLDERS, mulberry32, offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
 
 let box: OfflineMailbox | null = null;
@@ -153,7 +154,7 @@ describe('selection.apply', () => {
     box = offlineMailbox();
     box.addAccount('a');
     box.addAccount('b');
-    for (let i = 0; i < n; i++) box.add('a', 'INBOX', { messageId: `<a${i}@x>` });
+    box.addAll('a', Array.from({ length: n }, (_, i) => ({ path: 'INBOX', h: { messageId: `<a${i}@x>` } })));
     return { kind: 'folder' as const, folderId: box.folder('a', 'INBOX') };
   };
 
@@ -208,13 +209,9 @@ describe('selection.apply', () => {
     const scope = await few(1200);
     const before = box!.state();
     const s = await create({ scope });
-    const stopAt = (e: { type: string; done?: number }) => e.type === 'job:progress' && e.done! > 0;
-    const off = setInterval(() => box!.events.some(stopAt as never) && void box!.call('job.cancel', { jobId: 'j1' }), 0);
+    box!.afterFirstPart(() => void box!.call('job.cancel', { jobId: 'j1' }));
     const first = await box!.job('selection.apply', { jobId: 'j1', selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] });
-    clearInterval(off);
-    expect(first).toMatchObject({ stopped: true, failed: 0 });
-    expect(first.done).toBeGreaterThan(0);
-    expect(first.done).toBeLessThan(1200);
+    expect(first).toMatchObject({ stopped: true, failed: 0, done: PART }); // (nothing more after Stop)
     const rest = await box!.job('selection.apply', { jobId: 'j1', selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] });
     expect(rest).toMatchObject({ done: 1200 - first.done, total: 1200 - first.done, failed: 0 });
     expect(rest.stopped).toBeUndefined();

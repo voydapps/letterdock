@@ -1246,12 +1246,13 @@ export class ActionService implements PendingOpsApi {
     string,
     { gone: number; refused: Map<string, { count: number; maybe: number }>; copies: Map<string | null, number> }
   >();
-  /** Messages on their way back because of an undo, by the message id of the move. A refused one can be undone again. */
-  private undoing = new Map<MessageId, { token: string; entry: MoveEntry }>();
+  /** Moves back because of an undo, as long as they wait. A refused one can be undone again. */
+  private undoing = new WeakMap<MoveOp, { token: string; entry: MoveEntry }>();
 
   /** `copied`: it is back, and one stays where it was too, because the server does not let us delete it there. */
-  private noteNotBack({ accountId, p }: MoveOp, what: 'gone' | 'refused' | 'maybe' | 'copied'): void {
-    const u = this.undoing.get(p.msgId);
+  private noteNotBack(op: MoveOp, what: 'gone' | 'refused' | 'maybe' | 'copied'): void {
+    const { accountId, p } = op;
+    const u = this.undoing.get(op);
     let n = this.notBack.get(accountId);
     if (!n) this.notBack.set(accountId, (n = { gone: 0, refused: new Map(), copies: new Map() }));
     if (what === 'gone') {
@@ -1882,7 +1883,6 @@ export class ActionService implements PendingOpsApi {
         this.showAgain(row);
         updated.push(row.id);
       }
-      for (const { op } of list) if (op.p.undo) this.undoing.delete(op.p.msgId);
       if (undone.length > 0) this.watcher?.refused(undone);
       if (notBack.length > 0) this.watcher?.notRestored(notBack);
     });
@@ -2089,7 +2089,9 @@ export class ActionService implements PendingOpsApi {
             ...(undoOf !== undefined ? { undoOf } : {}),
             accept: (row) => row.folder_id === found.get(row.id)!.destFolderId,
             inTx: (moved, back) => {
-              if (token !== undefined) for (const m of moved) this.undoing.set(m.id, { token, entry: found.get(m.id)! });
+              for (const m of token === undefined ? [] : moved) {
+                this.undoing.set(this.queue.lastMove(m.accountId, m.id)!, { token: token!, entry: found.get(m.id)! });
+              }
               for (const id of [...moved.map((m) => m.id), ...back]) done.add(id);
               for (const id of done) {
                 const e = found.get(id)!;

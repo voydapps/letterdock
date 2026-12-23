@@ -17,7 +17,7 @@ import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { rowKey } from '../messages/identity';
 import { clearTries, countTry, fetchPatiently, MAX_TRIES } from './badMail';
-import { fetchedToHeader, type FetchedLike } from './parse';
+import { copyWords, fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, diffFlags, FETCH_BATCH, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, noAnswer, stillConnected } from './syncFolder';
 
@@ -225,7 +225,8 @@ export async function checkStoredRows(
   })();
   if (drafts && ctx.drafts && res.updated.length > 0) {
     // The new version of a draft comes in like any draft from the server.
-    const gone = new Set(ctx.drafts.reconcile(folder.id, moves.map((m) => m.row.id).filter((id) => res.updated.includes(id))));
+    const back = moves.map((m) => m.row.id).filter((id) => res.updated.includes(id));
+    const gone = new Set(ctx.drafts.reconcile(folder.id, back, copyWords(moves.map((m) => m.to.fetched))));
     res.removed.push(...gone);
     res.updated = res.updated.filter((id) => !gone.has(id));
   }

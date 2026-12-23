@@ -4,7 +4,7 @@ import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { fillSnippets } from './snippets';
-import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
+import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
 import { clearTries, fetchPatiently, goOnAfter } from './badMail';
 import { noteGaps } from './gapCheck';
 import { checkStoredRows, joinTwins, syncedRange } from './rowCheck';
@@ -39,7 +39,7 @@ const HEADER_QUERY = {
   size: true,
   envelope: true,
   bodyStructure: true,
-  headers: ['references'],
+  headers: ['references', COPY_HEADER],
   // Gmail (X-GM-THRID) and servers with OBJECTID (THREADID) tell their own conversation id; for other
   // servers imapflow leaves the item out. (DESIGN-SPEC 3.10.1)
   threadId: true,
@@ -94,7 +94,7 @@ export function upsertFetched(
     fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m)),
   );
   if (folder.role === 'drafts' && ctx.drafts && r.added.length > 0) {
-    const gone = new Set(ctx.drafts.reconcile(folder.id, r.added));
+    const gone = new Set(ctx.drafts.reconcile(folder.id, r.added, copyWords(fetched)));
     if (gone.size > 0) {
       r.added = r.added.filter((id) => !gone.has(id));
       r.updated = r.updated.filter((id) => !gone.has(id));

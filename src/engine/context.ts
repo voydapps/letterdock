@@ -189,7 +189,7 @@ export interface DraftsApi {
    * A sync added these rows to a Drafts folder. Removes the ones that are only a second copy of a
    * draft we show already. Returns the ids it removed.
    */
-  reconcile(folderId: number, addedIds: number[]): number[];
+  reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */
@@ -206,7 +206,7 @@ export interface DraftsApi {
    * A sync added these rows to a Drafts folder. Removes the ones that are only a second copy of a
    * draft we show already. Returns the ids it removed.
    */
-  reconcile(folderId: number, addedIds: number[]): number[];
+  reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */

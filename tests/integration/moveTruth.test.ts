@@ -415,6 +415,21 @@ describe('mail is looked for, and the server does not give out one of the mails 
     expect(failed()).toHaveLength(1);
   });
 
+  it('the server says that it passes: the change waits', async () => {
+    await boot({ inbox: [mail('Bad', { id: null })] });
+    await offline();
+    await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    const box = server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw) }));
+    server!.resetMailbox('INBOX', box);
+    server!.refuseMail(1, { code: 'UNAVAILABLE' });
+    await online();
+    await h!.engine.actions.flush(acc);
+    expect([count(), on('INBOX'), failed()]).toEqual([1, ['Bad'], []]);
+    server!.allowCommands();
+    await sent();
+    expect(on('Trash')).toEqual(['Bad']);
+  });
+
   it('undo does not say that it is gone', async () => {
     await boot({ inbox: [mail('One'), mail('Bad')] });
     const end = await clean();

@@ -273,6 +273,21 @@ describe('clean up, with a server', () => {
     server!.allowCommands();
   });
 
+  it('one mail that the server does not give out: the other mail and the other folders are still searched, and it is said', async () => {
+    const old = (s: string) => mail(s, { daysAgo: 100 });
+    const acc = await boot({
+      inbox: [old('Bad')],
+      folders: { Archive: [old('A1'), old('A2')], Projects: [mail('First', { from: 'x@y.example' }), old('P')] },
+    });
+    server!.refuseMail(1);
+    const res = await call<CleanupServerRes>('cleanup.searchServer', { jobId: 'look', addresses: [NEWS] });
+    expect(res).toMatchObject({ found: 2, perAccount: [{ accountId: acc.id, found: 2, error: { code: 'SERVER_REJECTED' } }] });
+    expect(h!.eventsOfType('job:progress').filter((e) => e.finished)).toMatchObject([{ jobId: 'look', failed: 1 }]);
+    expect(here(acc.id, 'archive')).toEqual(['A2']);
+    server!.allowCommands();
+    expect(await call('cleanup.searchServer', { jobId: 'look2', addresses: [NEWS] })).toMatchObject({ found: 2, perAccount: [{ found: 2, more: false }] });
+  });
+
   it('Gmail: finds mail in All Mail, moves one copy, and never trusts numbers of a rebuilt All Mail', async () => {
     // For the engine this server is Gmail: All Mail is never synced.
     const gmail = KNOWN_PROVIDERS.find((p) => p.id === 'gmail')!;

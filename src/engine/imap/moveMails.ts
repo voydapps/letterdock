@@ -153,8 +153,13 @@ interface Listed {
   size: number | null;
 }
 
-/** What the mails of the open mailbox look like. `missed`: the server has these, and did not give them out. */
-async function list(c: ImapFlow, accountId: string, range: string, uids: number[] | null): Promise<{ mails: Listed[]; missed: number[]; error?: unknown }> {
+/** What the mails of the open mailbox look like. `missed`: the server has these, and did not give them out; `said`: why. */
+async function list(
+  c: ImapFlow,
+  accountId: string,
+  range: string,
+  uids: number[] | null,
+): Promise<{ mails: Listed[]; missed: number[]; said: CommandFailure | undefined }> {
   let rows: FetchedLike[] | null = null;
   try {
     rows = (await c.fetchAll(range, ID_QUERY, { uid: true })) as unknown as FetchedLike[];
@@ -162,11 +167,13 @@ async function list(c: ImapFlow, accountId: string, range: string, uids: number[
     if (!isRefusal(c, e)) throw e; // else one bad mail is enough for that: ask for smaller parts
   }
   if (!c.usable || !c.mailbox) throw lost();
-  let error: unknown;
+  let said: CommandFailure | undefined;
   let all = uids;
   if (!rows) {
     all ??= await search(c, { uid: range });
-    ({ rows, error } = await fetchEach(c, all, undefined, ID_QUERY));
+    clearCommandFailure(c);
+    ({ rows } = await fetchEach(c, all, undefined, ID_QUERY));
+    said = takeCommandFailure(c);
   } else if (!all && range === '1:*' && rows.length < c.mailbox.exists) all = await search(c, { uid: range });
   const got = new Set(rows.map((m) => m.uid));
   const mails = rows.map((m): Listed => {
@@ -174,7 +181,7 @@ async function list(c: ImapFlow, accountId: string, range: string, uids: number[
     const key = messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject });
     return { uid: m.uid, key, date: r.dateMs, size: r.size };
   });
-  return { mails, missed: (all ?? []).filter((u) => !got.has(u)), error };
+  return { mails, missed: (all ?? []).filter((u) => !got.has(u)), said };
 }
 
 /**
@@ -211,7 +218,7 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
     asked = [...uids];
     range = toSequenceSet(asked);
   }
-  const { mails, missed, error } = asked?.length === 0 ? { mails: [], missed: [] } : await list(c, wanted[0]!.accountId, range, asked);
+  const { mails, missed, said } = asked?.length === 0 ? { mails: [], missed: [], said: undefined } : await list(c, wanted[0]!.accountId, range, asked);
   const byKey = new Map<string, Listed[]>();
   for (const m of [...mails].sort((a, b) => b.uid - a.uid)) {
     if (m.uid < from) continue; // "5:*" always holds the last mail, whatever its number is
@@ -253,7 +260,7 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
     }
   }
   // Nothing at all came, and the server says that this passes: ask again later.
-  if (unsure.size > 0 && mails.length === 0 && error && toAppError(error).retryable) throw error;
+  if (unsure.size > 0 && mails.length === 0 && isTransientRefusal(said)) throw refusal(c, 'request', said);
   return { hits: out, unsure };
 }
 

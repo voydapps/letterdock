@@ -22,10 +22,12 @@ function noteCommandFailure(client: ImapFlow | undefined, entry: unknown): void 
   const err = (entry as { err?: Record<string, unknown> } | null)?.err;
   if (!client || !err || typeof err !== 'object') return;
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  // (For a refused FETCH imapflow leaves the code in the answer as it was read.)
+  const read = (err.response as { attributes?: { section?: { value?: unknown }[] }[] } | undefined)?.attributes?.[0]?.section?.[0]?.value;
   const f: CommandFailure = {
     status: str(err.responseStatus),
     text: str(err.responseText),
-    code: str(err.serverResponseCode),
+    code: str(err.serverResponseCode) ?? str(read),
     command: str(err.executedCommand),
   };
   if (f.status || f.text || f.code) lastFailure.set(client, f);

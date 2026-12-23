@@ -15,8 +15,9 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { fetchEach } from '../imap/badMail';
 import { openUids } from '../imap/findByMessageId';
-import { fetchHeaders, learnContacts, upsertFetched } from '../imap/syncFolder';
+import { learnContacts, upsertFetched } from '../imap/syncFolder';
 import { chunk } from '../imap/syncDiff';
 import { buildMatch, parseQuery, type ParsedQuery } from './queryParser';
 
@@ -362,7 +363,10 @@ export class SearchService {
     }
     const added: number[] = [];
     for (const part of chunk(missing, 100)) {
-      const fetched = await fetchHeaders(c, part);
+      const { rows: fetched, refused, unasked } = await fetchEach(c, part);
+      if (refused.length > 0) {
+        this.ctx.log.warn({ folderId: folder.id, count: refused.length + unasked.length }, 'the server does not give out some mail that a search found');
+      }
       const res = upsertFetched(this.ctx, folder, Number(mb.uidValidity), fetched);
       learnContacts(this.ctx, res.added);
       added.push(...res.added);

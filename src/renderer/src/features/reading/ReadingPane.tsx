@@ -564,7 +564,7 @@ function Toolbar({
         </>
       ) : (
         <>
-          <span className="tsep" />
+          <span className="tsep fold" />
           <button
             type="button"
             className="tbtn fold"

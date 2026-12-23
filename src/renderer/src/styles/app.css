@@ -1271,7 +1271,7 @@ mark {
   container-type: inline-size;
 }
 .sel-bar .hcheck {
-  margin-right: -4px;
+  margin-right: -8px;
 }
 .sel-bar .cntl {
   font-weight: 600;
@@ -1292,7 +1292,8 @@ mark {
 .sel-bar .sel-more {
   display: none;
 }
-@container (max-width: 359px) {
+/* A list narrower than 360px (the query measures inside the bar's 24px of padding). */
+@container (max-width: 335px) {
   .sel-bar .sel-extra {
     display: none;
   }

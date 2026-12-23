@@ -93,7 +93,14 @@ export function StatusBar() {
   const total = useList((s) => s.total);
   const itemCount = useList((s) => s.items.length);
   const grouped = useList((s) => s.grouped);
-  const selectedCount = useList((s) => s.selectedIds.length);
+  // "Select all" past the loaded rows: the number of the whole selection.
+  const selectedCount = useList((s) =>
+    s.all
+      ? s.grouped
+        ? s.all.snap.conversations - s.all.excluded.size
+        : s.all.snap.messages - s.all.excludedMessages
+      : s.selectedIds.length,
+  );
   const ticked = useList((s) => s.boxMode);
   const outbox = useOutbox((s) => s.items);
   const scheduled = useScheduled((s) => s.count);

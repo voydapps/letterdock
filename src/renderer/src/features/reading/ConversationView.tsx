@@ -408,7 +408,7 @@ export function ConversationView({
         </button>
         {row ? (
           <>
-            <span className="tsep" />
+            <span className="tsep fold" />
             <button type="button" className="tbtn fold" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
               <Icon name="folder" size={20} />
               <span className="lbl">Move</span>

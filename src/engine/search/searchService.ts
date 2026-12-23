@@ -15,8 +15,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
-import { fetchedToHeader } from '../imap/parse';
-import { fetchHeaders, learnContacts } from '../imap/syncFolder';
+import { fetchHeaders, learnContacts, upsertFetched } from '../imap/syncFolder';
 import { chunk } from '../imap/syncDiff';
 import { buildMatch, parseQuery, type ParsedQuery } from './queryParser';
 
@@ -332,9 +331,7 @@ export class SearchService {
     const added: number[] = [];
     for (const part of chunk(missing, 100)) {
       const fetched = await fetchHeaders(c, part);
-      const res = this.ctx.messages.upsertHeaders(
-        fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m)),
-      );
+      const res = upsertFetched(this.ctx, folder, fetched);
       learnContacts(this.ctx, res.added);
       added.push(...res.added);
       ids.push(...res.added, ...res.updated);

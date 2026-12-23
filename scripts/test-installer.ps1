@@ -178,6 +178,13 @@ function Get-RunNames {
   if (-not $item) { return '' }
   return (@($item.GetValueNames()) | Sort-Object) -join '|'
 }
+# Electron registers the exe for notifications under HKCU CLSID (value 'Electron Notification Activator').
+function Get-ToastServers {
+  $found = foreach ($k in (Get-ChildItem 'HKCU:\Software\Classes\CLSID' -ErrorAction SilentlyContinue)) {
+    if ([string]$k.GetValue('') -like '*Notification Activator*') { $k.PSChildName }
+  }
+  return (@($found) | Sort-Object) -join '|'
+}
 function Uninstall-Silent {
   # _?= makes the NSIS uninstaller run in place, so -Wait really waits for it.
   $u = Start-Process -FilePath $uninstaller -ArgumentList "/S _?=$installDir" -Wait -PassThru
@@ -189,7 +196,9 @@ Write-Host '== Step 4b: start the installed app'
 $otherApp = '"C:\Program Files\OtherMail\other.exe" "%1"'
 Set-MailtoCommand $otherApp
 $runBefore = Get-RunNames
+$toastBefore = Get-ToastServers
 Test-AppStart
+if ((Get-ToastServers) -ne $toastBefore) { throw 'the test run registered itself for notifications' }
 if ((Get-RegValueOrNull $mailtoCommand '') -ne $otherApp) { throw 'the test run changed the mailto: command' }
 if ((Get-RunNames) -ne $runBefore) { throw 'the test run changed the programs that start at sign-in' }
 

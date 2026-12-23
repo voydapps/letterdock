@@ -40,7 +40,7 @@ export function computeMailtoStatus(i: MailtoStatusInput): { registered: boolean
 }
 
 /**
- * May this run write to the user's Windows profile (mailto: handler, start at sign-in)? Only an installed
+ * May this run write to the user's Windows profile (mailto: handler, start at sign-in, notifications)? Only an installed
  * Letterdock. Never a dev run, and never a packaged run with its own data folder (LETTERDOCK_DATA_DIR):
  * that is a test, often of a build that is deleted afterwards, and the entry would point to nothing.
  */

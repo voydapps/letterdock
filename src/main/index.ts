@@ -75,6 +75,8 @@ app.setPath(
   dataDirOverride ?? join(app.getPath('appData'), app.isPackaged ? APP_NAME : `${APP_NAME}-dev`),
 );
 const registersWithWindows = mayRegisterWithWindows({ isPackaged: app.isPackaged, dataDirOverride });
+// The first notification makes Electron register its exe with Windows (a CLSID key and a Start menu shortcut).
+const notificationsAllowed = !app.isPackaged || registersWithWindows;
 app.setAppUserModelId(resolveAppUserModelId(app.isPackaged));
 
 // Must run before the app is ready. Remote email images load through this scheme (local cache).
@@ -299,7 +301,7 @@ async function boot(): Promise<void> {
         ? void openFromToast({ engine: (channel, payload) => engineRef!.request(channel, payload), openMessage: focusMain }, message)
         : focusMain(),
     show: (t) => {
-      if (!Notification.isSupported()) return;
+      if (!notificationsAllowed || !Notification.isSupported()) return;
       const plain = () => {
         const n = new Notification({ title: t.title, body: t.lines.join('\n'), silent: t.silent, icon: appIconPath() });
         n.on('click', t.onClick);
@@ -335,7 +337,7 @@ async function boot(): Promise<void> {
     },
   });
   // Clicks and button presses on toasts with custom XML (also after a cold start).
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && notificationsAllowed) {
     Notification.handleActivation((details) => {
       void onToastActivation(
         {
@@ -347,7 +349,7 @@ async function boot(): Promise<void> {
           },
           openMessage: (id) => focusMain(id),
           showPlain: (title, body) => {
-            if (Notification.isSupported()) new Notification({ title, body, icon: appIconPath() }).show();
+            if (notificationsAllowed && Notification.isSupported()) new Notification({ title, body, icon: appIconPath() }).show();
           },
         },
         details,

@@ -359,4 +359,20 @@ describe('drafts: local first, server later', () => {
       message: expect.stringContaining('not a valid email address'),
     });
   });
+
+  it('a server draft without a Message-ID: saving keeps its row, and the row reopens with the saved text', async () => {
+    const { h, srv, acc, drafts } = await boot();
+    const raw = rawMessage({ subject: 'No id', messageId: '<x>', from: 'me@example.com' }).replace(/^Message-ID:.*\r\n/im, '');
+    srv.deliver('Drafts', { raw, flags: ['\\Draft', '\\Seen'] });
+    await h.engine.sessions.get(acc.id).syncFolderById(drafts.id);
+    const row = await waitFor('listed', () => h.folderMessages(drafts.id)[0]);
+    const d = await call<ComposeDraft>(h, 'compose.prepare', { mode: 'new', draftMessageId: row.id });
+    await call(h, 'compose.saveDraft', req(d, { subject: 'No id, edited' }));
+    await waitFor('uploaded', () => serverDrafts(srv).some((m) => String(m.raw).includes('No id, edited')));
+    await h.engine.compose.drain();
+    expect(h.folderMessages(drafts.id).map((m) => m.subject)).toEqual(['No id, edited']);
+    // Opening the row again gives the saved text, not a reduced copy of the server draft.
+    const again = await call<ComposeDraft>(h, 'compose.prepare', { mode: 'new', draftMessageId: h.folderMessages(drafts.id)[0]!.id });
+    expect(again.draftId).toBe(d.draftId);
+  });
 });

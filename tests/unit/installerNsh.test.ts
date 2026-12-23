@@ -130,6 +130,7 @@ describe('scripts/test-installer.ps1', () => {
     expect(ps).toContain('HKCU:\\Software\\Classes\\mailto\\shell\\open\\command');
     expect(ps).toContain('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run');
     expect(ps).toContain('the test run changed the mailto: command');
+    expect(ps).toContain('the test run registered itself for notifications');
     expect(ps).toContain('uninstall removed the mailto: command of another app');
     expect(ps).toContain('mailto: command of this install still there after uninstall');
   });

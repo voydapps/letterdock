@@ -80,6 +80,8 @@ const DRAFT_RETRY_MS = 30_000;
 const SENT_CHECK_DELAYS_MS = [0, 15_000, 60_000, 5 * 60_000];
 /** The follow-up work of a sent message failed for a passing reason: try again after this. */
 const FOLLOW_UP_RETRY_MS = 60_000;
+/** The copy in Sent: give up when an account that is online refuses to take it for this long. */
+const COPY_GIVE_UP_MS = 7 * 24 * 3600 * 1000;
 /** A file in the outbox folder that no row points to is deleted when it is older than this. */
 const ORPHAN_FILE_MS = 24 * 3600 * 1000;
 
@@ -573,6 +575,8 @@ export class ComposeService implements DraftsApi {
     for (const o of this.repo.draftsByMessageId(account.id, mine.message_id)) {
       if (o.draft_id !== draftId) this.repo.deleteDraft(o.draft_id);
     }
+    // A draft without a Message-ID (written elsewhere) gets the one of this session: the row is matched by it.
+    if (!row.message_id) this.ctx.messages.setMessageId(row.id, mine.message_id);
     this.repo.upsertDraft({ ...mine, server_folder_id: folder.id, local_message_pk: row.id });
     return draft;
   }
@@ -1639,11 +1643,13 @@ export class ComposeService implements DraftsApi {
       const raw = await readFile(row.raw_path).catch(() => null);
       if (raw) {
         const r = await this.sent.save(account.id, meta.messageId, withBccHeader(raw, meta.req.bcc), o.lookFirst);
-        if (r === 'later') {
-          // Offline: `flush` goes on when the account is back. Online: try again in a while.
-          if (this.online(account.id)) this.schedule(id, this.ctx.now() + FOLLOW_UP_RETRY_MS);
+        // Offline: `flush` goes on when the account is back. Online: try again in a while, but not forever.
+        const online = this.online(account.id);
+        if (r === 'later' && !(online && this.ctx.now() - (row.accepted_at ?? 0) > COPY_GIVE_UP_MS)) {
+          if (online) this.schedule(id, this.ctx.now() + FOLLOW_UP_RETRY_MS);
           return;
         }
+        if (r === 'later') this.ctx.log.warn({ outboxId: id }, 'sent, but no copy could be saved in Sent for days; giving up');
       }
     }
     await this.checkpoint('copied');
@@ -1653,9 +1659,18 @@ export class ComposeService implements DraftsApi {
     await this.dropFiles(meta.req.attachmentTokens);
   }
 
-  /** Everything a sent message changes on this PC, all or nothing. */
+  /**
+   * Everything a sent message changes on this PC, all or nothing. The changes that also live in memory
+   * (the queue of server changes, the contacts index) come last: a rollback does not undo those.
+   */
   private settle(row: OutboxRow, meta: OutboxMeta): void {
     this.ctx.db.transaction(() => {
+      this.repo.updateOutbox(row.id, { state: 'sent', accepted_at: row.accepted_at ?? this.ctx.now(), settled: 1 });
+      const d = this.repo.draft(meta.req.draftId);
+      if (d) this.forgetLocal(d);
+      this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'sent');
+      const source = this.sourceOf(meta);
+      if (source !== null) this.actions.markReplied(source, meta.mode === 'forward' ? 'forwarded' : 'answered');
       // The people we wrote to become the best autocomplete suggestions at once. (The mark keeps the
       // Sent-folder copy that arrives later from being counted a second time.)
       try {
@@ -1663,12 +1678,6 @@ export class ComposeService implements DraftsApi {
       } catch (e) {
         this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'contacts update failed');
       }
-      const source = this.sourceOf(meta);
-      if (source !== null) this.actions.markReplied(source, meta.mode === 'forward' ? 'forwarded' : 'answered');
-      const d = this.repo.draft(meta.req.draftId);
-      if (d) this.forgetLocal(d);
-      this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'sent');
-      this.repo.updateOutbox(row.id, { state: 'sent', accepted_at: row.accepted_at ?? this.ctx.now(), settled: 1 });
     })();
   }
 

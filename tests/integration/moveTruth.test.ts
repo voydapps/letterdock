@@ -440,6 +440,73 @@ describe('nothing is deleted for good by surprise', () => {
   });
 });
 
+describe('Empty Trash next to moves that are not over', () => {
+  const empty = () => call('folders.empty', { folderId: folder('Trash') });
+  const restoredTo = (path: string) => waitFor(`here in ${path}`, () => here(path).includes('Back'));
+
+  it('the move out is only refused for now: the mail is not deleted', async () => {
+    await boot({ folders: { Trash: [mail('Back'), mail('Gone')] } });
+    await offline();
+    await act([idOf('Trash', 'Back')], { type: 'move', destFolderId: folder('INBOX') });
+    await empty();
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000 });
+    await online();
+    for (let i = 0; i < 5; i++) await h!.engine.actions.flush(acc).catch(() => undefined);
+    expect([...on('Trash'), ...on('INBOX')]).toContain('Back');
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Back'], []]);
+    await restoredTo('INBOX');
+  });
+
+  it.each([true, false])('the answer to the move out is lost (UIDPLUS: %s): the mail is in the Inbox once', async (uidPlus) => {
+    await boot({ folders: { Trash: [mail('Back'), mail('Gone')] }, plugins: DEFAULT_PLUGINS.filter((p) => uidPlus || p !== 'UIDPLUS') });
+    await offline();
+    await act([idOf('Trash', 'Back')], { type: 'move', destFolderId: folder('INBOX') });
+    await empty();
+    server!.loseAnswers(['UID MOVE']);
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Back'], []]);
+    await restoredTo('INBOX');
+  });
+
+  it.each<['toast' | 'History', 'offline' | 'online' | 'refused']>([
+    ['toast', 'offline'], ['History', 'offline'], ['toast', 'online'], ['History', 'online'], ['toast', 'refused'], ['History', 'refused'],
+  ])('an undo after Empty Trash is honest (%s, %s)', async (from, how) => {
+    await boot({ inbox: [mail('Back')], folders: { Trash: [mail('Gone')] } });
+    const end = await clean();
+    await sent();
+    expect(on('Trash')).toEqual(['Back', 'Gone']);
+    if (how !== 'online') await offline();
+    await empty();
+    const r = await (from === 'toast'
+      ? undo(end.undoToken).then((u) => u.restored.length)
+      : undoLog((await history())[0]!.id).then((u) => u.restored)
+    ).catch(() => 0);
+    if (how === 'refused') server!.rejectCommands(['UID MOVE']);
+    if (how !== 'online') await online();
+    await sent();
+    const saved = on('INBOX').includes('Back');
+    if (how === 'refused') {
+      expect(saved).toBe(false);
+      if (r === 1) expect(on('Trash')).toEqual(['Back']); // said "restored": then it must not be deleted for good
+    } else expect([r, saved]).toEqual([saved ? 1 : 0, r === 1]);
+  });
+
+  it('mail that was on its way into Trash is deleted with the rest, and an undo of that move does not bring it back by name only', async () => {
+    await boot({ inbox: [mail('Back'), mail('Stays')] });
+    await offline();
+    const { undoToken } = await act([idOf('INBOX', 'Back')], { type: 'delete' });
+    await empty();
+    const r = await undo(undoToken).then((u) => u.restored.length, () => 0);
+    await online();
+    await sent();
+    expect(on('INBOX')).toEqual(r === 1 ? ['Back', 'Stays'] : ['Stays']);
+    expect(on('Trash')).toEqual([]);
+  });
+});
+
 describe('a mail with a move that waits', () => {
   /** The server is there, but it moves nothing for now. */
   const busy = () => server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000 });

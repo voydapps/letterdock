@@ -107,8 +107,8 @@ const word = (n: number) => (n === 1 ? 'message' : 'messages');
 export const countMessages = (n: number) => `${n.toLocaleString('en-US')} ${word(n)}`;
 
 /**
- * What an Undo brought back, saying only what is known. `unsure`: the server did not confirm yet. `where`: the
- * place it was taken from.
+ * What an Undo brought back, saying only what is known. `unsure`: the server did not confirm yet.
+ * `notTrash`: the mail was moved to another folder than Trash (or to several).
  */
 export function restoreWords(r: {
   asked: number;
@@ -116,14 +116,19 @@ export function restoreWords(r: {
   gone?: number;
   later?: number;
   unsure?: number;
-  where?: string;
+  notTrash?: boolean;
 }): string {
   const n = (v: number) => v.toLocaleString('en-US');
   if (r.restored >= r.asked && !r.later && !r.unsure)
     return `${countMessages(r.restored)} restored.`;
+  const place = !r.notTrash
+    ? 'in Trash'
+    : r.gone === 1
+      ? 'where it was moved to'
+      : 'where they were moved to';
   return [
     `${n(r.restored)} of ${n(r.asked)} restored.`,
-    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer ${r.where ?? 'in Trash'}.` : '',
+    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer ${place}.` : '',
     r.later ? `${n(r.later)} can be restored when you are online.` : '',
     r.unsure ? `${n(r.unsure)} could not be checked yet.` : '',
   ]
@@ -291,8 +296,7 @@ function resultOf(o: Outcome): UndoResult | null {
         gone: o.gone,
         later: o.later,
         unsure: o.unsure,
-        where:
-          o.kinds.size === 1 && o.kinds.has('delete') ? 'in Trash' : 'where they were moved to',
+        notTrash: !(o.kinds.size === 1 && o.kinds.has('delete')),
       }),
       partial: true,
     };

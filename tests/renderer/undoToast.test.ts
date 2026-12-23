@@ -153,6 +153,24 @@ describe('one growing toast', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it.each([
+    [1, '1 is no longer where it was moved to.'],
+    [2, '2 are no longer where they were moved to.'],
+  ])('mail that was archived (%i gone)', async (gone, words) => {
+    const t = await setup();
+    await t.push('a-5', 'archive');
+    answer = async () => ({
+      restored: Array.from({ length: 5 - gone }, (_, i) => i),
+      asked: 5,
+      gone,
+      later: 0,
+      unsure: 0,
+    });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe(`${5 - gone} of 5 restored. ${words}`);
+  });
+
   it('an undo that failed for now can be tried again; one that is over cannot', async () => {
     const t = await setup();
     await t.push('a-2', 'archive');

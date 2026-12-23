@@ -266,7 +266,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       await deleted;
     }],
     [2, async () => {
-      const p = pick(['INBOX', 'Projects', TRASH]);
+      const p = pick(['INBOX', 'Projects', 'Shopping', 'Shopping', TRASH]);
       if (!online || !row(p)) return;
       const work = newGapWork();
       const run = gap(p, work).then((a) => say(`(missing mail in ${p}: ${a}, ${work.found} found)`), () => undefined);

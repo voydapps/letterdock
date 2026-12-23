@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.8.0 - 2026-12-23
+## 0.8.0 - 2026-12-24
 <!-- hero: Clean up a sender in one go, select a whole folder, and undo what you did. -->
 ### New
 - "Clean up this sender" moves all mail of a sender to Trash. You see the exact number first. Flagged, pinned and snoozed messages stay, and Sent, Drafts and Spam are never touched. It can also unsubscribe and look for older mail on the server.
@@ -22,6 +22,7 @@
 ### Fixed
 - Deleting a folder no longer deletes mail in it that you have not seen, or that could not be moved out first.
 - If the server refused to move a message out of a folder while you deleted that folder or emptied Trash or Spam, the message could be deleted for good. It now stays.
+- If you took a message out of Trash or Spam, emptied the folder and then moved the message again before the server had caught up, the message could be deleted for good. It is now safe.
 - Pressing Delete twice quickly could delete a message for good instead of moving it to Trash.
 - Empty Trash no longer deletes mail that came in after you pressed it, or that you had just taken out.
 - One change that the mail server refuses for a while no longer holds up all the others.

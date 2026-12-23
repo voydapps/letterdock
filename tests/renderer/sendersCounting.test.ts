@@ -189,6 +189,25 @@ describe('the Senders page while the first count runs', () => {
     expect(useSenders.getState().ticked.size).toBe(1);
   });
 
+  it('keeps the rows still while the mouse or the keyboard is in the list', async () => {
+    COUNT_POLL.ms = 50;
+    await mount(SendersTabPanel);
+    await answer(list(['b@b.example'], 20));
+    const grid = document.querySelector<HTMLElement>('.snd-grid')!;
+    // jsdom has no mouse: the grid is told to answer as a hovered one.
+    const hover = vi.spyOn(grid, 'matches').mockImplementation((q) => q.includes(':hover'));
+    await answer(list(['a@a.example', 'b@b.example'], 40));
+    expect(text()).not.toContain('a@a.example');
+    expect(text()).toContain('Counting your senders... 40%');
+    hover.mockRestore();
+    act(() => grid.querySelector<HTMLElement>('input, button, [tabindex]')!.focus());
+    await answer(list(['a@a.example', 'b@b.example'], 60));
+    expect(text()).not.toContain('a@a.example');
+    act(() => (document.activeElement as HTMLElement).blur());
+    await answer(list(['a@a.example', 'b@b.example'], 80));
+    expect(text()).toContain('a@a.example');
+  });
+
   it('says "No senders yet" when the count ended and there are none', async () => {
     await mount(SendersTabPanel);
     await answer(list([], 0));

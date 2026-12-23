@@ -2092,6 +2092,36 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['One']]);
   });
 
+  it.each(['set', 'taken away'])('the copy in Trash is older than what the user did since (a star that is %s)', async (what) => {
+    await boot({ inbox: [mail('One', { flags: what === 'set' ? [] : ['\\Flagged'] })], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: what === 'set' });
+    await act([idOf('INBOX', 'One')], { type: 'markRead', read: true });
+    await sent();
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    expect(flagsOn('Trash', 'One').filter((f) => f !== '\\Recent').sort()).toEqual(what === 'set' ? ['\\Flagged', '\\Seen'] : ['\\Seen']);
+  });
+
+  it('the server refuses the star on the older copy: the mail is moved all the same', async () => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: true });
+    await sent();
+    server!.rejectNext(['UID STORE'], { times: 1e6, when: (c) => JSON.stringify(c.attributes).includes('\\\\Flagged') });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    expect(here('INBOX')).toEqual([]);
+  });
+
   it('two mails that look the same: each one has its copy', async () => {
     const twin = mail('One');
     await boot({ inbox: [twin, twin], folders: { Trash: [twin] }, plugins: noMove });
@@ -2135,5 +2165,111 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     await act([idOf('INBOX', 'One')], { type: 'delete' });
     await sent();
     expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['One']]);
+  });
+});
+
+describe('what the user put on a mail that has to be read from the server again', () => {
+  const notes = (): unknown[] => h!.engine.ctx.db.prepare("SELECT k FROM kv WHERE k LIKE 'marks_wait%'").pluck().all();
+  const flagList = (path: string, subject: string) =>
+    server!.mailbox(path).messages.filter((m) => subjectOf(m.raw) === subject).flatMap((m) => m.flags.filter((f) => f !== '\\Recent')).sort();
+  const local = (path: string): unknown =>
+    h!.engine.ctx.db.prepare('SELECT flag_flagged, flag_seen, flag_answered, pinned_at, snoozed_until FROM message WHERE folder_id = ? AND subject = ?').raw().get(folder(path), 'One');
+  const until = Date.now() + 86_400_000;
+  /** Offline: One is moved to P, gets the mark there, and P is rebuilt on the server before the move is sent. */
+  const moveIntoRebuilt = async (flags: string[], mark: (id: number) => unknown, o?: HarnessOptions): Promise<void> => {
+    await boot({ inbox: [{ ...mail('One'), flags }], folders: { P: [mail('Old')] } }, o);
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('P') });
+    await mark(idOf('P', 'One'));
+    server!.resetMailbox('P', [mail('Old')]);
+  };
+  const done = async (path: string): Promise<void> => {
+    await waitFor('it is back', () => local(path) !== undefined && notes().length === 0);
+    await sent();
+    await sync(path);
+  };
+  const star = (flagged: boolean) => (id: number) => act([id], { type: 'flag', flagged });
+  /** What, the flags at first, what the user does; then the flags on the server, and what is here. */
+  type Case = [string, string[], (id: number) => unknown, string[], (number | null)[]];
+
+  it.each<Case>([
+    ['a star', [], star(true), ['\\Flagged'], [1, 0, 0, null, null]],
+    ['a star that was taken away', ['\\Flagged'], star(false), [], [0, 0, 0, null, null]],
+    ['read', [], (id: number) => act([id], { type: 'markRead', read: true }), ['\\Seen'], [0, 1, 0, null, null]],
+    ['unread', ['\\Seen'], (id: number) => act([id], { type: 'markRead', read: false }), [], [0, 0, 0, null, null]],
+    ['answered', [], (id: number) => h!.engine.actions.markReplied(id, 'answered'), ['\\Answered'], [0, 0, 1, null, null]],
+    ['a pin', [], (id: number) => void h!.engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id), [], [0, 0, 0, 5, null]],
+    ['a snooze', [], (id: number) => call('snooze.set', { messageIds: [id], until }), [], [0, 0, 0, null, until]],
+  ])('%s waits until the mail is here again', async (_what, flags, mark, onServer, onPc) => {
+    await moveIntoRebuilt(flags, mark);
+    await online();
+    await sent();
+    await done('P');
+    expect([flagList('P', 'One'), local('P')]).toEqual([onServer, onPc]);
+    expect([h!.eventsOfType('action:failed'), h!.eventsOfType('pending:dropped')]).toEqual([[], []]);
+  });
+
+  it('a star that was taken away again before that is not sent', async () => {
+    await moveIntoRebuilt([], async (id) => {
+      await star(true)(id);
+      await star(false)(id);
+    });
+    await online();
+    await sent();
+    await waitFor('it is back', () => here('P').includes('One'));
+    await sent();
+    expect([flagList('P', 'One'), notes()]).toEqual([[], []]);
+  });
+
+  it('the app is closed before the mail could be read', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'letterdock-marks-'));
+    dirs.push(dir);
+    const o = { dbFile: join(dir, 'mail.db'), dataDir: dir, secrets: new Map<string, string>() };
+    await moveIntoRebuilt([], star(true), o);
+    server!.rejectNext(['UID FETCH'], { code: 'UNAVAILABLE', times: 1e6 });
+    await online();
+    await waitFor('it waits', () => notes().length === 1 && count() === 0);
+    await h!.cleanup();
+    server!.allowCommands();
+    h = await createHarness(server!, o);
+    h.engine.start();
+    await ready();
+    await sync('P');
+    await done('P');
+    expect([flagList('P', 'One'), local('P')]).toEqual([['\\Flagged'], [1, 0, 0, null, null]]);
+  });
+
+  it('the mail is gone for good: nothing waits, and nothing is sent', async () => {
+    await moveIntoRebuilt([], star(true));
+    server!.rejectNext(['UID FETCH'], { code: 'UNAVAILABLE', times: 1e6 }); // (it cannot be read yet)
+    await online();
+    await waitFor('it waits', () => notes().length === 1 && count() === 0);
+    server!.mailbox('P').messages.length = 1; // the phone deletes it
+    server!.allowCommands();
+    h!.engine.actions['fetchAgain'](h!.engine.ctx.folders.rowByPath(acc, 'P')!, h!.engine.actions['keptMarks'](`marks_wait:${folder('P')}`)[0]!.mail as never);
+    await waitFor('nothing waits', () => notes().length === 0);
+    await sent();
+    expect([on('P'), here('P')]).toEqual([['Old'], ['Old']]);
+  });
+
+  it.each(['refused', 'done'])('the folder with the mail is deleted here (%s)', async (what) => {
+    await boot({ inbox: [mail('Other')], folders: { P: [mail('One')] } });
+    await offline();
+    const id = idOf('P', 'One');
+    await star(true)(id);
+    await act([id], { type: 'markRead', read: true });
+    h!.engine.actions.markReplied(id, 'answered');
+    h!.engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id);
+    await call('folders.delete', { folderId: folder('P') });
+    if (what === 'refused') server!.rejectNext(['DELETE'], { code: 'NOPERM', times: 1 });
+    await online();
+    await sent();
+    if (what === 'done') {
+      expect([exists('P'), notes()]).toEqual([false, []]);
+      return;
+    }
+    await waitFor('the folder is back', () => h!.engine.ctx.folders.rowByPath(acc, 'P') !== null);
+    await done('P');
+    expect([flagList('P', 'One'), local('P')]).toEqual([['\\Answered', '\\Flagged', '\\Seen'], [1, 1, 1, 5, null]]);
   });
 });

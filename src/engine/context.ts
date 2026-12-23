@@ -179,6 +179,8 @@ export interface PendingOpsApi {
   ): { path: string | null; uid: number | null; uv: number | null; sure: boolean; destPath: string | null; inFlight: boolean } | undefined;
   /** Which of these headers of a folder are mail whose move out of it waits (their uids). A move learns the new number. */
   leaving?(accountId: string, folderId: number, uv: number, rows: readonly HeaderInput[]): Set<number>;
+  /** Mail of this folder was stored: is there some that had to be read again, and what the user put on it still waits? */
+  mailStored?(folder: FolderRow): void;
   /** These folders are gone from the server; their rows are about to be removed. */
   foldersGone?(accountId: string, folders: FolderRow[]): void;
 }

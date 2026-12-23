@@ -8,8 +8,10 @@
 //   - a pin, a star and a snooze stay with mail that the user did not move;
 //   - without MOVE, when the server never lets us delete the first one: Delete again and again makes one copy.
 import { afterEach, expect, it } from 'vitest';
+import type { MessageRow } from '../../src/engine/db/repos/messageRepo';
 import { gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
 import type { GapHost } from '../../src/engine/imap/gapRunner';
+import { rowKey } from '../../src/engine/messages/identity';
 import type { ApplyActionRes, CleanupLogRes, SelectionSnapshot, UndoRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
@@ -178,14 +180,17 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   // ---------- what the user puts on a mail ----------
   const until = Date.now() + 86_400_000;
   const marks = new Map<string, { pin?: true; sleep?: true }>();
-  /** Starred here. */
-  const starred = new Set<string>();
-  /**
-   * It is not known here if these end with a star: the phone changed it too, or the mail was on its way (when its new
-   * folder is rebuilt just then, it is read from the server again, and a star that waits is dropped), or its folder is
-   * deleted (the same, when the server does not do it and the folder comes back).
-   */
-  const anyStar = new Set<string>();
+  /** The phone changed the star just when ours was on the wire: it is not known which one was last. */
+  const bothAtOnce = new Set<string>();
+  /** Our star waits (in the queue, or until its mail is read again): it is sent later, so it wins against the phone. */
+  const starWaits = (name: string): boolean => {
+    const ours = engine.actions.queue.forAccount(acc).filter((o) => o.kind === 'flag' && o.p.key === keyOf(name));
+    if (ours.some((o) => o.inFlight)) bothAtOnce.add(name);
+    const notes = engine.ctx.db.prepare("SELECT v FROM kv WHERE k LIKE 'marks_wait%'").pluck().all() as string[];
+    return ours.length > 0 || notes.some((v) => v.includes(JSON.stringify(keyOf(name))));
+  };
+  const keys = new Map((engine.ctx.db.prepare('SELECT * FROM message').all() as MessageRow[]).map((r) => [r.subject, rowKey(r)]));
+  const keyOf = (name: string) => keys.get(name)!;
   const asleep = (id: number) => engine.ctx.messages.row(id)?.snoozed_until != null;
   const mark = async () => {
     const list = visible();
@@ -199,8 +204,6 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const flagged = engine.ctx.messages.row(m.id)!.flag_flagged === 0;
       if (flagged === flags.has('\\Flagged')) return; // (the phone was faster)
       say(`${flagged ? 'star' : 'no star'} ${m.name}`);
-      starred.add(m.name);
-      if (engine.ctx.messages.row(m.id)!.uid <= 0) anyStar.add(m.name);
       if (flagged) flags.add('\\Flagged');
       else flags.delete('\\Flagged');
       await call('messages.apply', { messageIds: [m.id], action: { type: 'flag', flagged } });
@@ -280,17 +283,18 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const flag = pick(['\\Flagged', '\\Flagged', '\\Answered']);
       const { flags } = mails.get(m.name)!;
       const add = !flags.has(flag);
-      if (starred.has(m.name) && flag === '\\Flagged') anyStar.add(m.name);
+      const oursWins = flag === '\\Flagged' && starWaits(m.name);
       // Without MOVE a mail can be in two folders for a while, and then the flag is only on one of the two.
       if (kind === 'noMove' && whereOnServer(m.name).length > 1) twoOfIt.add(m.name);
-      if (add) flags.add(flag);
+      if (oursWins) say('(ours is sent later)');
+      else if (add) flags.add(flag);
       else flags.delete(flag);
       say(`phone ${add ? 'sets' : 'takes'} ${flag} ${m.name}`);
       for (const x of all ? paths() : [p]) {
         const box = srv.mailbox(x) as unknown as { HIGHESTMODSEQ?: number; messages: { raw: unknown; flags: string[]; MODSEQ?: number }[] };
         for (const c of box.messages) {
           if (nameIn(c.raw) !== m.name) continue;
-          c.flags = add ? [...c.flags, flag] : c.flags.filter((f) => f !== flag);
+          c.flags = [...c.flags.filter((f) => f !== flag), ...(add ? [flag] : [])];
           c.MODSEQ = box.HIGHESTMODSEQ = (box.HIGHESTMODSEQ ?? 1) + 1;
         }
       }
@@ -351,7 +355,6 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
         const mail = mails.get(m.subject)!;
         mail.chosen = true;
         mail.at = null;
-        anyStar.add(m.subject);
       }
       let name = 'Shopping';
       if (rnd() < 0.5) {
@@ -425,6 +428,12 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       expect(show((p) => rows(p).map((m) => m.subject))).toEqual(show((p) => on(p).map((m) => m.name)));
     });
 
+    // A star that waited until its mail was read again goes out now.
+    await waitFor('queue empty again', async () => {
+      await engine.actions.flush(acc);
+      return engine.actions.count(acc) === 0;
+    });
+
     // Nothing is missing here, and the check for missing mail brings no second copy.
     for (const p of paths()) {
       if (p === all || !row(p) || row(p)!.uidnext === null) continue;
@@ -449,7 +458,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       }
       if (m.at !== null && !refuses && !keepsFirst && !m.mayDie && !twoOfIt.has(name)) expect([name, at]).toEqual([name, [m.at]]);
       if (copies[0] && !twoOfIt.has(name)) {
-        const known = (f: string) => f === '\\Answered' || (f === '\\Flagged' && !anyStar.has(name));
+        const known = (f: string) => f === '\\Answered' || (f === '\\Flagged' && !bothAtOnce.has(name));
         expect([name, [...copies[0].flags].filter(known).sort()]).toEqual([name, [...m.flags].filter(known).sort()]);
       }
     }

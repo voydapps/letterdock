@@ -51,6 +51,7 @@ import {
   type MovePayload,
   type PendingOp,
   type RepliedOp,
+  type WaitingMark,
 } from './pendingQueue';
 
 const UNDO_KEEP_MS = UNDO_WINDOW_MS + 30_000;
@@ -251,6 +252,11 @@ interface Spot<O> {
 }
 
 /** What tells this mail from another one on the server. */
+const marksOf = (folderId: FolderId): string => `marks_wait:${folderId}`;
+const marksAt = (accountId: string, path: string): string => `marks_wait_at:${accountId}:${path}`;
+/** Mail that did not come back in this time does not come back. */
+const KEEP_MARKS_MS = 30 * 86_400_000;
+
 function mailId(row: MessageRow): MailId {
   return { accountId: row.account_id, ...remember(row), subject: row.subject };
 }
@@ -293,6 +299,8 @@ export class ActionService implements PendingOpsApi {
     this.folderOps = new FolderOps(ctx, sessions, this.queue, {
       withRetry: (fn) => this.withRetry(fn),
       leaveFolder: (f) => this.leaveFolder(f),
+      takeMarks: (f) => this.takeMarks(f),
+      keepMarks: (a, path, marks) => (marks ? this.keepMarks(marksAt(a, path), marks) : writeNote(ctx.db, marksAt(a, path), null)),
       requireOk: (c, r, w) => this.requireOk(c as ImapFlow, r, w),
       kick: (a) => this.kick(a),
       later: (ops, err) => this.later(ops, err),
@@ -748,7 +756,7 @@ export class ActionService implements PendingOpsApi {
     this.showCopies(op.p, touched);
     this.queue.remove(op);
     if (op.p.after !== undefined) this.ctx.messages.relocate(row.id, src.id, -row.id); // the one in front goes on
-    else this.placeAt(row, src, op.p.origUid, op.p.srcUv, removed);
+    else this.placeAt(row, src, op.p.origUid, op.p.srcUv, removed, op.p.marks);
     this.showAgain(row);
   }
 
@@ -756,9 +764,9 @@ export class ActionService implements PendingOpsApi {
    * Put a row into a folder. The one place that gives a row the number of a mail on the server: `uid` counts only
    * together with the UIDVALIDITY it was read with (`uv`). When it is not known, or the folder was rebuilt since,
    * the row takes the place of the same mail if a sync brought it already; else the row goes, and the mail is read
-   * from the server again.
+   * from the server again, and gets what the user put on it (`marks`: the pin and the snooze it had in this folder).
    */
-  private placeAt(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[]): void {
+  private placeAt(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[], marks?: MovePayload['marks']): void {
     const known = this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
     const valid = known === uv || known === null;
     // The first mail in a folder without a sync (a new one, or one that is never synced): from now on the numbers of
@@ -768,6 +776,7 @@ export class ActionService implements PendingOpsApi {
     }
     const at = uid !== null && valid ? uid : this.sameMailIn(folder.id, row);
     if (at === null) {
+      this.keepMarks(marksOf(folder.id), this.marksOn(row, marks));
       this.ctx.messages.deleteById(row.id);
       removed.push(row.id);
       this.fetchAgain(folder, mailId(row));
@@ -817,6 +826,94 @@ export class ActionService implements PendingOpsApi {
     this.fetchAgain(dest, { accountId: dest.account_id, mid: p.mid, key: p.key, date: p.date, size: p.size });
   }
 
+  // ---------- what the user put on a mail whose row is gone for the moment ----------
+
+  /** Take it over: waiting changes leave the queue (nothing could find their mail). */
+  private marksOn(row: MessageRow, was?: MovePayload['marks']): WaitingMark[] {
+    const mail = remember(row);
+    const changes = this.queue.flagChanges(row.account_id, row.id, mail);
+    this.queue.removeMany(changes.filter((o) => !o.inFlight));
+    const out = changes.map((o): WaitingMark => (o.kind === 'flag' ? { mail, col: o.p.col, value: o.p.value } : { mail, flag: o.p.flag }));
+    const [pinnedAt, snoozedUntil] = [row.pinned_at ?? was?.pinnedAt ?? null, row.snoozed_until ?? was?.snoozedUntil ?? null];
+    if (pinnedAt !== null || snoozedUntil !== null) out.push({ mail, pinnedAt, snoozedUntil });
+    return out;
+  }
+
+  private takeMarks(folder: FolderRow): WaitingMark[] {
+    const ids = new Set(this.ctx.db.prepare('SELECT id FROM message WHERE folder_id = ? AND (pinned_at IS NOT NULL OR snoozed_until IS NOT NULL)').pluck().all(folder.id) as number[]);
+    for (const o of this.queue.forAccount(folder.account_id)) if (o.kind === 'flag' || o.kind === 'replied') ids.add(o.p.msgId);
+    return [...ids]
+      .map((id) => this.ctx.messages.row(id))
+      .flatMap((r) => (r?.folder_id === folder.id ? this.marksOn(r) : []));
+  }
+
+  private keepMarks(note: string, marks: readonly WaitingMark[]): void {
+    if (marks.length === 0) return;
+    const at = this.ctx.now();
+    writeNote(this.ctx.db, note, { list: [...this.keptMarks(note), ...marks.map((m) => ({ ...m, at }))] });
+  }
+
+  private keptMarks(note: string): (WaitingMark & { at: number })[] {
+    const list = readNote<{ list: (WaitingMark & { at: number })[] }>(this.ctx.db, note)?.list ?? [];
+    return list.filter((m) => this.ctx.now() - m.at < KEEP_MARKS_MS);
+  }
+
+  /** Runs in the transaction that stored the mail. */
+  mailStored(folder: FolderRow): void {
+    for (const note of [marksOf(folder.id), marksAt(folder.account_id, this.serverPath(folder))]) {
+      const list = this.keptMarks(note);
+      if (list.length === 0) continue;
+      const updated = new Set<MessageId>();
+      const left = list.filter((m) => {
+        const row = this.rowsLike(folder.id, m.mail).find((r) => r.uid > 0);
+        if (!row) return true;
+        if (this.setAgain(row, m)) updated.add(row.id);
+        return false;
+      });
+      if (left.length === list.length) continue;
+      writeNote(this.ctx.db, note, left.length > 0 ? { list: left } : null);
+      if (updated.size === 0) continue;
+      this.ctx.folders.recomputeCounts(folder.id);
+      setImmediate(() => {
+        if (this.stopped) return;
+        this.ctx.hub.changed({ folderIds: [folder.id], updated: [...updated] });
+        if (list.some((m) => 'snoozedUntil' in m)) this.onSnoozeRestored?.();
+        this.kick(folder.account_id);
+      });
+    }
+  }
+
+  /** Not when the server has it already, or when the user changed it again. */
+  private setAgain(row: MessageRow, m: WaitingMark): boolean {
+    const mail = remember(row);
+    if ('pinnedAt' in m) {
+      if (row.pinned_at !== null || row.snoozed_until !== null) return false;
+      const until = m.snoozedUntil !== null && m.snoozedUntil > this.ctx.now() ? m.snoozedUntil : null;
+      this.ctx.messages.setMarks(row.id, m.pinnedAt, until);
+      return true;
+    }
+    const waiting = this.queue.flagChanges(row.account_id, row.id, mail);
+    const id = { msgId: row.id, ...mail, folderId: row.folder_id };
+    if ('col' in m) {
+      if (row[m.col] === (m.value ? 1 : 0) || waiting.some((o) => o.kind === 'flag' && o.p.col === m.col)) return false;
+      this.ctx.messages.setFlagColumn([row.id], m.col, m.value);
+      this.queue.addFlag(row.account_id, { ...id, col: m.col, value: m.value, prev: !m.value });
+      return true;
+    }
+    const col = m.flag === '\\Answered' ? 'flag_answered' : 'flag_forwarded';
+    if (row[col] === 1) return false;
+    this.ctx.messages.setFlagColumn([row.id], col, true);
+    this.queue.addRaw(row.account_id, 'replied', { ...id, flag: m.flag });
+    return true;
+  }
+
+  /** The server has none of these: they are gone for good. */
+  private forgetMarks(folderId: FolderId, mails: readonly MailId[]): void {
+    const list = this.keptMarks(marksOf(folderId));
+    const left = list.filter((m) => !mails.some((x) => sameMail(x, m.mail)));
+    if (left.length < list.length) writeNote(this.ctx.db, marksOf(folderId), left.length > 0 ? { list: left } : null);
+  }
+
   /** Mail to read from the server again, by folder. */
   private toFetch = new Map<FolderId, { accountId: string; mails: MailId[] }>();
 
@@ -852,7 +949,9 @@ export class ActionService implements PendingOpsApi {
         .then(async () => {
           const folder = this.ctx.folders.row(folderId);
           const missing = folder ? mails.filter((m) => this.rowsLike(folder.id, m).length === 0) : [];
-          if (folder && missing.length > 0) await session.run('sync', (c) => fetchMails(this.ctx, c, folder, missing));
+          if (!folder || missing.length === 0) return;
+          const { unsure, alike } = await session.run('sync', (c) => fetchMails(this.ctx, c, folder, missing));
+          this.forgetMarks(folderId, missing.filter((m) => !unsure.has(m) && !alike.has(m) && this.rowsLike(folderId, m).length === 0));
         })
         .catch((e) => {
           this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'reading moved mail again failed');
@@ -1888,7 +1987,9 @@ export class ActionService implements PendingOpsApi {
 
         // Still where it was.
         if (out.is !== 'home') continue;
-        if (op.p.srcPath !== undefined) this.folderOps.keepFolder(accountId, op.p.srcPath);
+        // (Its folder is not here now: what the user put on the mail comes back with it.)
+        const marks = !next && row && !src ? this.marksOn(row, op.p.marks) : [];
+        if (op.p.srcPath !== undefined) this.folderOps.keepFolder(accountId, op.p.srcPath, marks);
         const there = out.why === 'refused' && out.copied && dest ? out.error : null;
         if (there && dest) {
           this.fetchAgain(dest, { accountId, mid: op.p.mid, key: op.p.key, date: op.p.date, size: op.p.size });
@@ -1930,7 +2031,7 @@ export class ActionService implements PendingOpsApi {
           continue;
         }
         if (out.why === 'flagged') this.ctx.messages.setFlagColumn([row.id], 'flag_flagged', true);
-        this.placeAt(row, src, out.uid, srcUv, removed);
+        this.placeAt(row, src, out.uid, srcUv, removed, op.p.marks);
         this.markAgain(row, op.p);
         this.showAgain(row);
         updated.push(row.id);

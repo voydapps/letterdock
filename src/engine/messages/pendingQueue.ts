@@ -128,7 +128,16 @@ export interface FolderDeletePayload {
   } | null;
   /** A mail that should have left the folder is still in it: do not delete. */
   keep?: true;
+  /** What the user had put on mail in it, for when the server does not delete it. */
+  marks?: WaitingMark[];
 }
+
+/** Something that the user put on a mail whose row is gone for the moment. It is set when the mail is stored again. */
+export type WaitingMark = { mail: Remembered } & (
+  | { col: FlagColumn; value: boolean }
+  | { flag: RepliedPayload['flag'] }
+  | { pinnedAt: number | null; snoozedUntil: number | null }
+);
 
 /** Delete every message of a folder (Trash / Junk). The local rows are hidden until it ran. */
 export interface FolderEmptyPayload {
@@ -383,6 +392,11 @@ export class PendingQueue {
   /** The move that waits for the result of this one. */
   behind(op: MoveOp): MoveOp | undefined {
     return this.moves(op.accountId, op.p.msgId).find((o) => o.p.after === op.id);
+  }
+
+  /** The star, read and "answered" changes of this message that are not over yet. */
+  flagChanges(accountId: string, msgId: number, who: Remembered): (FlagOp | RepliedOp)[] {
+    return this.about(accountId, msgId).filter((o): o is FlagOp | RepliedOp => (o.kind === 'flag' || o.kind === 'replied') && sameMail(o.p, who));
   }
 
   /** Waiting changes of one kind about this message. */

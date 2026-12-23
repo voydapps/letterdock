@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ImapFlow } from 'imapflow';
 import { gapCheckDue, gapStep, newGapWork } from '../../src/engine/imap/gapCheck';
-import { fetchedToHeader } from '../../src/engine/imap/parse';
+import { fetchedToHeader, wholeMails } from '../../src/engine/imap/parse';
 import { setupSync, type FakeImap } from '../fakes/fakeImapClient';
 
 /** Runs until it works; returns the number of tries. */
@@ -164,4 +164,14 @@ it('two pinned mails that look the same: each keeps its own row and pin when the
   expect(s.ctx.messages.idAt(s.folder().id, 5)).toBe(s.pins[0]);
   expect(s.ctx.messages.idAt(s.folder().id, 9)).toBe(s.pins[1]);
   expect(pinned(s)).toEqual(['twin', 'twin']);
+});
+
+describe('new flags in the middle of the answer to a FETCH', () => {
+  it('are not a mail without a subject, and count when they came last', () => {
+    const mail = (uid: number, flags: string[]) => ({ uid, flags: new Set(flags), envelope: { subject: `Mail ${uid}` }, size: 5 });
+    const only = (uid: number, flags: string[]) => ({ uid, flags: new Set(flags) });
+    expect(wholeMails([mail(1, []), mail(2, [])])).toEqual([mail(1, []), mail(2, [])]);
+    // Behind its mail, in front of it, and for a mail that is not in the answer.
+    expect(wholeMails([mail(1, []), only(1, ['\\Flagged']), only(2, ['\\Seen']), mail(2, []), only(3, [])])).toEqual([mail(1, ['\\Flagged']), mail(2, [])]);
+  });
 });

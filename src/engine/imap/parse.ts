@@ -201,3 +201,14 @@ export function fetchedToHeader(accountId: string, folderId: number, m: FetchedL
     hasList: hasListUnsubscribe(m.headers),
   };
 }
+
+/**
+ * The answers to a FETCH of headers. When a flag changes at that moment, the server sends the new flags of that mail in
+ * between, and nothing else of it: that is not a mail without a subject. (The flags that came last are the right ones.)
+ */
+export function wholeMails(rows: readonly FetchedLike[]): FetchedLike[] {
+  const isWhole = (m: FetchedLike): boolean => m.envelope !== undefined || m.internalDate !== undefined || m.size !== undefined;
+  if (rows.every(isWhole)) return [...rows];
+  const flags = new Map(rows.filter((m) => m.flags).map((m) => [m.uid, m.flags]));
+  return rows.filter(isWhole).map((m) => (m.flags ? { ...m, flags: flags.get(m.uid) } : m));
+}

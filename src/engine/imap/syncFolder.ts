@@ -5,7 +5,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { withoutLeaving } from './leaving';
 import { fillSnippets } from './snippets';
-import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
+import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike, wholeMails } from './parse';
 import { fetchEach, fetchWary, isRefusal, Tries } from './badMail';
 import { noteGaps, wantMail } from './gapCheck';
 import { dropWaits, dueWaits, MAX_WAITS, noteArrived, noteWaits, stuckFor } from './newMail';
@@ -51,7 +51,7 @@ export async function fetchHeaders(client: ImapFlow, uids: number[], query: Fetc
   if (uids.length === 0) return [];
   const rows = await client.fetchAll(toSequenceSet(uids), query, { uid: true });
   stillConnected(client);
-  return rows as unknown as FetchedLike[];
+  return wholeMails(rows as unknown as FetchedLike[]);
 }
 
 /** Fill list snippets for freshly added rows (bounded peek; never fails the sync). */
@@ -101,6 +101,7 @@ export function upsertFetched(
     );
     const late = noteArrived(ctx, folder.id, fetched.map((m) => m.uid), ids.added, fresh);
     if (late.length > 0) ctx.senders?.foundLate(folder, late, true);
+    if (ids.added.length > 0) ctx.pendingOps?.mailStored?.(folder);
     return ids;
   })();
   if (folder.role === 'drafts' && ctx.drafts && r.added.length > 0) {
@@ -332,7 +333,7 @@ async function incrementalSync(
   async function fetchFrom(from: number): Promise<void> {
     let rows: FetchedLike[] | null = null;
     try {
-      rows = (await client.fetchAll(`${from}:*`, HEADER_QUERY, { uid: true })) as unknown as FetchedLike[];
+      rows = wholeMails((await client.fetchAll(`${from}:*`, HEADER_QUERY, { uid: true })) as unknown as FetchedLike[]);
     } catch (e) {
       if (!isRefusal(client, e)) throw e;
     }

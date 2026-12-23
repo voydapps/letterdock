@@ -15,7 +15,7 @@ import type { Logger } from '../logger';
 import { clearCommandFailure, takeCommandFailure, type CommandFailure } from './connectionPool';
 import { fetchEach, isRefusal } from './badMail';
 import { isTransientRefusal } from './errors';
-import { fetchedToHeader, type FetchedLike } from './parse';
+import { fetchedToHeader, type FetchedLike, wholeMails } from './parse';
 import { chunk, toSequenceSet } from './syncDiff';
 
 /** What tells one mail from another on the server. */
@@ -180,7 +180,7 @@ async function list(
 ): Promise<{ mails: Listed[]; missed: number[]; said: CommandFailure | undefined }> {
   let rows: FetchedLike[] | null = null;
   try {
-    rows = (await c.fetchAll(range, ID_QUERY, { uid: true })) as unknown as FetchedLike[];
+    rows = wholeMails((await c.fetchAll(range, ID_QUERY, { uid: true })) as unknown as FetchedLike[]);
   } catch (e) {
     if (!isRefusal(c, e)) throw e; // else one bad mail is enough for that: ask for smaller parts
   }
@@ -390,7 +390,10 @@ export async function moveMails<T extends MoveItem>(
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
     const rest = twice.filter((i) => !flagged.has(i));
-    if (rest.length > 0) await remove(rest, (i) => found.hits.get(i)!.uid);
+    if (rest.length > 0) {
+      await bringFlags(rest, (i) => found.hits.get(i)!.uid);
+      await remove(rest, (i) => found.hits.get(i)!.uid);
+    }
   }
   if (!src || open().length === 0) return res;
 
@@ -458,6 +461,29 @@ export async function moveMails<T extends MoveItem>(
       for (const u of await search(c, { uid: toSequenceSet(part), flagged: true })) uids.add(u);
     }
     return new Set(hold.filter((i) => uids.has(at.get(i)!)));
+  }
+
+  /** The first mail goes, and the copy was made before: a star and the like that changed since is only on the first. */
+  async function bringFlags(items: readonly T[], copyOf: (i: T) => number): Promise<void> {
+    const flagsAt = async (uids: number[]): Promise<Map<number, Set<string>>> => {
+      const out = new Map<number, Set<string>>();
+      for (const part of chunk(uids, BATCH)) {
+        for (const m of await c.fetchAll(toSequenceSet(part), { uid: true, flags: true }, { uid: true })) if (m.flags) out.set(m.uid, m.flags);
+      }
+      if (!c.usable || !c.mailbox) throw lost();
+      return out;
+    };
+    const first = await flagsAt(items.map((i) => at.get(i)!));
+    if (!(await openBox(c, o.to))) return void (await openBox(c, o.from));
+    const copies = await flagsAt(items.map(copyOf));
+    for (const flag of ['\\Flagged', '\\Seen', '\\Answered', '$Forwarded']) {
+      const differ = (has: boolean): number[] =>
+        items.filter((i) => first.get(at.get(i)!)?.has(flag) === has && copies.get(copyOf(i))?.has(flag) === !has).map(copyOf);
+      for (const part of chunk(differ(true), BATCH)) await c.messageFlagsAdd(toSequenceSet(part), [flag], { uid: true });
+      for (const part of chunk(differ(false), BATCH)) await c.messageFlagsRemove(toSequenceSet(part), [flag], { uid: true });
+    }
+    if (!c.usable) throw lost();
+    await openBox(c, o.from);
   }
 
   function no(i: T, e: AppException): MoveOutcome {

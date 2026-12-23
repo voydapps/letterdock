@@ -32,6 +32,7 @@ import {
   type FolderRenameOp,
   type KnownMail,
   type PendingQueue,
+  type WaitingMark,
 } from '../messages/pendingQueue';
 
 export type FolderOutcome = 'done' | 'stalled';
@@ -41,6 +42,10 @@ export interface FolderOpsHost {
   withRetry<T>(fn: () => Promise<T>): Promise<T>;
   /** The folder is going away: put mail back that is on its way into it, and let moves out of it remember the path. */
   leaveFolder(folder: FolderRow): FolderId | null;
+  /** The mail of this folder is about to be removed here: what the user put on it. Waiting changes leave the queue. */
+  takeMarks(folder: FolderRow): WaitingMark[];
+  /** The folder with this path comes back: its mail gets these. Null: it is gone for good. */
+  keepMarks(accountId: string, path: string, marks: readonly WaitingMark[] | null): void;
   /** Keep this change for later: 'done' = go on with the others, 'stalled' = everything waits. */
   later(ops: readonly FolderOp[], err: AppError): FolderOutcome;
   /** `requireOk` of the action service: a `false` answer from imapflow becomes an error. */
@@ -362,7 +367,8 @@ export class FolderOps {
         : next === null
           ? { uv, next: 1, known: known(1), here: { from: 1, uids: '' } }
           : { uv, next, known: known(next), here: knownMail(this.ctx, row, this.ctx.accounts.get(accountId)?.syncDays ?? 0) };
-      this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter, seen });
+      const marks = this.host.takeMarks(row);
+      this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter, seen, ...(marks.length > 0 ? { marks } : {}) });
       this.removeLocal(row);
     });
     this.changed(accountId);
@@ -617,7 +623,10 @@ export class FolderOps {
       }
       case 'folderDelete':
         this.errors.set(`del:${accountId}:${op.p.path}`, err);
-        this.finish(op);
+        this.queue.atomic(() => {
+          this.host.keepMarks(accountId, op.p.path, op.p.marks ?? []);
+          this.finish(op);
+        });
         // The folder is still on the server, with all its mail.
         this.rediscover(accountId, op.p);
         this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.details === NOT_EMPTY.details ? 'notEmpty' : err.details === NOT_CHECKED.details ? 'notChecked' : 'refused');
@@ -743,14 +752,18 @@ export class FolderOps {
     return 'done';
   }
 
-  /** A mail could not leave this folder (`path`: on the server now): when its delete runs, nothing is deleted. */
-  keepFolder(accountId: string, path: string): void {
+  /**
+   * A mail could not leave this folder (`path`: on the server now): when its delete runs, nothing is deleted. `marks`:
+   * of that mail.
+   */
+  keepFolder(accountId: string, path: string, marks: readonly WaitingMark[] = []): void {
     for (const o of this.queue.folderOps(accountId)) {
       if (o.kind === 'folderRename') path = renamed(path, o.p.fromPath, o.p.toPath, this.delimiterFor(accountId));
-      if (o.kind !== 'folderDelete' || o.inFlight || o.p.keep) continue;
+      if (o.kind !== 'folderDelete' || o.inFlight || (o.p.keep && marks.length === 0)) continue;
       const below = o.p.delimiter ? o.p.path + o.p.delimiter : null;
       if (o.p.path !== path && !(below && path.startsWith(below))) continue;
-      o.p = { ...o.p, keep: true };
+      const mine = o.p.path === path ? [...(o.p.marks ?? []), ...marks] : (o.p.marks ?? []);
+      o.p = { ...o.p, keep: true, ...(mine.length > 0 ? { marks: mine } : {}) };
       this.queue.persistPayload(o);
     }
   }
@@ -793,6 +806,7 @@ export class FolderOps {
         await c.mailboxDelete(path);
       }),
     );
+    this.host.keepMarks(accountId, path, null);
     this.finish(op);
     this.rediscover(accountId);
     return 'done';

@@ -2,6 +2,7 @@ import { Checkbox, Radio } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useUi } from '../../store/ui';
 import { useThemeState } from '../../lib/hooks';
+import { accentVars } from '../../lib/accent';
 import { Setting, useSetting } from './common';
 
 // ---------- Appearance ----------
@@ -24,6 +25,18 @@ export function Appearance() {
           <Radio name="theme" checked={settings.theme === 'light'} onChange={() => void set({ theme: 'light' })} label="Light" />
           <Radio name="theme" checked={settings.theme === 'dark'} onChange={() => void set({ theme: 'dark' })} label="Dark" />
         </div>
+      </Setting>
+      <Setting id="accent">
+        <Checkbox
+          checked={settings.useWindowsAccent}
+          label="Use Windows accent colour"
+          onChange={(v) => void set({ useWindowsAccent: v })}
+        />
+        {settings.useWindowsAccent && settings.windowsAccent && !accentVars(settings.windowsAccent, dark) ? (
+          <p className="hint indent" role="status">
+            Your Windows colour is hard to read in this theme, so Letterdock keeps its blue.
+          </p>
+        ) : null}
       </Setting>
       <h2>WINDOW</h2>
       <Setting id="status-bar">

@@ -1483,6 +1483,10 @@ export interface AppSettings {
   theme: 'system' | 'light' | 'dark';
   /** How big mail looks when it is read. Default 14. The list, compose, sending and printing do not change. */
   mailTextSize: MailTextSize;
+  /** Buttons, links and the selection take the Windows accent colour. Default false. */
+  useWindowsAccent: boolean;
+  /** Not stored: the Windows accent colour ('#rrggbb'), sent only while `useWindowsAccent` is on. */
+  windowsAccent?: string;
   startMinimizedToTray: boolean;
   closeToTray: boolean;
   launchAtLogin: boolean;

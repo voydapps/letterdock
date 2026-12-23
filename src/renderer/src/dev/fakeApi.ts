@@ -332,6 +332,8 @@ const settings: AppSettings = {
   afterRemove: 'stay',
   offerCleanup: true,
   mailTextSize: 14,
+  useWindowsAccent: false,
+  windowsAccent: `#${new URLSearchParams(location.search).get('accent') ?? '8e24aa'}`,
   remoteImages: 'block',
   theme: 'system',
   startMinimizedToTray: false,

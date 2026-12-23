@@ -15,6 +15,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
 } from 'electron';
 import type { Account, AppEvent, AppSettings, PrepareComposeReq } from '../shared/ipc';
 import type { EngineInit } from '../shared/internal';
@@ -47,7 +48,7 @@ import { createLogger, type Logger } from './logger';
 import { Notifier } from './notifications';
 import { buildToastXml } from './toast';
 import { resolveToastIcons, toastIconsDir } from './toastIcons';
-import { WindowsMode, toastIsDark } from './windowsTheme';
+import { WindowsMode, accentHex, toastIsDark } from './windowsTheme';
 import { onToastActivation, openFromToast } from './toastActions';
 import { MicrosoftOAuth } from './oauth/microsoft';
 import { OAuthService } from './oauth/service';
@@ -289,6 +290,19 @@ async function boot(): Promise<void> {
     w.focus();
     if (messageId !== undefined) send({ type: 'ui:openMessage', messageId });
   };
+  // "Use Windows accent colour": every window hears about a new colour with the settings.
+  settings.accent = () => {
+    try {
+      return accentHex(systemPreferences.getAccentColor());
+    } catch {
+      return undefined;
+    }
+  };
+  if (process.platform === 'win32') {
+    systemPreferences.on('accent-color-changed', () => {
+      if (settings.get().useWindowsAccent) applySettingsChange({ useWindowsAccent: true });
+    });
+  }
   // Toast icons follow the Windows mode, not Letterdock's Theme setting.
   const windowsMode = new WindowsMode();
   if (process.platform === 'win32') {

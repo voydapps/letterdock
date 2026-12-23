@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   offerCleanup: true,
   theme: 'system',
   mailTextSize: 14,
+  useWindowsAccent: false,
   startMinimizedToTray: false,
   closeToTray: false,
   launchAtLogin: false,
@@ -164,8 +165,14 @@ export class SettingsStore {
     }
   }
 
+  /** Reads the Windows accent colour; set by the main process. */
+  accent: () => string | undefined = () => undefined;
+
   get(): AppSettings {
-    return structuredClone(this.file.app) as AppSettings;
+    const out = structuredClone(this.file.app) as AppSettings;
+    const accent = out.useWindowsAccent ? this.accent() : undefined;
+    if (accent) out.windowsAccent = accent;
+    return out;
   }
 
   set(patch: Partial<AppSettings>): AppSettings {

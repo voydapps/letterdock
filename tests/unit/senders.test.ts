@@ -123,8 +123,9 @@ describe('a clean-up moves exactly the mail it counted', () => {
           if (p !== path && rnd() < 0.5) box.add('g', p, { ...mail, flags: flags({ flagged: rnd() < 0.05 }) });
         }
       }
-      if (rnd() < 0.05) box.db.prepare('UPDATE message SET snoozed_until = ? WHERE id = ?').run(t + DAY, id);
-      else if (rnd() < 0.05) box.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id);
+      const mark = rnd();
+      if (mark < 0.05) box.db.prepare('UPDATE message SET snoozed_until = ? WHERE id = ?').run(t + DAY, id);
+      else if (mark < 0.1) box.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id);
     }
     const target: CleanupTargets = {
       addresses: ['One@shop.example', 'two@shop.example', 'me@a.example'],

@@ -34,6 +34,7 @@ import type {
 import { emlFileName } from '../../../shared/fileName';
 import type { EmlErrorCode } from '../../../shared/emlErrors';
 import { buildDemo } from './demoData';
+import { fakeSenders } from './fakeSenders';
 import { wideStatementHtml } from './wideStatementHtml';
 
 const now = Date.now();
@@ -830,9 +831,13 @@ const openedIds = {
 const allowed = new Set<string>(['jane@example.com']);
 let attSeq = 1;
 
-function scopeFilter(scope: { kind: string; folderId?: number; accountId?: string }) {
+function scopeFilter(scope: { kind: string; folderId?: number; accountId?: string; address?: string; includeTrash?: boolean }) {
   return (m: MessageHeader) => {
     const role = folderOf(m.folderId).role;
+    if (scope.kind === 'sender') {
+      const hidden = ['junk', 'drafts', 'sent', ...(scope.includeTrash ? [] : ['trash'])];
+      return m.from?.address.toLowerCase() === scope.address!.toLowerCase() && !hidden.includes(role ?? '');
+    }
     if (m.snoozedUntil) return false; // snoozed mail is hidden (DESIGN-SPEC 3.13.2)
     // Accounts hidden from All inboxes (Account.inUnified false) are left out of the unified views only.
     if (scope.kind.startsWith('unified') && accounts.find((a) => a.id === m.accountId)?.inUnified === false) return false;
@@ -1056,8 +1061,24 @@ async function runFakeSelection(req: SelectionApplyReq): Promise<void> {
   });
 }
 
+const senders = fakeSenders({
+  accounts,
+  folders,
+  messages,
+  settings,
+  emit: emitLocal,
+  changed,
+  nextId: () => mid++,
+  unsubscribeInfo: (messageId) => handle('unsubscribe.info', { messageId }) as Promise<UnsubscribeInfo>,
+});
+// ?fake=1&scenario=senders (and &state=...): see fakeSenders.ts.
+if (new URLSearchParams(location.search).get('scenario') === 'senders') senders.seed();
+recount();
+
 function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
   const r = req as Record<string, unknown> | undefined;
+  const answer = senders.handle(channel, req);
+  if (answer) return answer;
   switch (channel) {
     case 'accounts.list':
       return delay(accounts);
@@ -1387,6 +1408,8 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
       }
       let undoToken: string | undefined;
       if (moved.length > 0) undoToken = undoStore.add(moved);
+      const toTrash = new Set(moved.map((x) => x.id));
+      if (!DEMO) setTimeout(() => senders.deleted(messages.filter((m) => toTrash.has(m.id) && folderOf(m.folderId).role === 'trash')), 200);
       mutateOthers({
         move: moved.map((x) => ({ id: x.id, folderId: messages.find((y) => y.id === x.id)!.folderId })),
         remove: removed,
@@ -1396,6 +1419,8 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
     }
     case 'messages.undo': {
       const token = (r as { undoToken: string }).undoToken;
+      const cleanup = senders.undo(token);
+      if (cleanup) return cleanup;
       const moved = undoStore.take(token);
       if (!moved) return err('NOT_FOUND', 'Too late to undo.');
       mutateOthers({ move: moved });
@@ -1409,9 +1434,10 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
         }
       }
       setTimeout(() => changed({ updated: moved.map((x) => x.id), folderIds: [...touched] }), 60);
+      senders.restored(messages.filter((m) => moved.some((x) => x.id === m.id)));
       return delay({ restored: moved.map((x) => x.id) }, 150);
     }
-    // "Select all" past the loaded rows (preview only: the engine part is not built yet).
+    // "Select all" past the loaded rows.
     case 'selection.create': {
       const q = r as unknown as SelectionCreateReq;
       const words = q.search?.query.toLowerCase() ?? '';
@@ -1432,7 +1458,7 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
           conversations: q.grouped ? new Set(list.map((m) => m.threadId ?? m.id)).size : list.length,
           perAccount,
           flaggedPinned: perAccount.reduce((n, a) => n + a.flaggedPinned, 0),
-          maxId: Math.max(0, ...list.map((m) => m.id)),
+          maxId: Math.max(0, ...messages.map((m) => m.id)),
         },
         200,
       );
@@ -1443,6 +1469,7 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
     }
     case 'job.cancel':
       cancelledJobs.add((r as { jobId: string }).jobId);
+      senders.cancel((r as { jobId: string }).jobId);
       return delay(undefined, 10);
     case 'messages.markAllRead': {
       const scope = (r as { scope: { kind: string; folderId?: number; accountId?: string } }).scope;
@@ -2117,7 +2144,7 @@ export function installFakeApi(): void {
     }
   };
   const wantedRaw = new URLSearchParams(location.search).get('scenario');
-  const wanted = wantedRaw === 'demo' || wantedRaw === 'light' ? 'upToDate' : wantedRaw;
+  const wanted = wantedRaw === 'demo' || wantedRaw === 'light' || wantedRaw === 'senders' ? 'upToDate' : wantedRaw;
   if (wanted && !isComposeWindow && !isViewerWindow) {
     // Mutate before the first read, and again once the window listens for events.
     runScenario(wanted);

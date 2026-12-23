@@ -312,7 +312,7 @@ export function SendersTabPanel() {
           value={s.sort}
           onChange={(e) => s.setFilters({ sort: e.target.value as SenderSort })}
         >
-          <option value="mail">Most mail</option>
+          <option value="mail">Most received</option>
           <option value="neverOpened">Most never opened</option>
           <option value="newest">Newest</option>
           <option value="name">Name</option>

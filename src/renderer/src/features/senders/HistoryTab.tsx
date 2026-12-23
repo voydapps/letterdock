@@ -21,9 +21,12 @@ export function HistoryTab() {
   const undone = useRef<number | null>(null);
 
   useEffect(() => {
-    if (undone.current === null || document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(`[data-log="${undone.current}"] button`)?.focus();
+    const id = undone.current;
+    if (id === null) return;
+    // Only for the first list after the Undo: a later one must not pull the focus back.
     undone.current = null;
+    if (document.activeElement === document.body)
+      document.querySelector<HTMLElement>(`[data-log="${id}"] button`)?.focus();
   }, [items]);
 
   const load = useCallback(() => {
@@ -54,7 +57,6 @@ export function HistoryTab() {
   };
 
   const undo = async (e: CleanupLogEntry) => {
-    undone.current = e.id;
     try {
       const r = await call('cleanupLog.undo', { id: e.id });
       // The same step must not be undone again by Ctrl+Z or the toast.
@@ -68,6 +70,7 @@ export function HistoryTab() {
         gone: e.gone + res.gone,
       });
       setSaid((s) => ({ ...s, [e.id]: words }));
+      undone.current = e.id;
       load();
     } catch (err) {
       toastError(wordsOf(err));
@@ -101,7 +104,7 @@ export function HistoryTab() {
         {items.length === 0 ? (
           <EmptyState
             icon="clock"
-            title="Nothing cleaned yet"
+            title="Nothing here yet"
             text="Clean up a sender and it shows here."
           />
         ) : (

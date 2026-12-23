@@ -118,7 +118,7 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
   const choiceChanged = existing !== undefined && choice !== choiceKey(existing);
   const canRun = !counting && !error && (moving || unsubscribing || choiceChanged);
   const extras = [
-    unsubscribing ? 'you unsubscribe' : '',
+    unsubscribing ? 'you will be unsubscribed' : '',
     choiceChanged ? alsoWords(choice) : '',
   ].filter(Boolean);
   const server = useServerSearch(address, someOff ? ticked : undefined, () =>
@@ -347,47 +347,51 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
         </details>
 
         <div className="cl-options">
-          {known && total > 0 ? (
-            <Checkbox
-              checked={move}
-              disabled={forced}
-              onChange={setMoveTick}
-              label={total === 1 ? 'Move it now' : 'Move them now'}
-            />
-          ) : null}
-
-          {direct.length > 0 ? (
-            <>
-              <Checkbox checked={unsubTick} onChange={setUnsubTick} label="Also unsubscribe" />
-              {unsubTick ? <p className="cl-help">{unsubHelp(direct)}</p> : null}
-            </>
-          ) : pageOnly ? (
-            <p className="cl-line">
-              <button
-                type="button"
-                className="link"
-                onClick={() =>
-                  void openPage(pageOnly).then(
-                    (ok) => ok && toast('Finish unsubscribing in your browser.'),
-                  )
-                }
-              >
-                Unsubscribe on their web page
-              </button>
-            </p>
-          ) : unsure ? (
-            <p className="cl-line">
-              We can&apos;t confirm who sent this.{' '}
-              <button
-                type="button"
-                className="link"
-                onClick={() => void unsubscribeUnsure(unsure, onClose)}
-              >
-                Unsubscribe...
-              </button>
-            </p>
-          ) : null}
-          {already ? <p className="cl-line">You unsubscribed on {day(already)}.</p> : null}
+          {/* The two rows keep their place while the count and the sender check arrive. */}
+          <div className="cl-move">
+            {known && total > 0 ? (
+              <Checkbox
+                checked={move}
+                disabled={forced}
+                onChange={setMoveTick}
+                label={total === 1 ? 'Move it now' : 'Move them now'}
+              />
+            ) : null}
+          </div>
+          <div className="cl-unsub">
+            {direct.length > 0 ? (
+              <>
+                <Checkbox checked={unsubTick} onChange={setUnsubTick} label="Also unsubscribe" />
+                {unsubTick ? <p className="cl-help">{unsubHelp(direct)}</p> : null}
+              </>
+            ) : pageOnly ? (
+              <p className="cl-line">
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() =>
+                    void openPage(pageOnly).then(
+                      (ok) => ok && toast('Finish unsubscribing in your browser.'),
+                    )
+                  }
+                >
+                  Unsubscribe on their web page
+                </button>
+              </p>
+            ) : unsure ? (
+              <p className="cl-line">
+                We can&apos;t confirm who sent this.{' '}
+                <button
+                  type="button"
+                  className="link"
+                  onClick={() => void unsubscribeUnsure(unsure, onClose)}
+                >
+                  Unsubscribe...
+                </button>
+              </p>
+            ) : null}
+            {already ? <p className="cl-line">You unsubscribed on {day(already)}.</p> : null}
+          </div>
 
           <label className="cl-choice">
             <span>New mail from them:</span>

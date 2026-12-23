@@ -127,7 +127,8 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
   // All their mail: the choice itself is not limited to the period of the page.
   const preview = usePreview(addresses.length > 0 ? addresses : ['nobody@invalid'], req.period);
   const counting = preview.busy && addresses.length > 0;
-  const count = addresses.length > 0 && !counting ? (preview.data?.total ?? 0) : 0;
+  // The last number stays while the next one is counted, so nothing jumps.
+  const count = addresses.length > 0 ? (preview.data?.total ?? 0) : 0;
   const moving = alsoMove && count > 0;
 
   const save = async () => {
@@ -190,7 +191,7 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
           }
         />
       ) : null}
-      {counting ? (
+      {counting && count === 0 ? (
         <p className="dlg-p" aria-busy="true">
           Counting...
         </p>
@@ -259,8 +260,9 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
     theirs.length > 0 && !run ? JSON.stringify([theirs, req.period]) : null,
     () => call('cleanup.preview', { addresses: theirs, period: req.period }),
   );
+  // The last number stays while the next one is counted; the button waits for the new one.
   const movable =
-    theirs.length > 0 && !found.busy
+    theirs.length > 0
       ? (found.data?.perSender ?? []).filter((s) => !s.protected).reduce((n, s) => n + s.count, 0)
       : 0;
   const moving = alsoMove && movable > 0;
@@ -449,7 +451,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
             <Button
               variant="primary"
               className="cl-go"
-              disabled={!ready || chosen.length === 0}
+              disabled={!ready || chosen.length === 0 || (alsoMove && found.busy)}
               onClick={() => void start(chosen)}
             >
               {!ready || chosen.length === 0

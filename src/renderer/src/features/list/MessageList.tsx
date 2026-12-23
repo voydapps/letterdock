@@ -459,7 +459,7 @@ export function MessageList({ className }: { className?: string }) {
           />
         </div>
       )}
-      {view.kind === 'sender' && !showSelectionBar && !search ? (
+      {view.kind === 'sender' && !search ? (
         // A line of its own, so the name above has the whole width.
         <div className="lhead-sender">
           <Button size="sm" icon="broom" onClick={() => cleanUpSender(view.address, view.name)}>

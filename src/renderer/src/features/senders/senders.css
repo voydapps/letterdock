@@ -145,7 +145,12 @@
   margin: 0 0 4px;
   color: var(--t2);
 }
-.cl-options > .cbx + .cl-help {
+.cl-move,
+.cl-unsub {
+  display: flow-root;
+  min-height: 32px;
+}
+.cl-unsub > .cbx + .cl-help {
   padding-left: 28px;
 }
 .dlg p.cl-line {

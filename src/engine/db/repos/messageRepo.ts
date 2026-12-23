@@ -15,6 +15,7 @@ import { BROKEN_SNIPPET_LIKE, LEADING_URL_SQL, ftsText } from '../../messages/bo
 import { normalizeSubject } from '../../messages/threading';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
+import { longTask } from '../../longTask';
 import { excludedFromUnified } from './accountRepo';
 import { ThreadRepo, type ThreadKey } from './threadRepo';
 
@@ -586,23 +587,25 @@ export class MessageRepo {
         id: number;
       }[]
     ).map((r) => r.id);
-    this.db.transaction(() => {
+    longTask('empty folder', this.db.transaction(() => {
       this.captureThreads(ids);
       this.db.prepare('DELETE FROM message WHERE folder_id = ?').run(folderId);
       this.ftsDelete(ids);
-    })();
+    }));
     return ids;
   }
 
   /** Delete these rows (and their search entries). Ids that do not exist are ignored. */
   deleteMany(ids: MessageId[]): void {
     if (ids.length === 0) return;
-    this.db.transaction(() => {
+    const run = this.db.transaction(() => {
       const del = this.db.prepare('DELETE FROM message WHERE id = ?');
       this.captureThreads(ids);
       for (const id of ids) del.run(id);
       this.ftsDelete(ids);
-    })();
+    });
+    if (ids.length > 1000) longTask('delete messages', run);
+    else run();
   }
 
   /** FTS cleanup for messages cascaded away with an account/folder delete. */
@@ -1303,7 +1306,7 @@ export class MessageRepo {
       .all(accountId, cutoffMs) as { id: number; folderId: number }[];
     const out = new Map<FolderId, MessageId[]>();
     const del = this.db.prepare('DELETE FROM message WHERE id = ?');
-    this.db.transaction(() => {
+    longTask('remove old messages', this.db.transaction(() => {
       const gone: number[] = [];
       for (const r of rows) {
         if (keep.has(r.id)) continue;
@@ -1315,7 +1318,7 @@ export class MessageRepo {
         out.set(r.folderId, list);
       }
       this.ftsDelete(gone);
-    })();
+    }));
     return out;
   }
 

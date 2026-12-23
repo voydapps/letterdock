@@ -25,6 +25,8 @@ const codeOf = (e: unknown): string => {
   return typeof c === 'string' ? c : '';
 };
 
+export const DISK_FULL_TEXT = 'Your disk is full. Free some space and try again.';
+
 export function isDiskFull(e: unknown): boolean {
   const c = codeOf(e);
   return c === 'SQLITE_FULL' || c === 'ENOSPC' || c === 'EDQUOT';
@@ -33,6 +35,18 @@ export function isDiskFull(e: unknown): boolean {
 export function isCorrupt(e: unknown): boolean {
   const c = codeOf(e);
   return c.startsWith('SQLITE_CORRUPT') || c === 'SQLITE_NOTADB';
+}
+
+let damageListener: ((detail: string) => void) | null = null;
+
+/** Who wants to know that the open database turned out to be damaged (set by the engine process). */
+export function setDamageListener(fn: typeof damageListener): void {
+  damageListener = fn;
+}
+
+/** Look at an error from anywhere in the engine: damage in the database is reported to the user. */
+export function noteDbError(e: unknown): void {
+  if (isCorrupt(e)) damageListener?.(String((e as Error)?.message ?? e));
 }
 
 /** Null when the error has nothing to do with the database file. */

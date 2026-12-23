@@ -2,11 +2,15 @@
 import { join } from 'node:path';
 import type { AppEvent, AppSettings, ComposeMode, IpcReq, IpcRes } from '../shared/ipc';
 import type { EngineChannel } from '../shared/channels';
-import type { MainToEngineMethods } from '../shared/internal';
+import type { DbRecovery, DbRepairSummary, MainToEngineMethods } from '../shared/internal';
 import { makeNetworkDeps, type DiscoverDeps } from './accounts/autodiscover';
 import { AccountService } from './accounts/accountService';
 import { EventHub, type EngineContext, type SecretsClient } from './context';
-import { openDatabase, type Db } from './db/connection';
+import type { Db } from './db/connection';
+import { DISK_FULL_TEXT, isDiskFull, noteDbError } from './db/dbErrors';
+import { DB_FILE, openMailDatabase } from './db/open';
+import { Housekeeping } from './housekeeping';
+import { AppException } from '../shared/errors';
 import { AccountRepo } from './db/repos/accountRepo';
 import { FolderRepo } from './db/repos/folderRepo';
 import { MessageRepo } from './db/repos/messageRepo';
@@ -77,11 +81,17 @@ export interface EngineOptions {
   parseWorkerFile?: string;
   /** Test-only: how long one message may take to read (default 12000). */
   parseLimitMs?: number;
+  /** What to do with the mail database before it is opened (after a problem, chosen by the user). */
+  recovery?: DbRecovery;
 }
 
 type Handlers = { [C in EngineChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C> };
 
 export interface Engine {
+  /** Set when the mail database was repaired at this start. */
+  repaired?: DbRepairSummary;
+  /** Backups, health check and clean-up while nothing happens. */
+  housekeeping: Housekeeping;
   ctx: EngineContext;
   sessions: SessionManager;
   actions: ActionService;
@@ -102,8 +112,16 @@ export interface Engine {
 }
 
 export function createEngine(opts: EngineOptions): Engine {
-  const db =
-    opts.db ?? openDatabase(join(opts.dataDir, 'mail.db'), { nativeBinding: opts.nativeBinding });
+  const opened = opts.db
+    ? { db: opts.db }
+    : openMailDatabase({
+        dataDir: opts.dataDir,
+        nativeBinding: opts.nativeBinding,
+        recovery: opts.recovery,
+        log: opts.log,
+        now: opts.now,
+      });
+  const db = opened.db;
   const folders = new FolderRepo(db);
   const ctx: EngineContext = {
     dataDir: opts.dataDir,
@@ -166,6 +184,11 @@ export function createEngine(opts: EngineOptions): Engine {
       await pinMute.onNewMail(folder, res);
     },
   };
+  const housekeeping = new Housekeeping(ctx, {
+    dbFile: opts.db ? null : join(opts.dataDir, DB_FILE),
+    nativeBinding: opts.nativeBinding,
+  });
+  ctx.onAccountRemoved = () => housekeeping.accountRemoved();
   const threadBackfill = new ThreadBackfill(ctx);
   const snippetRepair = new SnippetRepair(ctx);
   ctx.hub.threadSource = {
@@ -381,6 +404,8 @@ export function createEngine(opts: EngineOptions): Engine {
   };
 
   return {
+    ...('repaired' in opened && opened.repaired ? { repaired: opened.repaired } : {}),
+    housekeeping,
     ctx,
     sessions,
     actions,
@@ -396,10 +421,16 @@ export function createEngine(opts: EngineOptions): Engine {
     snippetRepairReady: () => snippetRepair.whenDone(),
     async handle(channel, payload) {
       const h = (handlers as Record<string, (r: unknown) => unknown>)[channel];
-      if (h) return h(payload);
       const i = (internal as Record<string, (r: unknown) => unknown>)[channel];
-      if (i) return i(payload);
-      throw new Error(`Unknown channel: ${channel}`);
+      if (!h && !i) throw new Error(`Unknown channel: ${channel}`);
+      housekeeping.touch();
+      try {
+        return await (h ?? i)!(payload);
+      } catch (e) {
+        noteDbError(e); // damage in the database: the user is asked to repair it
+        if (isDiskFull(e)) throw new AppException('DB_ERROR', DISK_FULL_TEXT, { details: String((e as Error).message) });
+        throw e;
+      }
     },
     start() {
       const phases: Record<string, number> = {};
@@ -453,6 +484,7 @@ export function createEngine(opts: EngineOptions): Engine {
           ctx.log.warn({ err: String(e?.message ?? e) }, 'contacts backfill failed'),
         );
       });
+      phase('housekeeping', () => housekeeping.start());
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');
     },
@@ -466,6 +498,7 @@ export function createEngine(opts: EngineOptions): Engine {
       scheduled.stop();
       snooze.stop();
       messages.close();
+      await housekeeping.stop();
       ctx.contacts.stop();
       await compose.shutdown().catch(() => undefined);
       actions.stop();

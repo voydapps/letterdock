@@ -15,6 +15,7 @@ import type {
 import { AppException, toAppError } from '../../shared/errors';
 import { domainOf, findProviderByDomain, findProviderByHost, resolveUsername } from '../../shared/providers';
 import type { EngineContext } from '../context';
+import { longTask } from '../longTask';
 import type { Credential } from '../../shared/internal';
 import { createImapClient } from '../imap/connectionPool';
 import { pruneToWindow, setWidenPending } from '../imap/history';
@@ -308,13 +309,17 @@ export class AccountService {
       .all(accountId) as { raw_path: string }[];
     for (const f of outboxFiles) await rm(f.raw_path, { force: true }).catch(() => undefined);
     const ids = this.ctx.messages.idsForAccount(accountId);
-    this.ctx.accounts.remove(accountId); // cascades folders, messages, bodies, attachments
-    this.ctx.messages.ftsDeleteMany(ids);
+    longTask('remove account', () => {
+      this.ctx.accounts.remove(accountId); // cascades folders, messages, bodies, attachments
+      this.ctx.messages.ftsDeleteMany(ids);
+    });
     this.ctx.contacts.removeAccount(accountId);
     if (hadRules) this.ctx.rules?.afterAccountRemoved(); // its rules went with it (cascade)
     this.ctx.pendingOps?.forgetAccount(accountId);
     await this.ctx.secrets.delete(accountId).catch(() => undefined);
-    await rm(join(this.ctx.dataDir, 'attachments', accountId), { recursive: true, force: true });
+    // A file that is open in another program stays for now; the clean-up job deletes it later.
+    await rm(join(this.ctx.dataDir, 'attachments', accountId), { recursive: true, force: true }).catch(() => undefined);
+    this.ctx.onAccountRemoved?.();
     this.ctx.hub.emit({ type: 'accounts:changed' });
     this.ctx.hub.changed({ removed: ids });
   }

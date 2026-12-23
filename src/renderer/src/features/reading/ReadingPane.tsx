@@ -32,6 +32,8 @@ import { folderLabel } from '../sidebar/Sidebar';
 import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
 import { activePreset } from '../../store/app';
 import { ConversationPane, ConversationView } from './ConversationView';
+import { DeleteButton, toolbarFolded, toolbarKeys } from './toolbarBits';
+import { releaseAutoOpen, releaseOnInput } from '../../lib/autoOpen';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { AddressButton, AddressLinks } from '../../components/ContactPopover';
 import { canMute, canSnoozeRole, openSnoozeMenu, setMuted, setPinned, snoozeMenuEntries } from '../../lib/light';
@@ -84,7 +86,15 @@ export function ReadingPane() {
   else content = <MessageView key={openId} header={header} />;
 
   return (
-    <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>
+    <main
+      className="reading"
+      aria-label="Message"
+      id="pane-reading"
+      style={{ containerType: 'inline-size' }}
+      onPointerDownCapture={releaseOnInput}
+      onKeyDownCapture={releaseOnInput}
+      onWheelCapture={releaseOnInput}
+    >
       {mode === 'narrow' && readerOpen && !several ? (
         <div style={{ padding: '4px 8px', borderBottom: '1px solid var(--border)' }}>
           <button type="button" className="tbtn" onClick={() => useUi.setState({ readerOpen: false })}>
@@ -231,6 +241,8 @@ export function MessageView({
   // changes, so "Mark as unread" on the open message stays. Opening a message anew remounts this view (keyed).
   const seen = header.seen;
   const ready = state.status === 'ready';
+  // Opened by itself after a delete ("Open the next message"): no timer until the user touches it.
+  const held = useList((s) => s.autoId === header.id) && !windowMode;
   const seenRef = useRef(seen);
   // The flag went from read to unread while this message was open: the user did it, so do not read it again by timer.
   const markedUnreadRef = useRef(false);
@@ -245,7 +257,7 @@ export function MessageView({
     }
   }, [seen]);
   useEffect(() => {
-    if (!ready || markDelay < 0 || seenRef.current || markedUnreadRef.current) return;
+    if (!ready || held || markDelay < 0 || seenRef.current || markedUnreadRef.current) return;
     const h = setTimeout(() => {
       autoTimer.current = null;
       void applyToMessages([header.id], { type: 'markRead', read: true });
@@ -255,7 +267,7 @@ export function MessageView({
       clearTimeout(h);
       autoTimer.current = null;
     };
-  }, [ready, markDelay, header.id]);
+  }, [ready, held, markDelay, header.id]);
 
   const body = state.status === 'ready' ? state.body : null;
   // Images load by themselves for senders the user allowed, when Settings says so.
@@ -459,6 +471,22 @@ function Toolbar({
             },
           ]
         : [
+            ...(toolbarFolded(el)
+              ? ([
+                  { label: 'Move to...', icon: 'folder', hint: 'Ctrl+Shift+M', onSelect: () => useUi.getState().set({ moveDialog: [header.id] }) },
+                  {
+                    label: header.flagged ? 'Unflag' : 'Flag',
+                    icon: 'flag',
+                    onSelect: () => void applyToMessages([header.id], { type: 'flag', flagged: !header.flagged }),
+                  },
+                  {
+                    label: header.seen ? 'Mark as unread' : 'Mark as read',
+                    icon: readIcon,
+                    onSelect: () => void applyToMessages([header.id], { type: 'markRead', read: !header.seen }),
+                  },
+                  'sep',
+                ] as MenuEntry[])
+              : []),
             { label: 'Open in new window', icon: 'open-window', hint: 'Enter', onSelect: () => openInWindow(header) },
             { label: 'Print', icon: 'print', hint: 'Ctrl+P', onSelect: print },
             'sep',
@@ -489,13 +517,25 @@ function Toolbar({
     </button>
   );
   return (
-    <div className="rtool" role="toolbar" aria-label="Message actions" style={{ overflow: 'hidden' }}>
+    <div className="rtool" role="toolbar" aria-label="Message actions" style={{ overflow: 'hidden' }} onKeyDown={toolbarKeys}>
       {isDraft ? (
         <button type="button" className="tbtn" onClick={() => editDraft(header.id)}>
           <Icon name="pencil" size={20} />
           <span className="lbl">Edit draft</span>
         </button>
       ) : null}
+      <DeleteButton name="Delete" disabled={gone} onClick={() => deleteMessages([header.id])} />
+      <button
+        type="button"
+        className="tbtn ico"
+        title="Archive (E)"
+        aria-label="Archive"
+        disabled={gone}
+        onClick={() => void applyToMessages([header.id], { type: 'archive' })}
+      >
+        <Icon name="archive" size={20} />
+      </button>
+      <span className="tsep" />
       <button type="button" className="tbtn" title="Reply (Ctrl+R)" onClick={() => composeFrom('reply', header.id)}>
         <Icon name="reply" size={20} />
         <span className="lbl">Reply</span>
@@ -514,27 +554,6 @@ function Toolbar({
         <Icon name="fwd" size={20} />
         <span className="lbl">Forward</span>
       </button>
-      <span className="tsep" />
-      <button
-        type="button"
-        className="tbtn ico"
-        title="Archive (E)"
-        aria-label="Archive"
-        disabled={gone}
-        onClick={() => void applyToMessages([header.id], { type: 'archive' })}
-      >
-        <Icon name="archive" size={20} />
-      </button>
-      <button
-        type="button"
-        className="tbtn ico"
-        title="Delete (Delete)"
-        aria-label="Delete"
-        disabled={gone}
-        onClick={() => deleteMessages([header.id])}
-      >
-        <Icon name="trash" size={20} />
-      </button>
       {windowMode ? (
         <>
           <span className="tsep" />
@@ -545,9 +564,10 @@ function Toolbar({
         </>
       ) : (
         <>
+          <span className="tsep" />
           <button
             type="button"
-            className="tbtn"
+            className="tbtn fold"
             title="Move to... (Ctrl+Shift+M)"
             onClick={() => useUi.getState().set({ moveDialog: [header.id] })}
           >
@@ -558,7 +578,7 @@ function Toolbar({
           {snoozeable ? (
             <button
               type="button"
-              className="tbtn ico snooze-btn"
+              className="tbtn ico fold"
               title="Snooze (H)"
               aria-label="Snooze"
               aria-haspopup="menu"
@@ -570,10 +590,9 @@ function Toolbar({
               <Icon name="alarm" size={20} />
             </button>
           ) : null}
-          <span className="tsep" />
           <button
             type="button"
-            className={`tbtn ico ${header.flagged ? 'flagged' : ''}`}
+            className={`tbtn ico fold ${header.flagged ? 'flagged' : ''}`}
             title={header.flagged ? 'Unflag' : 'Flag'}
             aria-label={header.flagged ? 'Unflag' : 'Flag'}
             aria-pressed={header.flagged}
@@ -583,7 +602,7 @@ function Toolbar({
           </button>
           <button
             type="button"
-            className="tbtn ico"
+            className="tbtn ico fold"
             title={header.seen ? 'Mark as unread' : 'Mark as read'}
             aria-label={header.seen ? 'Mark as unread' : 'Mark as read'}
             onClick={() => void applyToMessages([header.id], { type: 'markRead', read: !header.seen })}
@@ -1185,10 +1204,14 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
     frame.addEventListener('focus', onFrameFocus);
     frame.addEventListener('blur', onFrameBlur);
     const onDocInput = (ev: Event) => (ev.type === 'keydown' ? onKey() : onMouse());
+    const onDocUse = (ev: Event) => releaseAutoOpen(ev);
     const bindDoc = () => {
       const d = frame.contentDocument;
       d?.addEventListener('keydown', onDocInput, true);
       d?.addEventListener('mousedown', onDocInput, true);
+      d?.addEventListener('keydown', onDocUse, true);
+      d?.addEventListener('mousedown', onDocUse, true);
+      d?.addEventListener('wheel', onDocUse, { capture: true, passive: true });
       // Focus that moves into the frame fires on its window, not on the iframe element.
       d?.defaultView?.addEventListener('focus', onFrameFocus);
       d?.defaultView?.addEventListener('blur', onFrameBlur);

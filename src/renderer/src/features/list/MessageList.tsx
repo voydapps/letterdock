@@ -271,6 +271,13 @@ export function MessageList({ className }: { className?: string }) {
     };
   }, [virtualizer]);
 
+  // Back from the reader in a narrow window after a delete: the keyboard returns to the same place.
+  useEffect(() => {
+    const id = useList.getState().focusId;
+    if (useUi.getState().mode !== 'narrow' || id === null || document.activeElement !== document.body) return;
+    scrollRef.current?.focus({ preventScroll: true });
+  }, []);
+
   // Gmail style: the j and k keys (handled in useGlobalShortcuts) move through the list.
   useEffect(() => {
     const onMove = (e: Event) => moveFocus((e as CustomEvent<number>).detail > 0 ? 1 : -1, false);

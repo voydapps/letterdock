@@ -803,6 +803,15 @@ function MailSettings() {
       >
         {opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </SelectField>
+      <SelectField
+        label="After deleting or archiving"
+        value={settings.afterRemove}
+        onChange={(e) => void set({ afterRemove: e.target.value as 'stay' | 'next' })}
+        style={{ maxWidth: 260 }}
+      >
+        <option value="stay">Stay on the list</option>
+        <option value="next">Open the next message</option>
+      </SelectField>
       <div style={{ margin: '4px 0 2px' }}>
         <Switch
           checked={settings.groupConversations}

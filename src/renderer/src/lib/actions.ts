@@ -127,7 +127,7 @@ function reportLeft(action: MessageAction, label: string, token: string | undefi
   }
 }
 
-/** The message to select after the given ones leave the list: the next one, else the one before. */
+/** The message to open after the open one leaves the list: the next one, else the one before. */
 export function nextToSelect(ids: MessageId[]): MessageId | null {
   const { items, selectedIds, boxMode } = useList.getState();
   // Ticked rows leaving never opens another mail.
@@ -144,20 +144,38 @@ export function nextToSelect(ids: MessageId[]): MessageId | null {
  * run the result after. The focus goes to the row that moved into the first removed place, without
  * opening or selecting it. A single open mail does nothing here: its neighbour is opened instead.
  */
-export function keepPlace(ids: MessageId[]): () => void {
+function keepPlace(ids: MessageId[], openedNext: boolean): () => void {
   const { items, selectedIds, focusId, boxMode } = useList.getState();
   const gone = new Set(ids);
   const single = !boxMode && selectedIds.length === 1 && gone.has(selectedIds[0]!);
   const at = items.findIndex((m) => gone.has(m.id));
   const mine = (focusId !== null && gone.has(focusId)) || selectedIds.some((id) => gone.has(id));
-  if (single || at < 0 || !mine) return () => undefined;
+  if ((single && openedNext) || at < 0 || !mine) return () => undefined;
   return () => {
     const rest = useList.getState().items;
     const row = rest[Math.min(at, rest.length - 1)];
     if (!row) return;
     useList.getState().setFocus(row.id);
-    window.dispatchEvent(new CustomEvent(LIST_KEEP_PLACE_EVENT, { detail: row.id }));
+    const tell = () => window.dispatchEvent(new CustomEvent(LIST_KEEP_PLACE_EVENT, { detail: row.id }));
+    // A narrow window has to draw the list again before it can take the focus.
+    if (useUi.getState().mode === 'narrow') setTimeout(tell, 0);
+    else tell();
   };
+}
+
+/**
+ * Take rows off the screen after a delete, archive, move, spam, snooze or mute. When the open mail
+ * is among them, Settings say what comes next: nothing (the focus moves to the row that slid into
+ * the gap) or the next message.
+ */
+export function leaveRows(ids: MessageId[]): void {
+  const next = useApp.getState().settings?.afterRemove === 'next' ? nextToSelect(ids) : null;
+  const restore = keepPlace(ids, next !== null);
+  const list = useList.getState();
+  list.removeLocal(ids);
+  if (next !== null) list.openNext(next);
+  else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
+  restore();
 }
 
 /**
@@ -205,12 +223,7 @@ export async function applyToRealMessages(ids: MessageId[], action: MessageActio
   const permanent =
     action.type === 'deletePermanent' ||
     (action.type === 'delete' && msgs.length > 0 && msgs.every((m) => folderById(m.folderId)?.role === 'trash'));
-  const next = nextToSelect(ids);
-  const restore = keepPlace(ids);
-  list.removeLocal(ids);
-  if (next !== null) list.selectOnly(next);
-  else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
-  restore();
+  leaveRows(ids);
 
   let res: ApplyActionRes;
   try {
@@ -376,12 +389,7 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
   const permanent =
     action.type === 'deletePermanent' ||
     (action.type === 'delete' && rows.length > 0 && rows.every((m) => folderById(m.folderId)?.role === 'trash'));
-  const next = nextToSelect(ids);
-  const restore = keepPlace(ids);
-  list.removeLocal(ids);
-  if (next !== null) list.selectOnly(next);
-  else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
-  restore();
+  leaveRows(ids);
 
   let res: ConversationActRes;
   try {

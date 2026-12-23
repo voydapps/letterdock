@@ -113,6 +113,7 @@ const settingsPatch = z
     }),
     markReadDelayMs: z.number().int().min(-1).max(60000),
     remoteImages: z.enum(['block', 'allowKnownSenders']),
+    afterRemove: z.enum(['stay', 'next']),
     theme: z.enum(['system', 'light', 'dark']),
     startMinimizedToTray: z.boolean(),
     closeToTray: z.boolean(),

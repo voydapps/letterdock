@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   notifications: { enabled: true, mutedAccountIds: [], showPreview: true, sound: true },
   markReadDelayMs: 1500,
   remoteImages: 'block',
+  afterRemove: 'stay',
   theme: 'system',
   startMinimizedToTray: false,
   closeToTray: false,
@@ -88,6 +89,7 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
     }
   }
   if (![0, 7, 30, 90, -1].includes(out.prefetchDays)) out.prefetchDays = 30; // only the listed choices
+  if (out.afterRemove !== 'next') out.afterRemove = 'stay';
   if (out.shortcutPreset !== 'gmail') out.shortcutPreset = 'outlook'; // only the two known styles
   out.quickReplies = sanitizeQuickReplies(out.quickReplies);
   out.recentCommands = (Array.isArray(out.recentCommands) ? out.recentCommands : [])

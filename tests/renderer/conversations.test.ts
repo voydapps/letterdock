@@ -137,6 +137,7 @@ describe('actions on conversation rows (3.10.3)', () => {
   it('archive calls conversations.act once with the thread and says how many messages', async () => {
     invoke = async () => ({ succeeded: [1, 2, 3, 4], failed: [], undoToken: 'tokC', threadCount: 1, messageCount: 4 });
     const { list, actions, undoToast } = await setup([row({ threadId: 't1', latestId: 10, count: 4 }), row({ threadId: 't2', latestId: 20, count: 1 })]);
+    (await import('../../src/renderer/src/store/app')).useApp.setState({ settings: { ...(await import('../../src/main/settings')).DEFAULT_SETTINGS, afterRemove: 'next' } });
     const done = actions.applyToMessages([10], { type: 'archive' });
     // The row leaves the list at once and the next row is selected.
     expect(list.getState().items.map((m) => m.id)).toEqual([20]);

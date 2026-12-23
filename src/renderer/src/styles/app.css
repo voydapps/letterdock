@@ -2860,14 +2860,24 @@ kbd {
   }
 }
 
-@container (max-width: 640px) {
-  .rtool .lbl {
+/* Delete keeps its word at every width. */
+@container (max-width: 699px) {
+  .rtool .lbl:not(.keep) {
     display: none;
   }
 }
 @container (max-width: 719px) {
-  .vwin .rtool .lbl {
+  .vwin .rtool .lbl:not(.keep) {
     display: none;
+  }
+}
+/* Narrow: Move, Snooze, Flag and Read are in "More". */
+@container (max-width: 519px) {
+  .rtool .fold {
+    display: none;
+  }
+  .rtool .tsep {
+    margin: 0 2px;
   }
 }
 @media (max-width: 700px) {

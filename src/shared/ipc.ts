@@ -1209,6 +1209,8 @@ export interface AppSettings {
   };
   markReadDelayMs: number; // 0 = immediately, -1 = never
   remoteImages: 'block' | 'allowKnownSenders'; // default 'block'
+  /** What the reading pane does after the open mail was deleted or moved away. Default 'stay'. */
+  afterRemove: 'stay' | 'next';
   theme: 'system' | 'light' | 'dark';
   startMinimizedToTray: boolean;
   closeToTray: boolean;

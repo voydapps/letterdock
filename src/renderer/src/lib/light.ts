@@ -3,12 +3,12 @@
 import type { LightTargets, MessageHeader, MessageId, MuteSetReq } from '../../../shared/ipc';
 import { MAX_PINS_PER_FOLDER } from '../../../shared/ipc';
 import { asAppError, call } from './api';
-import { keepPlace, nextToSelect } from './actions';
+import { leaveRows } from './actions';
 import { allOf } from './bulk';
 import { snoozeOptions, snoozeUntilText } from './snooze';
 import { useApp } from '../store/app';
 import type { MenuEntry } from '../components/ui';
-import { openIdOf, useList, type ListItem } from '../store/list';
+import { useList, type ListItem } from '../store/list';
 import { useUi } from '../store/ui';
 import { useUndo, undoWithToken } from '../store/undo';
 import { toast, toastError } from '../store/toasts';
@@ -94,19 +94,12 @@ export async function setMuted(ids: MessageId[], muted: boolean): Promise<void> 
     st.grouped && st.scope && rows.length > 0 && rows.every((r) => r.conv)
       ? { threads: rows.map((r) => ({ accountId: r.accountId, threadId: r.conv!.threadId })), scope: st.scope, muted }
       : { messageIds: ids, muted };
-  const next = muted ? nextToSelect(ids) : null;
   try {
     const res = await call('mute.set', req);
     if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: Math.max(1, res.changed.length), kind: 'other' });
     const token = res.undoToken;
     if (muted) {
-      if (res.archivedCount > 0) {
-        const restore = keepPlace(ids);
-        useList.getState().removeLocal(ids);
-        if (next !== null) useList.getState().selectOnly(next);
-        else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
-        restore();
-      }
+      if (res.archivedCount > 0) leaveRows(ids);
       toast('Conversation muted. New replies go straight to Archive.', {
         duration: 6000,
         ...(token ? { actionLabel: 'Undo', undoToken: token, onAction: () => void undoWithToken(token) } : {}),
@@ -136,16 +129,8 @@ export function allMuted(ids: MessageId[]): boolean {
  */
 export async function snoozeMessages(ids: MessageId[], until: number, keepRows = false): Promise<boolean> {
   if (ids.length === 0) return false;
-  const list = useList.getState();
-  const next = keepRows ? null : nextToSelect(ids);
   const targets = targetsOf(ids);
-  if (!keepRows) {
-    const restore = keepPlace(ids);
-    list.removeLocal(ids);
-    if (next !== null) list.selectOnly(next);
-    else if (useUi.getState().mode === 'narrow' && openIdOf(useList.getState()) === null) useUi.setState({ readerOpen: false });
-    restore();
-  }
+  if (!keepRows) leaveRows(ids);
   try {
     const res = await call('snooze.set', { ...targets, until });
     if (res.snoozed.length === 0) {

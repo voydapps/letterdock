@@ -328,6 +328,7 @@ recount();
 const settings: AppSettings = {
   notifications: { enabled: true, mutedAccountIds: [], showPreview: true, sound: true },
   markReadDelayMs: 1500,
+  afterRemove: 'stay',
   remoteImages: 'block',
   theme: 'system',
   startMinimizedToTray: false,

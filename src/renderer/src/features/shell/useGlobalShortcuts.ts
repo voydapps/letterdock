@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { CONV_MOVE_EVENT, LIST_MOVE_EVENT, isPlainKey, isTypingTarget, matchShortcut, startsSequence, worksWhileTyping, type ShortcutId } from '../../lib/shortcuts';
 import { useApp, accountInbox, activePreset } from '../../store/app';
-import { targetIds, useList } from '../../store/list';
+import { openIdOf, targetIds, useList } from '../../store/list';
 import { selectAllStep } from '../list/SelectAll';
 import { useUi } from '../../store/ui';
 import { applyToMessages, composeFrom, deleteMessages, deleteMessagesPermanently, newMessage, openCompose, pickEmlFiles, openInWindow, roleOf } from '../../lib/actions';
@@ -86,6 +86,8 @@ export function useGlobalShortcuts(): void {
       // Single character keys of the Gmail style act on messages only when focus is on the list or reading pane.
       if (isPlainKey(e) && !ANYWHERE_KEYS.includes(sc.id) && !inMail) return;
       if (sc.id === 'open' && !target?.closest('#pane-list')) return;
+      // Enter on a button or check box of the list header or bar belongs to it.
+      if (sc.id === 'open' && target?.closest('button, a, select, input')) return;
       if ((sc.id === 'archive' || sc.id === 'delete' || sc.id === 'flag') && target?.closest('#pane-reading button')) {
         // Enter/Space on a toolbar button is theirs; these keys are fine though.
       }
@@ -185,7 +187,12 @@ export function useGlobalShortcuts(): void {
           });
         case 'open':
           return run(() => {
-            if (ids.length === 1 && first) openInWindow(first);
+            const row = list.items.find((m) => m.id === list.focusId);
+            // A focused row that is not on screen in the reading pane opens there first.
+            if (row && !list.boxMode && list.selectedIds.length < 2 && openIdOf(list) !== row.id && !row.draft && roleOf(row) !== 'drafts') {
+              list.selectOnly(row.id);
+              ui.set({ readerOpen: true });
+            } else if (ids.length === 1 && first) openInWindow(first);
           });
         case 'print':
           return run(() => {

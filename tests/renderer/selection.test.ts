@@ -214,6 +214,7 @@ describe('focus after a bulk action', () => {
 
   it('a single open mail still opens its neighbour', async () => {
     const { list, actions } = await setup();
+    (await import('../../src/renderer/src/store/app')).useApp.setState({ settings: { ...(await import('../../src/main/settings')).DEFAULT_SETTINGS, afterRemove: 'next' } });
     list.getState().selectOnly(2);
     await actions.applyToMessages([2], { type: 'delete' });
     expect(sel(list)).toEqual([3]);

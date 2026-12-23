@@ -148,6 +148,10 @@ interface ListState {
   stickyIds: MessageId[];
   /** "Select all 2,340" is on. `selectedIds` then holds the loaded rows of it. */
   all: AllSelected | null;
+  /** Opened by itself after the open mail left: not marked read until the user touches it. */
+  autoId: MessageId | null;
+  /** Open a row without the user asking for it. */
+  openNext: (id: MessageId) => void;
 
   load: (view: View, unreadOnly: boolean, grouped?: boolean) => Promise<void>;
   loadMore: () => Promise<void>;
@@ -381,6 +385,11 @@ export const useList = create<ListState>((set, get) => ({
   heldId: null,
   stickyIds: [],
   all: null,
+  autoId: null,
+  openNext: (id) => {
+    get().selectOnly(id);
+    set({ autoId: id });
+  },
 
   async load(view, unreadOnly, groupedArg) {
     if (view.kind === 'search') return loadSearch(view.query, view.accountId, set, get);
@@ -679,7 +688,7 @@ export const useList = create<ListState>((set, get) => ({
 
   selectOnly: (id) => {
     // Opening a mail ends any ticking and select mode.
-    set({ selectedIds: [id], anchorId: id, focusId: id, boxMode: false, heldId: null, selectMode: false, all: null });
+    set({ selectedIds: [id], anchorId: id, focusId: id, boxMode: false, heldId: null, selectMode: false, all: null, autoId: null });
     set(dropSticky(get()));
   },
   toggle: (id) => {

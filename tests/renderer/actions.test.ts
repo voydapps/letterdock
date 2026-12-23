@@ -59,6 +59,8 @@ describe('applyToMessages', () => {
   it('removes the row at once, selects the next message and offers Undo', async () => {
     invoke = async () => ({ succeeded: [2], failed: [], undoToken: 'tok1' });
     const { list, toasts, undo, actions } = await setup();
+    // "Open the next message" (Settings); the default, stay on the list, is in afterRemove.test.ts.
+    (await import('../../src/renderer/src/store/app')).useApp.setState({ settings: { ...(await import('../../src/main/settings')).DEFAULT_SETTINGS, afterRemove: 'next' } });
     const done = actions.applyToMessages([2], { type: 'delete' });
     // Optimistic: gone before the engine answered.
     expect(list.getState().items.map((m) => m.id)).toEqual([1, 3]);

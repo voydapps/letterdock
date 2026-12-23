@@ -8,7 +8,7 @@ import { useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { touches, useConvSignal } from '../../store/conversations';
 import { useAccountColor } from '../../lib/hooks';
-import { applyToMessages, applyToRealMessages, deleteMessages, editDraft, noteThreadRead, openCompose, openInWindow, saveAsEml } from '../../lib/actions';
+import { applyToMessages, applyToRealMessages, deleteMessages, editDraft, noteThreadRead, openCompose, openInWindow, roleOf, saveAsEml } from '../../lib/actions';
 import { printMessage } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
@@ -18,6 +18,9 @@ import { CardBody, MessageView, SourceDialog } from './ReadingPane';
 import { MutedNotice, RepliedNote } from './notices';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { AddressButton, AddressLinks } from '../../components/ContactPopover';
+import { canSnoozeRole, openSnoozeMenu, setMuted, setPinned, snoozeMenuEntries } from '../../lib/light';
+import { canPinHere } from '../../lib/pinRules';
+import { DeleteButton, toolbarFolded, toolbarKeys } from './toolbarBits';
 
 /** At most this many cards open by themselves when a conversation is opened (DESIGN-SPEC 3.10.4). */
 const MAX_AUTO_OPEN = 8;
@@ -127,6 +130,7 @@ export function ConversationView({
   const [open, setOpen] = useState<Set<number>>(new Set());
   const [focusedId, setFocusedId] = useState<number | null>(null);
   const [announce, setAnnounce] = useState('');
+  const held = useList((s) => itemId !== null && itemId !== undefined && s.autoId === itemId);
   const [newIds, setNewIds] = useState<number[]>([]);
   const [source, setSource] = useState<number | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -351,6 +355,7 @@ export function ConversationView({
   const count = data?.count ?? row?.conv?.count ?? 0;
   const flagged = row?.flagged ?? false;
   const seen = row?.seen ?? true;
+  const canSnooze = !!row && canSnoozeRole(roleOf(row));
 
   const renderCard = (m: ConversationMessage, isLeaving: boolean): ReactNode => {
     const card = (
@@ -365,6 +370,7 @@ export function ConversationView({
         onSource={() => setSource(m.header.id)}
         threadId={threadId}
         scroller={scroller}
+        held={held}
       />
     );
     return isLeaving ? <Leaving key={m.header.id}>{card}</Leaving> : card;
@@ -372,12 +378,21 @@ export function ConversationView({
 
   return (
     <>
-      <div className="rtool" role="toolbar" aria-label="Conversation actions" style={{ overflow: 'hidden' }}>
+      <div className="rtool" role="toolbar" aria-label="Conversation actions" style={{ overflow: 'hidden' }} onKeyDown={toolbarKeys}>
         {onBack ? (
           <button type="button" className="tbtn" onClick={onBack}>
             <Icon name="back" size={20} />
             <span className="lbl">Back to message</span>
           </button>
+        ) : null}
+        {row ? (
+          <>
+            <DeleteButton name="Delete conversation" disabled={gone} onClick={() => deleteMessages([row.id])} />
+            <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
+              <Icon name="archive" size={20} />
+            </button>
+            <span className="tsep" />
+          </>
         ) : null}
         <button type="button" className="tbtn" title="Reply (Ctrl+R)" disabled={!data} onClick={() => reply('reply')}>
           <Icon name="reply" size={20} />
@@ -394,21 +409,30 @@ export function ConversationView({
         {row ? (
           <>
             <span className="tsep" />
-            <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
-              <Icon name="archive" size={20} />
-            </button>
-            <button type="button" className="tbtn ico" title="Delete conversation (Delete)" aria-label="Delete conversation" disabled={gone} onClick={() => deleteMessages([row.id])}>
-              <Icon name="trash" size={20} />
-            </button>
-            <button type="button" className="tbtn" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
+            <button type="button" className="tbtn fold" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
               <Icon name="folder" size={20} />
               <span className="lbl">Move</span>
               <Icon name="chev-d" />
             </button>
-            <span className="tsep" />
+            {canSnooze ? (
+              <button
+                type="button"
+                className="tbtn ico fold"
+                title="Snooze (H)"
+                aria-label="Snooze"
+                aria-haspopup="menu"
+                disabled={gone}
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openSnoozeMenu([row.id], r.left, r.bottom + 2);
+                }}
+              >
+                <Icon name="alarm" size={20} />
+              </button>
+            ) : null}
             <button
               type="button"
-              className={`tbtn ico ${flagged ? 'flagged' : ''}`}
+              className={`tbtn ico fold ${flagged ? 'flagged' : ''}`}
               title={flagged ? 'Unflag conversation' : 'Flag conversation'}
               aria-label={flagged ? 'Unflag conversation' : 'Flag conversation'}
               aria-pressed={flagged}
@@ -419,13 +443,25 @@ export function ConversationView({
             </button>
             <button
               type="button"
-              className="tbtn ico"
+              className="tbtn ico fold"
               title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
               aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
               disabled={gone}
               onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
             >
               <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
+            </button>
+            <span style={{ marginLeft: 'auto' }} />
+            <button
+              type="button"
+              className="tbtn ico"
+              title="More"
+              aria-label="More actions"
+              aria-haspopup="menu"
+              disabled={gone}
+              onClick={(e) => openMenuAt(e.currentTarget, conversationMenu(row, toolbarFolded(e.currentTarget), canSnooze))}
+            >
+              <Icon name="more" size={20} />
             </button>
           </>
         ) : null}
@@ -528,7 +564,9 @@ function Card({
   onSource,
   threadId,
   scroller,
+  held,
 }: {
+  held: boolean;
   m: ConversationMessage;
   open: boolean;
   chip: boolean;
@@ -564,7 +602,7 @@ function Card({
   // Mark as read once the open card is at least half visible (Settings > Mail > Mark a message as read).
   // This starts when the card opens, not when the unread flag changes, so "Mark as unread" stays.
   useEffect(() => {
-    if (!open || markDelay < 0 || m.isDraft || !unreadRef.current) return;
+    if (!open || held || markDelay < 0 || m.isDraft || !unreadRef.current) return;
     const el = ref.current;
     if (!el) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -605,7 +643,7 @@ function Card({
       handle.cancel();
       if (autoTimer.current === handle) autoTimer.current = null;
     };
-  }, [open, markDelay, m.isDraft, h.id, threadId, scroller]);
+  }, [open, held, markDelay, m.isDraft, h.id, threadId, scroller]);
 
   const label = `Message from ${name}, ${cardDate(h.date)}, ${m.isDraft ? 'draft, ' : ''}${open ? 'expanded' : 'collapsed'}${isUnread ? ', unread' : ''}`;
   const activate = () => (m.isDraft ? editDraft(h.id) : onToggle());
@@ -733,6 +771,49 @@ function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void):
       },
     },
   ];
+}
+
+/** "..." of the conversation toolbar. A narrow pane also gets the buttons it has no room for. */
+function conversationMenu(row: ListItem, folded: boolean, canSnooze: boolean): MenuEntry[] {
+  const inJunk = roleOf(row) === 'junk';
+  const ui = useUi.getState();
+  const out: MenuEntry[] = [];
+  if (folded) {
+    out.push(
+      { label: 'Move to...', icon: 'folder', hint: 'Ctrl+Shift+M', onSelect: () => ui.set({ moveDialog: [row.id] }) },
+      {
+        label: row.flagged ? 'Unflag' : 'Flag',
+        icon: 'flag',
+        onSelect: () => void applyToMessages([row.id], { type: 'flag', flagged: !row.flagged }),
+      },
+      {
+        label: row.seen ? 'Mark as unread' : 'Mark as read',
+        icon: row.seen ? 'unread' : 'mail-open',
+        onSelect: () => void applyToMessages([row.id], { type: 'markRead', read: !row.seen }),
+      },
+      ...(canSnooze
+        ? ([{ label: 'Snooze', icon: 'alarm', hint: 'H', onSelect: () => undefined, children: snoozeMenuEntries([row.id]) }] as MenuEntry[])
+        : []),
+      'sep',
+    );
+  }
+  if (canPinHere(ui.view, ui.unreadOnly)) {
+    out.push({ label: row.pinned ? 'Unpin' : 'Pin to top', icon: 'pin', hint: 'Alt+P', onSelect: () => void setPinned([row.id], !row.pinned) });
+  }
+  if (roleOf(row) !== 'sent') {
+    out.push({
+      label: row.muted ? 'Unmute conversation' : 'Mute conversation',
+      icon: 'bell-off',
+      hint: 'Alt+M',
+      onSelect: () => void setMuted([row.id], !row.muted),
+    });
+  }
+  out.push({
+    label: inJunk ? 'Not spam' : 'Report spam',
+    icon: 'spam',
+    onSelect: () => void applyToMessages([row.id], { type: inJunk ? 'notSpam' : 'spam' }),
+  });
+  return out;
 }
 
 /**

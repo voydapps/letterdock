@@ -171,13 +171,6 @@
   }
 }
 
-/* ----- narrow reading pane: the Snooze toolbar button hides below 700px (it stays in the More menu) ----- */
-@container (max-width: 699px) {
-  .rtool .snooze-btn {
-    display: none;
-  }
-}
-
 /* muted line above a stacked conversation */
 .conv-muted-wrap {
   display: flex;

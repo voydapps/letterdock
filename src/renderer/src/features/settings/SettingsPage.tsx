@@ -62,7 +62,7 @@ export function SettingsPage() {
     field.current?.focus();
   };
   const choose = (entry: SettingEntry) => {
-    useUi.getState().openSettings(entry.section, null);
+    useUi.getState().openSettings(entry.section, entry.accountId ?? null);
     setJump({ id: entry.id });
   };
   // Esc empties the field; on an empty field it leaves Settings, as Esc does elsewhere on this page.

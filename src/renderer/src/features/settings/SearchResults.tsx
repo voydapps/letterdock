@@ -1,5 +1,6 @@
 import { useEffect, type KeyboardEvent } from 'react';
 import type { SettingsSection } from '../../store/ui';
+import { useApp } from '../../store/app';
 import { searchSettings, type SettingEntry } from './settingsIndex';
 
 /** What the Settings page shows while the search field has text. */
@@ -14,7 +15,8 @@ export function SearchResults({
   onChoose: (e: SettingEntry) => void;
   onClear: () => void;
 }) {
-  const found = searchSettings(query, pageName);
+  const accounts = useApp((s) => s.accounts);
+  const found = searchSettings(query, pageName, accounts);
   // Up and Down move between the results; above the first one is the search field.
   const onKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
@@ -37,7 +39,7 @@ export function SearchResults({
       ) : (
         <ul className="sresults" onKeyDown={onKeyDown}>
           {found.map((e) => (
-            <li key={e.id}>
+            <li key={`${e.id} ${e.accountId ?? ''}`}>
               <button type="button" className="sresult inset-focus" onClick={() => onChoose(e)}>
                 <b>{e.title}</b>
                 <span>{pageName(e.section)}</span>

@@ -1,5 +1,6 @@
 // The list behind "Search settings" (DESIGN-SPEC 0.9 G). Written by hand, in page order. Each id is a
 // data-setting on its page (tests/renderer/settingsSearch.test.ts fails if one is missing).
+import type { Account } from '../../../../shared/ipc';
 import type { SettingsSection } from '../../store/ui';
 
 export interface SettingEntry {
@@ -8,12 +9,14 @@ export interface SettingEntry {
   title: string;
   /** Other words people may type for it. */
   keywords: string;
+  /** A setting of one account: choosing it opens that account's page. */
+  accountId?: string;
 }
 
 const s = (section: SettingsSection, id: string, title: string, keywords: string): SettingEntry => ({ section, id, title, keywords });
 
 export const SETTINGS_INDEX: SettingEntry[] = [
-  s('accounts', 'add-account', 'Add or change an account', 'signature password sync server color badge remove delete name folders login sign in email address mailbox'),
+  s('accounts', 'add-account', 'Add or change an account', 'sync server color badge remove delete folders login sign in email address mailbox'),
   s('general', 'launch-at-login', 'Start Letterdock when I sign in to Windows', 'startup boot autostart login open automatically'),
   s('general', 'start-hidden', 'Start hidden in the background', 'minimized tray startup'),
   s('general', 'close-to-tray', 'Keep running in the background when I close the window', 'tray quit exit close minimize'),
@@ -64,13 +67,32 @@ export const SETTINGS_INDEX: SettingEntry[] = [
 ];
 
 /**
+ * Signature, password and name exist once per account. With several accounts each result names its account.
+ * An account that signs in with Microsoft has no password here.
+ */
+export function accountEntries(accounts: Account[]): SettingEntry[] {
+  return accounts.flatMap((a) => {
+    const of = accounts.length > 1 ? ` (${a.displayName || a.email})` : '';
+    const entry = (id: string, title: string, keywords: string): SettingEntry => ({
+      ...s('accounts', id, title + of, `${keywords} ${a.email}`),
+      accountId: a.id,
+    });
+    return [
+      entry('account-name', 'Account name', 'rename title'),
+      entry('signature', 'Signature', 'footer sign end of mail'),
+      ...(a.authType === 'oauth2' ? [] : [entry('password', 'Change password', 'login sign in app password')]),
+    ];
+  });
+}
+
+/**
  * Every typed word must be part of the name, the page name or the keywords. Entries whose name has all the
  * words come first; the rest keep page order.
  */
-export function searchSettings(query: string, pageName: (section: SettingsSection) => string): SettingEntry[] {
+export function searchSettings(query: string, pageName: (section: SettingsSection) => string, accounts: Account[] = []): SettingEntry[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [];
   const has = (text: string) => words.every((w) => text.toLowerCase().includes(w));
-  const found = SETTINGS_INDEX.filter((e) => has(`${e.title} ${pageName(e.section)} ${e.keywords}`));
+  const found = [...accountEntries(accounts), ...SETTINGS_INDEX].filter((e) => has(`${e.title} ${pageName(e.section)} ${e.keywords}`));
   return [...found.filter((e) => has(e.title)), ...found.filter((e) => !has(e.title))];
 }

@@ -15,6 +15,7 @@ export type ShortcutId =
   | 'addAccount'
   | 'search'
   | 'commandBox'
+  | 'settingsSearch'
   | 'openEml'
   | 'settings'
   | 'toggleSidebar'
@@ -110,6 +111,14 @@ export const SHORTCUTS: Shortcut[] = [
     keys: 'Ctrl+E / F3',
     match: [k('e', { ctrl: true }), k('F3')],
     gmail: { keys: '/', match: [k('/', { loose: true })] },
+  },
+  {
+    id: 'settingsSearch',
+    group: 'Global',
+    label: 'Search settings (in Settings)',
+    keys: 'Ctrl+F',
+    match: [], // the Settings page listens itself
+    external: true,
   },
   {
     id: 'commandBox',

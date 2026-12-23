@@ -148,16 +148,18 @@ export function AccountSettings({ accountId }: { accountId: string }) {
       ) : null}
 
       <h2>GENERAL</h2>
-      <TextField
-        label="Account name"
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        onBlur={() => {
-          const v = name.trim();
-          if (v && v !== account.displayName) void save({ displayName: v });
-          else setName(account.displayName);
-        }}
-      />
+      <div data-setting="account-name">
+        <TextField
+          label="Account name"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => {
+            const v = name.trim();
+            if (v && v !== account.displayName) void save({ displayName: v });
+            else setName(account.displayName);
+          }}
+        />
+      </div>
       <BadgeField
         key={account.badge}
         value={account.badge}
@@ -225,7 +227,7 @@ export function AccountSettings({ accountId }: { accountId: string }) {
       </div>
 
       <h2>SIGNATURE</h2>
-      <div className="field">
+      <div className="field" data-setting="signature">
         <label htmlFor="sig">Signature (plain text)</label>
         <textarea
           id="sig"
@@ -296,7 +298,9 @@ export function AccountSettings({ accountId }: { accountId: string }) {
             Outgoing: {account.smtp.host}:{account.smtp.port} {account.smtp.security === 'ssl' ? 'SSL/TLS' : 'STARTTLS'}
           </div>
           <div className="hint" style={{ marginBottom: 8 }}>User name: {account.username}</div>
-          <Button onClick={() => setPwDialog(true)}>Change password</Button>
+          <div data-setting="password">
+            <Button onClick={() => setPwDialog(true)}>Change password</Button>
+          </div>
         </>
       )}
 

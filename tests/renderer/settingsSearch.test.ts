@@ -104,3 +104,16 @@ describe('settings search', () => {
     await act(async () => root.unmount());
   });
 });
+
+describe('account settings in the search', () => {
+  it('names each account, and offers a password only where there is one', async () => {
+    const { searchSettings } = await import('../../src/renderer/src/features/settings/settingsIndex');
+    const account = (id: string, displayName: string, authType: 'password' | 'oauth2') =>
+      ({ id, displayName, email: `${id}@example.com`, authType }) as never;
+    const both = [account('a', 'Home', 'password'), account('b', 'Work', 'oauth2')];
+    const titles = (q: string) => searchSettings(q, () => 'Accounts', both).map((e) => e.title);
+    expect(titles('signature')).toEqual(['Signature (Home)', 'Signature (Work)']);
+    expect(titles('change password')).toEqual(['Change password (Home)']);
+    expect(searchSettings('signature', () => 'Accounts', [both[0]!]).map((e) => [e.title, e.accountId])).toEqual([['Signature', 'a']]);
+  });
+});

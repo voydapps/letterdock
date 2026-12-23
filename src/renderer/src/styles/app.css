@@ -2563,6 +2563,9 @@ select.inp {
 .sin .set p.indent {
   margin: 0 0 0 28px;
 }
+.sin .set .sw + .rad-hint {
+  margin-left: 50px; /* under the label of the switch */
+}
 .sin .set .rad-hint + .rad {
   margin-top: 8px;
 }

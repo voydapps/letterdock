@@ -134,6 +134,7 @@ const settingsPatch = z
     afterRemove: z.enum(['stay', 'next']),
     offerCleanup: z.boolean(),
     theme: z.enum(['system', 'light', 'dark']),
+    mailTextSize: z.union([z.literal(12), z.literal(14), z.literal(16), z.literal(18), z.literal(20)]),
     startMinimizedToTray: z.boolean(),
     closeToTray: z.boolean(),
     launchAtLogin: z.boolean(),

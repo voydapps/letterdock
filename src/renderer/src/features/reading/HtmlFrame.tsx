@@ -9,7 +9,7 @@ import { verifyContrast, type RenderPlan } from '../../lib/emailTheme';
 import { QUOTE_TOGGLE_ATTR, setQuoteOpen } from '../../lib/quotes';
 import { reportActionError } from '../../store/toasts';
 import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
-import { activePreset } from '../../store/app';
+import { activePreset, useApp } from '../../store/app';
 import { releaseAutoOpen } from '../../lib/autoOpen';
 
 const MIN_FRAME_HEIGHT = 24;
@@ -45,6 +45,15 @@ function dropColumnNeed(col: HTMLElement | null, root: HTMLElement | null, frame
 
 const FRAME_KEYS: ShortcutId[] = ['back', 'closeWindow', 'print', 'reply', 'replyAll', 'forward', 'delete', 'archive', 'markUnread', 'move', 'nextPane', 'prevPane'];
 
+/**
+ * "Text size in mails": the whole message is zoomed, so mail with fixed pixel sizes grows too, with its pictures
+ * and tables. The document is not built again. Normal leaves it untouched.
+ */
+function applyTextSize(doc: Document, size: number): void {
+  if (size === 14) doc.body.style.removeProperty('zoom');
+  else doc.body.style.setProperty('zoom', String(size / 14));
+}
+
 /** Message documents whose links are taken care of (a document is prepared once, before or when it has loaded). */
 const linkDocs = new WeakSet<Document>();
 
@@ -68,6 +77,13 @@ export function HtmlFrame({
   const planRef = useRef(plan);
   const rejectRef = useRef(onReject);
   const senderRef = useRef(verifiedSender);
+  const textSize = useApp((s) => s.settings?.mailTextSize ?? 14);
+  const textSizeRef = useRef(textSize);
+  const resizeRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    textSizeRef.current = textSize;
+    resizeRef.current?.();
+  }, [textSize]);
   // Quotes the reader opened (by their number). The frame is built again when images load or the theme
   // changes; the quotes stay open then. State is per message because a message has its own frame.
   const openQuotes = useRef<Set<string>>(new Set());
@@ -169,7 +185,9 @@ export function HtmlFrame({
         if (growCol) growCol.style.maxWidth = '';
         if (frame.style.width) frame.style.width = '';
         frame.style.height = '0px';
-        const sw = Math.max(docEl.scrollWidth, doc.body?.scrollWidth ?? 0);
+        // A zoomed body ("Text size in mails") reports its sizes before the zoom, so only the document counts then.
+        const body = doc.body?.style.zoom ? null : doc.body;
+        const sw = Math.max(docEl.scrollWidth, body?.scrollWidth ?? 0);
         let need = 0;
         if (growCol && wrap && sw > wrap.clientWidth + 1) {
           need = Math.ceil(sw) + (growCol.getBoundingClientRect().width - wrap.clientWidth); // plus card border and padding
@@ -178,7 +196,7 @@ export function HtmlFrame({
         // Still wider than the free width: the wrapper scrolls it sideways.
         if (wrap ? sw > wrap.clientWidth + 1 : sw > docEl.clientWidth + 1) frame.style.width = `${Math.ceil(sw)}px`;
         if (wrap && keepLeft) wrap.scrollLeft = keepLeft;
-        const h = Math.max(docEl.scrollHeight, doc.body?.scrollHeight ?? 0);
+        const h = Math.max(docEl.scrollHeight, body?.scrollHeight ?? 0);
         frame.style.height = `${Math.max(MIN_FRAME_HEIGHT, Math.ceil(h))}px`;
         syncBar();
       };
@@ -197,6 +215,11 @@ export function HtmlFrame({
         reveal();
       }
       showClippedContent(doc);
+      applyTextSize(doc, textSizeRef.current);
+      resizeRef.current = () => {
+        applyTextSize(doc, textSizeRef.current);
+        measure();
+      };
       measure();
       ro?.disconnect();
       ro = new ResizeObserver(measure);
@@ -302,6 +325,7 @@ export function HtmlFrame({
       frame.removeEventListener('load', bindDoc);
       barEl?.removeEventListener('scroll', onBarScroll);
       frame.removeEventListener('load', attach);
+      resizeRef.current = null;
       dropColumnNeed(frame.closest('.rin'), frame.closest('.rbody'), frame);
       ro?.disconnect();
       if (revealTimer) clearTimeout(revealTimer);

@@ -1,5 +1,6 @@
 import { SelectField, Switch, TextField } from '../../components/ui';
 import { useApp } from '../../store/app';
+import { MAIL_TEXT_SIZES, type MailTextSize } from '../../../../shared/ipc';
 import { Setting, useSetting } from './common';
 
 // ---------- Reading ----------
@@ -21,6 +22,21 @@ export function Reading() {
     <>
       <h1>Reading</h1>
       <h2>MESSAGES</h2>
+      <Setting id="text-size">
+        <SelectField
+          label="Text size in mails"
+          value={String(settings.mailTextSize)}
+          onChange={(e) => void set({ mailTextSize: Number(e.target.value) as MailTextSize })}
+          style={{ maxWidth: 260 }}
+          help="Changes how mail looks when you read it. Ctrl and + still makes the whole app bigger."
+        >
+          {MAIL_TEXT_SIZES.map((n, i) => (
+            <option key={n} value={n}>
+              {['Small', 'Normal', 'Large', 'Very large', 'Largest'][i]} ({n})
+            </option>
+          ))}
+        </SelectField>
+      </Setting>
       <Setting id="mark-read">
         <SelectField
           label="Mark a message as read"

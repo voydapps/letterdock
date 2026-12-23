@@ -331,6 +331,7 @@ const settings: AppSettings = {
   markReadDelayMs: 1500,
   afterRemove: 'stay',
   offerCleanup: true,
+  mailTextSize: 14,
   remoteImages: 'block',
   theme: 'system',
   startMinimizedToTray: false,

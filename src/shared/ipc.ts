@@ -1463,6 +1463,10 @@ export interface LoadOlderRes {
 }
 
 // ---------- settings (non-secret) ----------
+/** "Text size in mails" (DESIGN-SPEC 0.9 H): Small, Normal, Large, Very large, Largest. */
+export const MAIL_TEXT_SIZES = [12, 14, 16, 18, 20] as const;
+export type MailTextSize = (typeof MAIL_TEXT_SIZES)[number];
+
 export interface AppSettings {
   notifications: {
     enabled: boolean;
@@ -1477,6 +1481,8 @@ export interface AppSettings {
   /** Offer to clean up a sender after three of its messages were deleted unopened (`cleanup:offer`). Default true. */
   offerCleanup: boolean;
   theme: 'system' | 'light' | 'dark';
+  /** How big mail looks when it is read. Default 14. The list, compose, sending and printing do not change. */
+  mailTextSize: MailTextSize;
   startMinimizedToTray: boolean;
   closeToTray: boolean;
   launchAtLogin: boolean;

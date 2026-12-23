@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { call } from '../../lib/api';
+import { useApp } from '../../store/app';
 import { hideLinkTarget, watchLinks } from '../../lib/linkLine';
 import { QUOTE_HIDE, QUOTE_SHOW, splitQuotedText } from '../../lib/quotes';
 import { linkify } from '../../lib/linkify';
@@ -31,6 +32,7 @@ function Linkified({ text }: { text: string }) {
 }
 
 export function TextBody({ text }: { text: string }) {
+  const size = useApp((s) => s.settings?.mailTextSize ?? 14);
   const parts = useMemo(() => splitQuotedText(text), [text]);
   const [open, setOpen] = useState<Set<number>>(new Set());
   const box = useRef<HTMLDivElement>(null);
@@ -40,7 +42,7 @@ export function TextBody({ text }: { text: string }) {
     return () => hideLinkTarget();
   }, []);
   return (
-    <div ref={box} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: '21px' }}>
+    <div ref={box} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: size, lineHeight: 1.5 }}>
       {parts.map((p, i) =>
         !p.quoted ? (
           <div key={i}>

@@ -47,7 +47,7 @@ describe('Settings pages', () => {
       expect(host.querySelector('.snav [aria-current="page"]')?.textContent?.toLowerCase()).toBe(section);
       return [...host.querySelectorAll<HTMLElement>('[data-setting]')].map((e) => e.dataset.setting);
     };
-    expect(await ids('reading')).toEqual(['mark-read', 'after-remove', 'conversations', 'cleanup-offer', 'snooze-times']);
+    expect(await ids('reading')).toEqual(['text-size', 'mark-read', 'after-remove', 'conversations', 'cleanup-offer', 'snooze-times']);
     expect(await ids('writing')).toEqual(['undo-send', 'cc-bcc', 'compose-window', 'suggestions', 'quick-replies']);
     expect(await ids('privacy')).toEqual(['remote-images', 'allowed-senders', 'tracker-note', 'unsubscribe-history']);
     expect(await ids('storage')).toEqual(['mail-cache-size', 'prefetch', 'image-cache-size', 'image-cache-age', 'clear-images']);

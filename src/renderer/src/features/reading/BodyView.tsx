@@ -65,6 +65,7 @@ export function BodyView({
 }) {
   const file = useFileMode();
   const darkTheme = useThemeState((s) => s.dark);
+  const textSize = useApp((s) => s.settings?.mailTextSize ?? 14);
   const showTrackerNotice = useApp((s) => s.settings?.showTrackerNotice ?? true);
   const remoteImages = useApp((s) => s.settings?.remoteImages ?? 'block');
   // The tracker list loads the first time an HTML message opens (DESIGN-SPEC 3.13.7). Until then the message waits a moment.
@@ -245,7 +246,7 @@ export function BodyView({
         ) : body.text ? (
           <TextBody text={body.text} />
         ) : (
-          <p style={{ color: 'var(--t3)' }}>(This message has no text.)</p>
+          <p style={{ color: 'var(--t3)', fontSize: textSize, lineHeight: 1.5 }}>(This message has no text.)</p>
         )}
       </div>
     </>

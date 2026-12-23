@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import type { AppSettings, OAuthSettings, OAuthSettingsUpdate, QuickReply } from '../shared/ipc';
+import { MAIL_TEXT_SIZES, type AppSettings, type OAuthSettings, type OAuthSettingsUpdate, type QuickReply } from '../shared/ipc';
 import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REPLY_TEXT_MAX } from '../shared/ipc';
 import { AppException } from '../shared/errors';
 import { BUILT_IN_MICROSOFT_CLIENT_ID } from './buildConfig';
@@ -13,6 +13,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   afterRemove: 'stay',
   offerCleanup: true,
   theme: 'system',
+  mailTextSize: 14,
   startMinimizedToTray: false,
   closeToTray: false,
   launchAtLogin: false,
@@ -90,6 +91,7 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
     }
   }
   if (![0, 7, 30, 90, -1].includes(out.prefetchDays)) out.prefetchDays = 30; // only the listed choices
+  if (!MAIL_TEXT_SIZES.includes(out.mailTextSize)) out.mailTextSize = 14; // only the listed sizes
   if (out.afterRemove !== 'next') out.afterRemove = 'stay';
   if (out.shortcutPreset !== 'gmail') out.shortcutPreset = 'outlook'; // only the two known styles
   out.quickReplies = sanitizeQuickReplies(out.quickReplies);

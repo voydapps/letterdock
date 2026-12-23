@@ -897,12 +897,30 @@ export class ActionService implements PendingOpsApi {
       for (const op of moves) {
         if (op.p.destFolderId !== folder.id || op.p.destPath !== undefined) continue;
         const next = this.queue.behind(op);
+        const found = this.rowOf(op.p);
+        const row = !next && found?.folder_id === folder.id ? found : null;
+        if (op.p.srcPath !== undefined && !op.inFlight && !op.p.sent) {
+          // It has to get out of a folder that is deleted behind it, and this one may never be made on the server.
+          const to = this.safePlace(accountId, [folder.id, next?.p.destFolderId]);
+          if (to) {
+            op.p = { ...op.p, destFolderId: to.id };
+            this.queue.persistPayload(op);
+            touched.add(folder.id);
+            touched.add(to.id);
+            if (next) {
+              next.p = { ...next.p, srcFolderId: to.id };
+              this.queue.persistPayload(next);
+            } else if (row) {
+              this.ctx.messages.relocate(row.id, to.id, -row.id);
+              updated.push(row.id);
+            }
+            continue;
+          }
+        }
         if (next) {
           if (!this.mustStay(op)) this.skipMove(op, next, touched, removed);
           continue;
         }
-        const found = this.rowOf(op.p);
-        const row = found?.folder_id === folder.id ? found : null;
         if (!this.mustStay(op)) {
           if (row) {
             this.cancelMove(row, op, touched, removed);
@@ -912,9 +930,7 @@ export class ActionService implements PendingOpsApi {
         }
         // The mail may be in this folder on the server already: it has to come out again before the folder goes.
         const src = op.p.srcPath === undefined ? this.ctx.folders.row(op.p.srcFolderId) : null;
-        const back = [src, this.ctx.folders.rowByRole(accountId, 'trash'), this.ctx.folders.rowByRole(accountId, 'inbox')].find(
-          (f) => f && f.id !== folder.id,
-        );
+        const back = src && src.id !== folder.id ? src : this.safePlace(accountId, [folder.id]);
         if (!back) continue;
         const { msgId, mid, key, date, size } = op.p;
         this.queue.addMove(accountId, {
@@ -939,6 +955,12 @@ export class ActionService implements PendingOpsApi {
     for (const f of touched) this.ctx.folders.recomputeCounts(f);
     const gone = new Set(removed);
     this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !gone.has(id)), removed });
+  }
+
+  /** Where mail goes when its folder goes away: Trash, or the Inbox. */
+  private safePlace(accountId: string, not: readonly (FolderId | undefined)[]): FolderRow | null {
+    const f = [this.ctx.folders.rowByRole(accountId, 'trash'), this.ctx.folders.rowByRole(accountId, 'inbox')];
+    return f.find((x) => x && !not.includes(x.id)) ?? null;
   }
 
   /** A move that was never sent goes to a folder that is about to go: the one behind it starts where this one did. */

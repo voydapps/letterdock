@@ -75,6 +75,10 @@ const leafOf = (path: string, delimiter: string | null): string =>
 const renamed = (path: string, from: string, to: string, delimiter: string | null): string =>
   path === from ? to : delimiter && path.startsWith(from + delimiter) ? to + path.slice(from.length) : path;
 
+/** `path` is this folder, or in it. */
+const within = (path: string, folder: string, delimiter: string | null): boolean =>
+  path === folder || (delimiter !== null && path.startsWith(folder + delimiter));
+
 const parentPath = (path: string, delimiter: string | null): string | null => {
   if (!delimiter) return null;
   const i = path.lastIndexOf(delimiter);
@@ -159,30 +163,37 @@ export class FolderOps {
     this.ctx.hub.touchCounts();
   }
 
-  /** Rewrite the paths in waiting folder ops: `from` (and everything below it) becomes `to`. */
-  private rewritePaths(accountId: string, from: string, to: string, delimiter: string | null): void {
+  /**
+   * A folder has another path on the server than its waiting changes say (`from`, right after what was sent): they
+   * follow, until it gets another name or is deleted. Another folder can have the name after that. The rows here
+   * follow too. False: that name is taken here.
+   */
+  private follow(accountId: string, from: string, to: string, delimiter: string | null): boolean {
     const re = (p: string): string => renamed(p, from, to, delimiter);
     for (const o of this.queue.folderOps(accountId)) {
-      if (o.inFlight) continue;
-      let before: string;
-      switch (o.kind) {
-        case 'folderCreate':
-          before = JSON.stringify(o.p);
-          o.p = { ...o.p, path: re(o.p.path) };
-          break;
-        case 'folderRename':
-          before = JSON.stringify(o.p);
-          o.p = { ...o.p, fromPath: re(o.p.fromPath), toPath: re(o.p.toPath) };
-          break;
-        case 'folderDelete':
-          before = JSON.stringify(o.p);
-          o.p = { ...o.p, path: re(o.p.path) };
-          break;
-        default:
-          continue;
+      if (o.inFlight || o.kind === 'folderEmpty') continue;
+      const before = o.p;
+      if (o.kind === 'folderRename') o.p = { ...o.p, fromPath: re(o.p.fromPath), toPath: re(o.p.toPath) };
+      else if (o.kind === 'folderCreate') o.p = { ...o.p, path: re(o.p.path) };
+      else o.p = { ...o.p, path: re(o.p.path) };
+      if (JSON.stringify(before) !== JSON.stringify(o.p)) this.queue.persistPayload(o);
+      if ('path' in before) {
+        if (o.kind === 'folderDelete' && before.path === from) return true;
+      } else if (before.fromPath === from) return true;
+      else {
+        // (A folder above it got another name.)
+        from = renamed(from, before.fromPath, before.toPath, delimiter);
+        to = renamed(to, before.fromPath, before.toPath, delimiter);
       }
-      if (before !== JSON.stringify(o.p)) this.queue.persistPayload(o);
     }
+    if (this.takenHere(accountId, to, delimiter)) return false;
+    this.ctx.folders.renamePath(accountId, from, to, delimiter);
+    return true;
+  }
+
+  /** Is there a folder with this path here, or one below it? */
+  takenHere(accountId: string, path: string, delimiter: string | null): boolean {
+    return this.ctx.folders.rowsForAccount(accountId).some((r) => within(r.path, path, delimiter));
   }
 
   /** Remove a folder row and its messages from this PC. */
@@ -237,11 +248,9 @@ export class FolderOps {
     this.errors.delete(String(row.id));
     const create = this.waitingCreate(accountId, row.id);
     this.ctx.db.transaction(() => {
-      if (create && !create.inFlight) {
+      if (create && !create.inFlight && this.onlyItsOwn(row, newPath)) {
         // Create then rename = create with the final name.
-        const oldOp = create.p.path;
-        const newOp = oldOp.slice(0, oldOp.length - leafOf(oldOp, row.delimiter).length) + leaf;
-        this.rewritePaths(accountId, oldOp, newOp, row.delimiter);
+        this.follow(accountId, row.path, newPath, row.delimiter);
       } else {
         const last = this.openRename(row, newPath);
         if (last) {
@@ -257,8 +266,8 @@ export class FolderOps {
             toPath: newPath,
           });
         }
+        this.ctx.folders.renamePath(accountId, row.path, newPath, row.delimiter);
       }
-      this.ctx.folders.renamePath(accountId, row.path, newPath, row.delimiter);
     })();
     this.changed(accountId);
     this.host.kick(accountId);
@@ -271,7 +280,7 @@ export class FolderOps {
   deleteLocal(row: FolderRow): string | null {
     const accountId = row.account_id;
     const create = this.waitingCreate(accountId, row.id);
-    if (create && !create.inFlight) {
+    if (create && !create.inFlight && !this.carries(row)) {
       // Create then delete = nothing. The folder was never on the server.
       for (const child of this.localChildren(accountId, row)) this.cancelLocalNew(child);
       this.cancelLocalNew(row);
@@ -281,9 +290,10 @@ export class FolderOps {
     this.host.leaveFolder(row);
     let key = '';
     this.queue.atomic(() => {
-      // Rename then delete = delete the original. Only when nothing is between the two: a folder that was made since
-      // can have the old name. Else the rename is sent, and then the folder is deleted under its new name.
-      const last = this.openRename(row);
+      // Rename then delete = delete the original. Only when nothing is between the two, and the old name is free here.
+      // Else the rename is sent, and then the folder is deleted under its new name.
+      let last = this.openRename(row);
+      if (last && this.takenHere(accountId, last.p.fromPath, row.delimiter)) last = null;
       let path = row.path;
       if (last) {
         path = last.p.fromPath;
@@ -445,9 +455,37 @@ export class FolderOps {
     const op = ops[i];
     if (op?.kind !== 'folderRename' || op.inFlight) return null;
     const mine = [op.p.fromPath, op.p.toPath, ...(newPath === undefined ? [] : [newPath])];
-    const d = row.delimiter;
-    const near = (a: string, b: string) => a === b || (d !== null && (a.startsWith(b + d) || b.startsWith(a + d)));
-    return ops.slice(i + 1).some((o) => this.pathsIn(o).some((p) => mine.some((m) => near(p, m)))) ? null : op;
+    return this.areAbout(ops.slice(i + 1), mine, row.delimiter) ? null : op;
+  }
+
+  /**
+   * May the create of this new folder get the name `newPath`? Not when any other waiting change is about the old or the
+   * new name: a create stands where it was made, and the name can be in use there. Then a rename goes behind them.
+   */
+  private onlyItsOwn(row: FolderRow, newPath: string): boolean {
+    const own = new Set([row.id, ...this.localChildren(row.account_id, row).map((r) => r.id)]);
+    const others = this.queue.folderOps(row.account_id).filter((o) => o.kind !== 'folderCreate' || !own.has(o.p.folderId));
+    const create = this.waitingCreate(row.account_id, row.id);
+    return create?.p.path === row.path && !this.areAbout(others, [row.path, newPath], row.delimiter);
+  }
+
+  /**
+   * A new folder that got its name by a waiting rename, and folders of the server are in it: they get their name by the
+   * same rename, so it has to be sent.
+   */
+  private carries(row: FolderRow): boolean {
+    const own = new Set([row.id, ...this.localChildren(row.account_id, row).map((r) => r.id)]);
+    const ops = this.queue.folderOps(row.account_id);
+    if (!ops.some((o) => o.kind === 'folderRename' && o.p.folderId === row.id)) return false;
+    return (
+      this.ctx.folders.rowsForAccount(row.account_id).some((r) => !own.has(r.id) && within(r.path, row.path, row.delimiter)) ||
+      this.areAbout(ops.filter((o) => !('folderId' in o.p && own.has(o.p.folderId))), [row.path], row.delimiter)
+    );
+  }
+
+  /** Is one of these changes about one of the paths, or a folder above or below it? */
+  private areAbout(ops: readonly FolderOp[], paths: readonly string[], d: string | null): boolean {
+    return ops.some((o) => this.pathsIn(o).some((p) => paths.some((m) => within(p, m, d) || within(m, p, d))));
   }
 
   /** Read the folder list from the server again, in the background. `back`: a folder that comes back, with its mail. */
@@ -511,10 +549,8 @@ export class FolderOps {
         const row = this.ctx.folders.row(op.p.folderId);
         this.errors.set(String(op.p.folderId), err);
         this.finish(op);
-        this.rewritePaths(accountId, op.p.toPath, op.p.fromPath, row?.delimiter ?? this.delimiterFor(accountId));
-        if (row && row.path === op.p.toPath) {
-          this.ctx.folders.renamePath(accountId, row.path, op.p.fromPath, row.delimiter);
-        }
+        // (The old name is in use here again: the list of the server decides.)
+        if (!this.follow(accountId, op.p.toPath, op.p.fromPath, row?.delimiter ?? this.delimiterFor(accountId))) this.rediscover(accountId);
         if (row) this.notify(accountId, 'rename', leafOf(op.p.toPath, row?.delimiter ?? null), 'refused');
         break;
       }
@@ -567,20 +603,18 @@ export class FolderOps {
     const path = await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
         const all = await c.list();
-        const have = all.find((e) => e.path === wanted);
+        const have = all.find((e) => e.path === wanted && !e.flags.has('\\Noselect') && !e.flags.has('\\NonExistent'));
         if (have) return have.path; // it exists already (made elsewhere): use it
         const res = await c.mailboxCreate(wanted);
         await c.mailboxSubscribe(res.path).catch(() => undefined);
         return res.path;
       }),
     );
-    if (path !== row.path) {
-      const clash = this.ctx.folders.rowByPath(accountId, path);
-      if (!clash || clash.id === row.id) {
-        this.ctx.folders.renamePath(accountId, row.path, path, row.delimiter);
-      }
-    }
-    this.finish(op);
+    this.queue.atomic(() => {
+      this.finish(op);
+      // (Some servers put a prefix in front. The row can have another name by now: a rename waits behind this.)
+      if (path !== wanted) this.follow(accountId, wanted, path, row.delimiter);
+    });
     return 'done';
   }
 
@@ -626,7 +660,7 @@ export class FolderOps {
     }
     this.queue.atomic(() => {
       this.finish(op);
-      if (res.to !== toPath) this.rewritePaths(accountId, toPath, res.to, delimiter);
+      if (res.to !== toPath) this.follow(accountId, toPath, res.to, delimiter);
       // Moves out of a folder that is not here any more remember its path on the server.
       const now = (p: string | undefined) => p !== undefined && renamed(p, fromPath, res.to, delimiter);
       for (const o of this.queue.forAccount(accountId)) {
@@ -637,7 +671,6 @@ export class FolderOps {
       }
     });
     if (res.to !== toPath) {
-      this.ctx.folders.renamePath(accountId, toPath, res.to, delimiter);
       this.changed(accountId);
       if (row) this.notify(accountId, 'rename', leafOf(toPath, delimiter), 'exists', leafOf(res.to, delimiter));
     }

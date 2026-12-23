@@ -3,7 +3,7 @@
 import type { LightTargets, MessageHeader, MessageId, MuteSetReq } from '../../../shared/ipc';
 import { MAX_PINS_PER_FOLDER } from '../../../shared/ipc';
 import { asAppError, call } from './api';
-import { nextToSelect } from './actions';
+import { keepPlace, nextToSelect } from './actions';
 import { snoozeOptions, snoozeUntilText } from './snooze';
 import { useApp } from '../store/app';
 import type { MenuEntry } from '../components/ui';
@@ -91,9 +91,11 @@ export async function setMuted(ids: MessageId[], muted: boolean): Promise<void> 
     const token = res.undoToken;
     if (muted) {
       if (res.archivedCount > 0) {
+        const restore = keepPlace(ids);
         useList.getState().removeLocal(ids);
         if (next !== null) useList.getState().selectOnly(next);
         else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+        restore();
       }
       toast('Conversation muted. New replies go straight to Archive.', {
         duration: 6000,
@@ -128,9 +130,11 @@ export async function snoozeMessages(ids: MessageId[], until: number, keepRows =
   const next = keepRows ? null : nextToSelect(ids);
   const targets = targetsOf(ids);
   if (!keepRows) {
+    const restore = keepPlace(ids);
     list.removeLocal(ids);
     if (next !== null) list.selectOnly(next);
     else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+    restore();
   }
   try {
     const res = await call('snooze.set', { ...targets, until });

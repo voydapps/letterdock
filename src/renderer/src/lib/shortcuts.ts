@@ -7,6 +7,8 @@ export const DEFAULT_PRESET: ShortcutPreset = 'outlook';
 /** Window events for j / k (list) and n / p (conversation): the list and the conversation do their own scrolling and focus. */
 export const LIST_MOVE_EVENT = 'ld:list-move';
 export const CONV_MOVE_EVENT = 'ld:conv-move';
+/** Rows left the list in bulk: give the list the keyboard again, at the row in `detail`. */
+export const LIST_KEEP_PLACE_EVENT = 'ld:list-keep-place';
 
 export type ShortcutId =
   | 'compose'

@@ -121,6 +121,11 @@ interface Job {
   reject: (e: unknown) => void;
 }
 
+/** The pool was closed (stop, going offline): a connection problem, never the fault of the job. */
+function poolClosed(): Error {
+  return Object.assign(new Error('pool closed'), { code: 'NoConnection' });
+}
+
 const PRIORITY_ORDER: Priority[] = ['user', 'sync', 'background'];
 
 /**
@@ -140,11 +145,12 @@ export class WorkPool {
     private readonly create: () => Promise<ImapFlow>,
     private readonly maxSize: () => number,
     private readonly global: Semaphore,
-    private readonly idleCloseMs = 60_000,
+    /** How long an unused connection stays open. */
+    private readonly idleCloseMs: () => number = () => 60_000,
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
-    if (this.closed) return Promise.reject(new Error('pool closed'));
+    if (this.closed) return Promise.reject(poolClosed());
     return new Promise<T>((resolve, reject) => {
       this.queues[priority].push({
         priority,
@@ -188,8 +194,9 @@ export class WorkPool {
         client = pooled.client;
       }
       if (client && !client.usable) client = null;
+      if (this.closed) throw poolClosed(); // closed while waiting for a slot: do not connect
       if (!client) client = await this.create();
-      if (this.closed) throw new Error('pool closed'); // closed while connecting: do not start work
+      if (this.closed) throw poolClosed(); // closed while connecting: do not start work
       this.busy.add(client);
       const result = await job.run(client);
       job.resolve(result);
@@ -214,8 +221,27 @@ export class WorkPool {
     const timer = setTimeout(() => {
       this.idle = this.idle.filter((i) => i.client !== client);
       client.logout().catch(() => client.close());
-    }, this.idleCloseMs);
+    }, this.idleCloseMs());
     this.idle.push({ client, timer });
+  }
+
+  /** Take over a client that is already signed in; the next job uses it. */
+  adopt(client: ImapFlow): void {
+    this.giveBack(client);
+  }
+
+  /** Close the unused connections (after sleep they are most likely dead without knowing it). */
+  dropIdle(): void {
+    for (const i of this.idle.splice(0)) {
+      clearTimeout(i.timer);
+      this.discard(i.client);
+    }
+  }
+
+  /** Close every connection, also the ones in use (their jobs fail and can be tried again). */
+  dropAll(): void {
+    this.dropIdle();
+    for (const c of this.busy) this.discard(c);
   }
 
   private discard(client: ImapFlow): void {
@@ -234,13 +260,9 @@ export class WorkPool {
   async close(): Promise<void> {
     this.closed = true;
     for (const p of PRIORITY_ORDER) {
-      for (const j of this.queues[p].splice(0)) j.reject(new Error('pool closed'));
+      for (const j of this.queues[p].splice(0)) j.reject(poolClosed());
     }
-    for (const i of this.idle.splice(0)) {
-      clearTimeout(i.timer);
-      this.discard(i.client);
-    }
-    for (const c of this.busy) this.discard(c);
+    this.dropAll();
     if (this.active > 0) {
       await new Promise<void>((res) => {
         const t = setTimeout(res, 3_000);

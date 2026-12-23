@@ -18,6 +18,7 @@ import { useApp } from '../store/app';
 import { useList, type ListItem } from '../store/list';
 import { isUnified, useUi } from '../store/ui';
 import { useUndo, undoWithToken } from '../store/undo';
+import { LIST_KEEP_PLACE_EVENT } from './shortcuts';
 import { toast, toastError } from '../store/toasts';
 
 /**
@@ -116,6 +117,27 @@ export function nextToSelect(ids: MessageId[]): MessageId | null {
 }
 
 /**
+ * For rows that leave in bulk (there is no "next mail" to open): call before they are removed, then
+ * run the result after. The focus goes to the row that moved into the first removed place, without
+ * opening or selecting it. A single open mail does nothing here: its neighbour is opened instead.
+ */
+export function keepPlace(ids: MessageId[]): () => void {
+  const { items, selectedIds, focusId } = useList.getState();
+  const gone = new Set(ids);
+  const single = selectedIds.length === 1 && gone.has(selectedIds[0]!);
+  const at = items.findIndex((m) => gone.has(m.id));
+  const mine = (focusId !== null && gone.has(focusId)) || selectedIds.some((id) => gone.has(id));
+  if (single || at < 0 || !mine) return () => undefined;
+  return () => {
+    const rest = useList.getState().items;
+    const row = rest[Math.min(at, rest.length - 1)];
+    if (!row) return;
+    useList.getState().setFocus(row.id);
+    window.dispatchEvent(new CustomEvent(LIST_KEEP_PLACE_EVENT, { detail: row.id }));
+  };
+}
+
+/**
  * Run an action on messages. Read and flag changes show instantly. Moves, deletes and spam
  * remove the rows at once, show an Undo toast, and come back by themselves if the server says no
  * (the engine then sends action:failed and messages:changed).
@@ -158,9 +180,11 @@ export async function applyToRealMessages(ids: MessageId[], action: MessageActio
     action.type === 'deletePermanent' ||
     (action.type === 'delete' && msgs.length > 0 && msgs.every((m) => folderById(m.folderId)?.role === 'trash'));
   const next = nextToSelect(ids);
+  const restore = keepPlace(ids);
   list.removeLocal(ids);
   if (next !== null) list.selectOnly(next);
   else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+  restore();
 
   let res: ApplyActionRes;
   try {
@@ -313,9 +337,11 @@ async function applyToConversations(rows: ListItem[], action: MessageAction, opt
     action.type === 'deletePermanent' ||
     (action.type === 'delete' && rows.length > 0 && rows.every((m) => folderById(m.folderId)?.role === 'trash'));
   const next = nextToSelect(ids);
+  const restore = keepPlace(ids);
   list.removeLocal(ids);
   if (next !== null) list.selectOnly(next);
   else if (useUi.getState().mode === 'narrow') useUi.setState({ readerOpen: false });
+  restore();
 
   let res: ConversationActRes;
   try {

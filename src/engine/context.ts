@@ -5,6 +5,7 @@ import type { Db } from './db/connection';
 import type { AccountRepo } from './db/repos/accountRepo';
 import type { FolderRepo, FolderRow, ListedFolder } from './db/repos/folderRepo';
 import type { MessageRepo } from './db/repos/messageRepo';
+import type { ConnTimings } from './imap/connTimings';
 import type { Logger } from './logger';
 import type { PrefetchResult } from './messages/prefetch';
 
@@ -290,6 +291,8 @@ export interface EngineContext {
   imapTrustedCa?: string | Buffer;
   /** Set by the engine: download one message body in the background (see messages/prefetch.ts). */
   prefetchMessage?: (id: number) => Promise<PrefetchResult>;
+  /** Test-only: other waits, or another clock, for the connection logic (see imap/connTimings.ts). */
+  connTimings?: Partial<ConnTimings>;
   /** Wait after the first sync before the background download starts. Default 20000. */
   prefetchStartDelayMs?: number;
   /** Pause between two background downloads of one account. Default 250. */

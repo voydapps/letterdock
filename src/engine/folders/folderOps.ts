@@ -356,6 +356,14 @@ export class FolderOps {
     }
   }
 
+  /** Read the folder list from the server again, in the background. */
+  private rediscover(accountId: string): void {
+    void this.sessions
+      .get(accountId)
+      .discoverFolders()
+      .catch((e) => this.ctx.log.warn({ accountId, err: String((e as Error)?.message ?? e) }, 'reading the folder list failed'));
+  }
+
   /** The op ended for good (done, dropped or refused). */
   private finish(op: FolderOp): void {
     this.queue.remove(op);
@@ -366,7 +374,7 @@ export class FolderOps {
   private failed(accountId: string, op: FolderOp, err: AppError): FolderOutcome {
     if (shouldKeep(err, [op])) {
       this.ctx.log.info({ code: err.code, kind: op.kind }, 'folder change kept for later');
-      this.queue.noteFailure([op], err.message);
+      this.queue.noteFailure([op], err.message, err.code);
       return 'stalled';
     }
     this.ctx.log.warn({ code: err.code, kind: op.kind }, 'server refused a folder change; undoing');
@@ -413,7 +421,7 @@ export class FolderOps {
         this.errors.set(`del:${accountId}:${op.p.path}`, err);
         this.finish(op);
         // The folder is still on the server: the next folder refresh brings it back.
-        void this.sessions.get(accountId).discoverFolders().catch(() => undefined);
+        this.rediscover(accountId);
         this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), 'refused');
         break;
       case 'folderEmpty': {
@@ -534,7 +542,7 @@ export class FolderOps {
       }),
     );
     this.finish(op);
-    void this.sessions.get(accountId).discoverFolders().catch(() => undefined);
+    this.rediscover(accountId);
     return 'done';
   }
 

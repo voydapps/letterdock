@@ -467,3 +467,41 @@
   color: var(--t3);
   font-size: 12px;
 }
+
+/* The screen shown when the compose window breaks (ComposeCrash). */
+.crescue {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+}
+.crescue h2 {
+  margin-bottom: 4px;
+}
+.crescue .bad {
+  color: var(--danger);
+}
+.crescue textarea {
+  flex: 1;
+  min-height: 80px;
+  resize: none;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  color: var(--t1);
+  font: inherit;
+}
+.crescue .acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.crescue .acts > span {
+  margin-right: auto;
+  color: var(--t3);
+}

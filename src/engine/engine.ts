@@ -11,6 +11,7 @@ import { AccountRepo } from './db/repos/accountRepo';
 import { FolderRepo } from './db/repos/folderRepo';
 import { MessageRepo } from './db/repos/messageRepo';
 import { FolderService } from './folders/folderService';
+import type { ConnTimings } from './imap/connTimings';
 import { SessionManager } from './imap/sessionManager';
 import type { Logger } from './logger';
 import { ComposeService } from './smtp/composeService';
@@ -65,6 +66,10 @@ export interface EngineOptions {
   prefetchPauseMs?: number;
   /** Messages per batch when rules run on a folder (default 500). */
   rulesBatchSize?: number;
+  /** What Windows says about the network when the engine starts (default: online). */
+  online?: boolean;
+  /** Test-only: other waits, or another clock, for the connection logic. */
+  connTimings?: Partial<ConnTimings>;
 }
 
 type Handlers = { [C in EngineChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C> };
@@ -114,10 +119,11 @@ export function createEngine(opts: EngineOptions): Engine {
     prefetchGapMs: opts.prefetchGapMs,
     prefetchPauseMs: opts.prefetchPauseMs,
     rulesBatchSize: opts.rulesBatchSize,
+    connTimings: opts.connTimings,
     recentMoves: new Map(),
   } as unknown as EngineContext;
   ctx.contacts = new ContactService(ctx);
-  const sessions = new SessionManager(ctx);
+  const sessions = new SessionManager(ctx, opts.online ?? true);
   const accounts = new AccountService(ctx, sessions, opts.discoverDeps ?? makeNetworkDeps());
   const messages = new MessageService(ctx, sessions);
   ctx.prefetchMessage = (id) => messages.prefetch(id);
@@ -247,8 +253,12 @@ export function createEngine(opts: EngineOptions): Engine {
     'search.server': (r) => search.server(r),
 
     'sync.account': (r) => {
+      sessions.retryNow('user', r.accountId); // not connected: connect now (this also syncs)
       void actions.flush(r.accountId); // "Sync now" also sends waiting changes at once
-      void sessions.get(r.accountId).syncAll();
+      void sessions
+        .get(r.accountId)
+        .syncAll()
+        .catch((e) => ctx.log.warn({ accountId: r.accountId, err: String(e?.message ?? e) }, 'checking for mail failed'));
     },
     'sync.folder': (r) => {
       const row = ctx.folders.row(r.folderId);
@@ -256,9 +266,10 @@ export function createEngine(opts: EngineOptions): Engine {
       void sessions
         .get(row.account_id)
         .syncFolderById(r.folderId)
-        .catch((e) => ctx.log.warn({ err: String(e?.message ?? e) }, 'sync.folder failed'));
+        .catch(() => undefined); // the session has logged it
     },
     'sync.all': () => {
+      sessions.retryNow('user');
       for (const id of actions.queue.accountsWithOps()) void actions.flush(id);
       void sessions.syncAll();
     },
@@ -339,7 +350,9 @@ export function createEngine(opts: EngineOptions): Engine {
       return { done: res.succeeded.length > 0, undoToken: res.undoToken };
     },
     // The PC woke up or was unlocked: clocks may have jumped, so look at the schedule and the snoozed mail again.
-    'scheduled.recheck': () => {
+    // The network connections are most likely dead after sleep: connect again now, not after the backoff.
+    'scheduled.recheck': (r) => {
+      sessions.retryNow(r.reason);
       void scheduled.recheck();
       void snooze.recheck();
     },

@@ -214,6 +214,26 @@ describe('AppUpdater', () => {
     expect(events.filter((e) => e.state === 'error')).toHaveLength(1);
   });
 
+  it('writes one short log line per failed check, also when GitHub answers with an HTML page', async () => {
+    const { u, fake } = make();
+    u.start();
+    vi.clearAllMocks();
+    const err = new Error(`HttpError: 504 \n"method: GET"\n\n Data:\n ${'<html>'.repeat(500)}`);
+    fake.checkForUpdates.mockImplementation(async () => {
+      fake.fire('error', err);
+      throw err;
+    });
+    await u.check();
+    expect([...log.info.mock.calls, ...log.warn.mock.calls]).toEqual([]);
+    expect(log.error).toHaveBeenCalledTimes(1);
+    const text = (log.error.mock.calls[0]![0] as { err: string }).err;
+    expect(text).toMatch(/^HttpError: 504 "method: GET"/);
+    expect(text.length).toBeLessThanOrEqual(300);
+    // The next failed check is a new problem and gets its own line.
+    await u.check();
+    expect(log.error).toHaveBeenCalledTimes(2);
+  });
+
   it('install refuses when nothing is downloaded', async () => {
     const { u, fake } = make();
     u.start();

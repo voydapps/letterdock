@@ -28,6 +28,7 @@ import type { MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import { clearCommandFailure, takeCommandFailure, type CommandFailure } from '../imap/connectionPool';
+import { isTransientRefusal } from '../imap/errors';
 import {
   PendingQueue,
   shouldKeep,
@@ -42,16 +43,6 @@ import {
 
 const UNDO_KEEP_MS = UNDO_WINDOW_MS + 30_000;
 const SERVER_BATCH = 500;
-
-/** "Try again later" answers (Gmail sends these under load): the change must wait, not be undone. */
-const TRANSIENT_CODES = /^(UNAVAILABLE|SERVERBUG|THROTTLED|LIMIT|INUSE|EXPUNGEISSUED|TRYAGAIN|CONTACTADMIN)$/i;
-const TRANSIENT_TEXT =
-  /temporar|try again|throttl|too many|unavailable|rate limit|bandwidth|system error|internal (server )?error|server error|busy/i;
-
-function isTransientRefusal(f: CommandFailure | undefined): boolean {
-  if (!f) return false;
-  return TRANSIENT_CODES.test(f.code ?? '') || TRANSIENT_TEXT.test(f.text ?? '');
-}
 
 interface MoveEntry {
   id: MessageId;
@@ -883,7 +874,7 @@ export class ActionService implements PendingOpsApi {
   ): Outcome {
     if (shouldKeep(err, ops)) {
       this.ctx.log.info({ code: err.code, ops: ops.length }, 'change kept for later');
-      this.queue.noteFailure(ops, err.message);
+      this.queue.noteFailure(ops, err.message, err.code);
       return 'stalled';
     }
     this.ctx.log.warn(
@@ -1480,7 +1471,7 @@ export class ActionService implements PendingOpsApi {
     } catch (e) {
       const err = toAppError(e);
       if (shouldKeep(err, ops)) {
-        this.queue.noteFailure(ops, err.message);
+        this.queue.noteFailure(ops, err.message, err.code);
         return 'stalled';
       }
       this.ctx.log.debug({ code: err.code }, 'mark replied refused; dropped');

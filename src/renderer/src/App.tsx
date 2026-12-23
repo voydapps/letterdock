@@ -1,4 +1,4 @@
-import { Component, Suspense, lazy, useEffect, type ErrorInfo, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, type ReactNode } from 'react';
 import { TitleBar } from './features/shell/TitleBar';
 import { MailPanes } from './features/shell/AppShell';
 import { WelcomeScreen } from './features/shell/Welcome';
@@ -20,29 +20,6 @@ import { useUi } from './store/ui';
 import { UpdateBanner } from './features/shell/UpdateBanner';
 import { StatusBar, useStatusBarVisible } from './features/shell/StatusBar';
 import { useAppEvents, useLayoutModeEffect, useThemeEffect } from './lib/hooks';
-import { logRenderer } from './lib/api';
-
-class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
-  override state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error) {
-    return { error };
-  }
-  override componentDidCatch(error: Error, info: ErrorInfo) {
-    logRenderer('error', `${error.message}\n${info.componentStack ?? ''}`);
-  }
-  override render() {
-    if (!this.state.error) return this.props.children;
-    return (
-      <div className="err-boundary" role="alert">
-        <h2 style={{ marginBottom: 12 }}>Something went wrong</h2>
-        <p style={{ marginBottom: 16 }}>The screen could not be shown. Your mail is safe.</p>
-        <Button variant="primary" onClick={() => this.setState({ error: null })}>
-          Try again
-        </Button>
-      </div>
-    );
-  }
-}
 
 export function App() {
   useThemeEffect();
@@ -90,26 +67,24 @@ export function App() {
   else body = <MailPanes />;
 
   return (
-    <ErrorBoundary>
-      <div className={`app ${statusBar ? 'has-sbar' : ''}`}>
-        <TitleBar />
-        <UpdateBanner />
-        {body}
-        {statusBar ? <StatusBar /> : null}
-        {addAccount ? <AddAccountDialog request={addAccount} /> : null}
-        <FolderDialogHost />
-        <RemoveAccountDialogHost />
-        <CheatsheetDialog />
-        <MailDialogsHost />
-        <ScheduledDialogsHost />
-        <RuleEditorHost />
-        <RunRuleHost />
-        <LightHosts />
-        <MenuHost />
-        <ContactPopoverHost />
-        <ToastHost />
-        <EmlDropOverlay />
-      </div>
-    </ErrorBoundary>
+    <div className={`app ${statusBar ? 'has-sbar' : ''}`}>
+      <TitleBar />
+      <UpdateBanner />
+      {body}
+      {statusBar ? <StatusBar /> : null}
+      {addAccount ? <AddAccountDialog request={addAccount} /> : null}
+      <FolderDialogHost />
+      <RemoveAccountDialogHost />
+      <CheatsheetDialog />
+      <MailDialogsHost />
+      <ScheduledDialogsHost />
+      <RuleEditorHost />
+      <RunRuleHost />
+      <LightHosts />
+      <MenuHost />
+      <ContactPopoverHost />
+      <ToastHost />
+      <EmlDropOverlay />
+    </div>
   );
 }

@@ -243,6 +243,13 @@ export interface FakeImapServer {
     when?: (parsed: { attributes?: { value?: unknown }[] }) => boolean,
   ): { release(): void; held(): number };
   allowCommands(): void;
+  /**
+   * Asked at every login (PLAIN and XOAUTH2): return an answer to refuse it, or null to let the normal
+   * password check decide. Stays until it is replaced.
+   */
+  onLogin(fn: () => { code?: string; text: string; status?: 'NO' | 'BAD' } | null): void;
+  /** Login commands received so far. */
+  loginCount(): number;
   connectionCount(): number;
   close(): Promise<void>;
 }
@@ -260,6 +267,26 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
   });
   await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
   const port = server.address().port;
+
+  let logins = 0;
+  let loginAnswer: Parameters<FakeImapServer['onLogin']>[0] = () => null;
+  for (const key of ['AUTHENTICATE PLAIN', 'AUTHENTICATE XOAUTH2']) {
+    const check = server.getCommandHandler(key);
+    if (!check) continue;
+    server.setCommandHandler(key, (conn, parsed, data, callback) => {
+      logins++;
+      const no = loginAnswer();
+      if (!no) return check(conn, parsed, data, callback);
+      const section = no.code ? [{ type: 'SECTION', section: [{ type: 'ATOM', value: no.code }] }] : [];
+      conn.send(
+        { tag: parsed.tag, command: no.status ?? 'NO', attributes: [...section, { type: 'TEXT', value: no.text }] },
+        'LOGIN REFUSED',
+        parsed,
+        data,
+      );
+      callback();
+    });
+  }
 
   const originals = new Map<string, CommandHandler | false>();
 
@@ -420,6 +447,10 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     dropConnections() {
       for (const conn of [...server.connections]) conn.socket?.destroy();
     },
+    onLogin: (fn) => {
+      loginAnswer = fn;
+    },
+    loginCount: () => logins,
     connectionCount: () => server.connections.size,
     close: () => new Promise<void>((res) => server.close(() => res())),
   };

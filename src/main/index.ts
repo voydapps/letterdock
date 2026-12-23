@@ -46,6 +46,7 @@ import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
 import { IMAGE_SCHEME } from '../shared/imageProxy';
 import { ImageDiskCache } from './imageCache/store';
 import { ImageService } from './imageCache/service';
+import { toAppError } from '../shared/errors';
 import { createLogger, type Logger } from './logger';
 import { Notifier } from './notifications';
 import { buildToastXml } from './toast';
@@ -96,6 +97,7 @@ async function boot(): Promise<void> {
   const logsDir = join(dataDir, 'logs');
   const log = createLogger(logsDir, 'main', settings.get().verboseLogging);
   log.info({ version: app.getVersion() }, 'starting');
+  if (settings.loadError) log.warn({ err: settings.loadError }, 'could not read the settings; using the defaults');
 
   await app.whenReady();
   nativeTheme.themeSource = settings.get().theme;
@@ -349,6 +351,8 @@ async function boot(): Promise<void> {
     reconnect: (accountId) => engineRef!.request('accounts.reconnect', { accountId }),
   });
 
+  /** What the engine was told about the network (at its start, or by the check below). */
+  let engineOnline = true;
   const engine = new EngineHost({
     entry: join(__dirname, 'engine.js'),
     log,
@@ -356,6 +360,7 @@ async function boot(): Promise<void> {
       dataDir,
       settings: settings.get(),
       appVersion: app.getVersion(),
+      online: (engineOnline = net.isOnline()),
     }),
     onEvent: onEngineEvent,
     onFatal: () => {
@@ -370,6 +375,11 @@ async function boot(): Promise<void> {
     handleEngineRequest: createEngineBridge({ secrets, tokens, oauth }),
   });
   engineRef = engine;
+  /** Tell the engine something. A failure is logged: nobody waits for the answer. */
+  const tellEngine = (channel: string, payload?: unknown): void =>
+    void engine
+      .request(channel, payload)
+      .catch((e) => log.warn({ channel, err: toAppError(e) }, 'the engine did not take a message'));
 
   const preload = join(__dirname, '../preload/index.js');
   const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
@@ -501,7 +511,7 @@ async function boot(): Promise<void> {
   const trayOk = tray.create({
     open: () => focusMain(),
     newMail: () => openCompose({ mode: 'new' }),
-    checkMail: () => void engine.request('sync.all').catch(() => undefined),
+    checkMail: () => tellEngine('sync.all'),
     quit: () => app.quit(),
   });
   if (!trayOk) log.warn('could not create the tray icon; close-to-tray is off for this run');
@@ -633,24 +643,23 @@ async function boot(): Promise<void> {
   const firstEml = findEmlArgs(process.argv.slice(1));
   if (firstEml.length > 0) void openEmlFiles(firstEml, true);
 
-  // The PC woke up or was unlocked: the clock may have jumped, so look at scheduled mail again.
-  powerMonitor.on('resume', () => void engine.request('scheduled.recheck', { reason: 'resume' }).catch(() => undefined));
-  powerMonitor.on('unlock-screen', () => void engine.request('scheduled.recheck', { reason: 'unlock' }).catch(() => undefined));
+  // The PC woke up or was unlocked: the engine reconnects at once and, because the clock may have
+  // jumped, looks at scheduled mail again.
+  powerMonitor.on('resume', () => tellEngine('scheduled.recheck', { reason: 'resume' }));
+  powerMonitor.on('unlock-screen', () => tellEngine('scheduled.recheck', { reason: 'unlock' }));
 
   // On battery the engine skips the background download of old mail (new mail still downloads).
-  const sendPower = (onBattery: boolean) =>
-    void engine.request('system.powerChanged', { onBattery }).catch(() => undefined);
+  const sendPower = (onBattery: boolean) => tellEngine('system.powerChanged', { onBattery });
   powerMonitor.on('on-battery', () => sendPower(true));
   powerMonitor.on('on-ac', () => sendPower(false));
   if (powerMonitor.isOnBatteryPower()) sendPower(true);
 
-  // Tell the engine when the network goes up or down.
-  let online = net.isOnline();
+  // Tell the engine when the network goes up or down. (A new engine is told when it starts.)
   setInterval(() => {
-    const now = net.isOnline();
-    if (now === online) return;
-    online = now;
-    void engine.request('system.networkChanged', { online }).catch(() => undefined);
+    const online = net.isOnline();
+    if (online === engineOnline) return;
+    engineOnline = online;
+    tellEngine('system.networkChanged', { online });
   }, 5000).unref();
 
   app.on('window-all-closed', () => {
@@ -693,9 +702,12 @@ async function loadAutoUpdater(log: Logger): Promise<UpdaterLike> {
   };
   const u = (mod.autoUpdater ?? mod.default?.autoUpdater) as UpdaterLike;
   u.logger = {
-    info: (m: unknown) => log.info({ src: 'updater' }, String(m)),
+    // "Checking..." and "not available" are said by AppUpdater too.
+    info: (m: unknown) =>
+      log[/^checking for update|is not available/i.test(String(m)) ? 'debug' : 'info']({ src: 'updater' }, String(m)),
     warn: (m: unknown) => log.warn({ src: 'updater' }, String(m)),
-    error: (m: unknown) => log.error({ src: 'updater' }, String(m)),
+    // AppUpdater logs every error itself, in one line.
+    error: (m: unknown) => log.debug({ src: 'updater' }, String(m)),
     debug: (m: unknown) => log.debug({ src: 'updater' }, String(m)),
   };
   return u;

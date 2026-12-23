@@ -20,6 +20,7 @@ export interface UpdaterLike {
 }
 
 export interface UpdaterLog {
+  debug?(obj: object | string, msg?: string): void;
   info(obj: object | string, msg?: string): void;
   warn(obj: object | string, msg?: string): void;
   error(obj: object | string, msg?: string): void;
@@ -93,6 +94,7 @@ export class AppUpdater {
   private state: UpdateStatus;
   private timers: ReturnType<typeof setTimeout>[] = [];
   private started = false;
+  private lastError: string | null = null;
   private readonly now: () => number;
 
   constructor(private readonly d: AppUpdaterDeps) {
@@ -118,7 +120,7 @@ export class AppUpdater {
     u.requestHeaders = { ...u.requestHeaders, ...NO_CACHE_HEADERS };
 
     u.on('checking-for-update', () => {
-      this.d.log.info('update check started');
+      this.d.log.debug?.('update check started');
     });
     u.on('update-available', (info: ReleaseInfo) => {
       this.d.log.info({ version: info?.version }, 'update available, downloading');
@@ -220,7 +222,11 @@ export class AppUpdater {
   }
 
   private fail(raw: unknown): void {
-    const text = raw instanceof Error ? raw.message : String(raw);
+    // One line per failed check. GitHub's error pages arrive as a whole HTML document: keep the start.
+    const full = raw instanceof Error ? raw.message : String(raw);
+    const text = full.replace(/\s+/g, ' ').trim().slice(0, 300);
+    // electron-updater reports the same problem twice: as an event and as the failed check.
+    if (this.state.state === 'error' && this.lastError === text) return;
     // A failed download after "ready" cannot happen; a late error after a final state is stale.
     if (
       this.state.state === 'error' ||
@@ -230,6 +236,7 @@ export class AppUpdater {
       this.d.log.warn({ err: text }, 'update error (ignored, already settled)');
       return;
     }
+    this.lastError = text;
     this.d.log.error({ err: text }, 'update error');
     this.set({ state: 'error', currentVersion: this.d.currentVersion, error: toUpdateError(raw) });
   }

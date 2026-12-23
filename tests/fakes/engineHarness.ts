@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createEngine, type Engine } from '../../src/engine/engine';
 import { openDatabase } from '../../src/engine/db/connection';
-import { nullLogger } from '../../src/engine/logger';
+import { nullLogger, type Logger } from '../../src/engine/logger';
+import type { ConnTimings } from '../../src/engine/imap/connTimings';
 import { DEFAULT_SETTINGS } from '../../src/main/settings';
 import type {
   Account,
@@ -37,6 +38,11 @@ export interface HarnessOptions {
   /** Pause between two background downloads. Default 0. */
   prefetchGapMs?: number;
   prefetchPauseMs?: number;
+  /** Is there a network when the engine starts? Default true. */
+  online?: boolean;
+  /** Other waits, or a fake clock, for the connection logic. */
+  connTimings?: Partial<ConnTimings>;
+  log?: Logger;
 }
 
 export interface Harness {
@@ -73,7 +79,7 @@ export async function createHarness(
     dataDir,
     db: openDatabase(opts.dbFile ?? ':memory:'),
     send: (e) => events.push(e),
-    log: nullLogger(),
+    log: opts.log ?? nullLogger(),
     settings: () => settings,
     secrets: {
       getCredential: async (id) =>
@@ -111,6 +117,9 @@ export async function createHarness(
     prefetchStartDelayMs: opts.prefetchStartDelayMs ?? 3_600_000,
     prefetchGapMs: opts.prefetchGapMs ?? 0,
     prefetchPauseMs: opts.prefetchPauseMs,
+    online: opts.online,
+    // A refused password is checked a second time; tests do not wait the real 5 seconds for that.
+    connTimings: { authConfirmMs: 300, ...opts.connTimings },
   });
 
   const h: Harness = {

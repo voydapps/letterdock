@@ -42,6 +42,8 @@ export interface EngineInit {
   dataDir: string;
   settings: AppSettings;
   appVersion: string;
+  /** Is the PC online when the engine starts? Later changes come with system.networkChanged. */
+  online?: boolean;
   /** Test/dev hook: override better-sqlite3 native binding path. */
   nativeBinding?: string;
 }

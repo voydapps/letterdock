@@ -28,7 +28,7 @@ import {
   roleOf,
 } from '../../lib/actions';
 import { call } from '../../lib/api';
-import { LIST_MOVE_EVENT } from '../../lib/shortcuts';
+import { LIST_KEEP_PLACE_EVENT, LIST_MOVE_EVENT } from '../../lib/shortcuts';
 import { endDrag, startDrag } from '../../lib/dnd';
 import { snoozeGroup } from '../../lib/snooze';
 import { dateRuns, groupRuns } from '../../lib/listGroups';
@@ -234,6 +234,34 @@ export function MessageList({ className }: { className?: string }) {
     },
     [idToFlat, virtualizer],
   );
+
+  // After a bulk delete, archive or move the keyboard is back in the list, at the same place. The
+  // buttons that did it are gone, so focus would otherwise be lost on the page.
+  const flatRef = useRef(idToFlat);
+  useEffect(() => {
+    flatRef.current = idToFlat;
+  });
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onKeep = (e: Event) => {
+      const id = (e as CustomEvent<number>).detail;
+      clearTimeout(timer);
+      // After the rows are redrawn and a dialog or menu has given focus back.
+      timer = setTimeout(() => {
+        const active = document.activeElement;
+        if (!active || active === document.body || active.closest('#pane-list, #pane-reading')) {
+          scrollRef.current?.focus({ preventScroll: true });
+        }
+        const fi = flatRef.current.get(id);
+        if (fi !== undefined) virtualizer.scrollToIndex(fi, { align: 'auto' });
+      }, 0);
+    };
+    window.addEventListener(LIST_KEEP_PLACE_EVENT, onKeep);
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener(LIST_KEEP_PLACE_EVENT, onKeep);
+    };
+  }, [virtualizer]);
 
   // Gmail style: the j and k keys (handled in useGlobalShortcuts) move through the list.
   useEffect(() => {
@@ -943,7 +971,7 @@ export const MessageRow = memo(function MessageRow({
           aria-label={selected ? 'Deselect message' : 'Select message'}
           onClick={(e) => {
             e.stopPropagation();
-            useList.getState().toggle(m.id);
+            useList.getState().tick(m.id);
           }}
         >
           {selected ? <Icon name="check" /> : null}

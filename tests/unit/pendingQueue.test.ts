@@ -1,6 +1,7 @@
 // The pending queue: persistence and merge rules (no network).
 import { describe, expect, it } from 'vitest';
-import { PendingQueue, type FlagPayload } from '../../src/engine/messages/pendingQueue';
+import { PendingQueue, shouldKeep, type FlagPayload } from '../../src/engine/messages/pendingQueue';
+import { makeError } from '../../src/shared/errors';
 import { makeAccount, makeCtx } from '../helpers';
 
 function setup() {
@@ -99,6 +100,33 @@ describe('PendingQueue', () => {
     expect(q.nextBatch('acc-1').map((o) => (o.p as { msgId: number }).msgId)).toEqual([1, 2]);
     q.removeMany(q.nextBatch('acc-1'));
     expect(q.nextBatch('acc-1').map((o) => (o.p as { msgId: number }).msgId)).toEqual([3]);
+  });
+
+  it('only unknown errors can end in a revert; an unreachable server never does', () => {
+    const { q, ctx } = setup();
+    q.addFlag('acc-1', flag());
+    const ops = q.forAccount('acc-1');
+    const timeout = makeError('TIMEOUT', 'x');
+    const busy = makeError('SERVER_REJECTED', 'x', { retryable: true });
+    const unknown = makeError('INTERNAL', 'x', { retryable: true });
+    for (let i = 0; i < 20; i++) {
+      for (const e of [timeout, busy]) {
+        expect(shouldKeep(e, ops)).toBe(true);
+        q.noteFailure(ops, e.message, e.code);
+      }
+    }
+    expect(ops[0]!.attempts).toBe(40);
+    // Forty failed tries are stored, but the first unknown error is still only the first one.
+    const restarted = new PendingQueue(ctx.db, () => 1000);
+    for (const queue of [q, restarted]) {
+      const o = queue.forAccount('acc-1');
+      for (let i = 0; i < 5; i++) {
+        expect(shouldKeep(unknown, o)).toBe(true);
+        queue.noteFailure(o, unknown.message, unknown.code);
+      }
+      expect(shouldKeep(unknown, o)).toBe(false);
+      expect(shouldKeep(timeout, o)).toBe(true);
+    }
   });
 
   it('counts failures and ignores unreadable rows', () => {

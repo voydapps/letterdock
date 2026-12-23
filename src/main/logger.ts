@@ -16,26 +16,65 @@ const REDACT = [
   '*.secret',
 ];
 
-function rotate(file: string, maxBytes: number, keep: number): void {
+export interface LogLimits {
+  /** A log file that reaches this size is put aside and a new one is started. */
+  maxBytes: number;
+  /** How many old files stay (`name.log.1` is the newest). */
+  keep: number;
+}
+
+const LIMITS: LogLimits = { maxBytes: 5 * 1024 * 1024, keep: 5 };
+
+const sizeOf = (file: string): number => {
   try {
-    if (!existsSync(file) || statSync(file).size < maxBytes) return;
+    return statSync(file).size;
+  } catch {
+    return 0;
+  }
+};
+
+/** name.log -> name.log.1 -> name.log.2 ... Returns false when the file could not be renamed. */
+function shiftFiles(file: string, keep: number): boolean {
+  try {
     const oldest = `${file}.${keep}`;
     if (existsSync(oldest)) unlinkSync(oldest);
     for (let i = keep - 1; i >= 1; i--) {
       if (existsSync(`${file}.${i}`)) renameSync(`${file}.${i}`, `${file}.${i + 1}`);
     }
     renameSync(file, `${file}.1`);
+    return true;
   } catch {
-    /* best effort */
+    return false; // for example a virus scanner holds the file: keep writing to it
   }
 }
 
-export function createLogger(dir: string, name: string, verbose: boolean): Logger {
+/**
+ * A log file with a size limit that also works while the app runs for weeks (checked at the start and
+ * on every line). The same code is in src/engine/logger.ts: the two processes may not share files.
+ */
+export function createLogger(dir: string, name: string, verbose: boolean, limits: LogLimits = LIMITS): Logger {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${name}.log`);
-  rotate(file, 5 * 1024 * 1024, 5);
-  return pino(
-    { level: verbose ? 'debug' : 'info', redact: { paths: REDACT, censor: '[redacted]' } },
-    pino.destination({ dest: file, sync: false }),
-  );
+  let size = sizeOf(file);
+  if (size >= limits.maxBytes && shiftFiles(file, limits.keep)) size = 0;
+  let nextCheck = Math.max(limits.maxBytes, size + limits.maxBytes / 5);
+  const dest = pino.destination({ dest: file, sync: false });
+  const write = dest.write.bind(dest);
+  dest.write = (line: string) => {
+    const ok = write(line);
+    size += Buffer.byteLength(line);
+    // `dest.file` is empty until the file is open for the first time; the next line tries again.
+    if (size >= nextCheck && (dest as unknown as { file: string | null }).file) {
+      // Windows allows renaming the open file. Lines that are still on their way go to the old file.
+      if (shiftFiles(file, limits.keep)) {
+        size = 0;
+        nextCheck = limits.maxBytes;
+        dest.reopen(file);
+      } else {
+        nextCheck = size + limits.maxBytes / 5;
+      }
+    }
+    return ok;
+  };
+  return pino({ level: verbose ? 'debug' : 'info', redact: { paths: REDACT, censor: '[redacted]' } }, dest);
 }

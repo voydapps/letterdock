@@ -1,4 +1,14 @@
 // Pure helpers for cached bodies.
+import {
+  hasRemoteImageTag,
+  hasRemoteValue,
+  replaceBlocks,
+  replaceDelimited,
+  replaceImageMarks,
+  stripCss,
+  trimBrokenEnd,
+  unwrapMarkdownLinks,
+} from './textScan';
 
 const NAMED_ENTITIES: Record<string, string> = {
   nbsp: ' ',
@@ -64,26 +74,33 @@ const INVISIBLE_RANGES: [number, number][] = [
 /** Removes the invisible characters (checked by code, so no regex class of combining characters is needed). */
 function stripInvisible(text: string): string {
   let out = '';
+  let from = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if (INVISIBLE_CODES.has(c) || INVISIBLE_RANGES.some(([lo, hi]) => c >= lo && c <= hi)) continue;
-    out += text[i];
+    if (c < 0xad) continue;
+    if (!INVISIBLE_CODES.has(c) && !INVISIBLE_RANGES.some(([lo, hi]) => c >= lo && c <= hi)) continue;
+    out += text.slice(from, i);
+    from = i + 1;
   }
-  return out;
+  return out + text.slice(from);
 }
+
+const DROPPED_BLOCKS = ['script', 'style', 'head', 'title', 'xml', 'noscript', 'template'];
+// MJML / Mailjet metadata blocks (the visible text is in <mj-text> and friends: keep those).
+const DROPPED_MJ_BLOCKS = ['mj-head', 'mj-style', 'mj-attributes', 'mj-global-style', 'mj-font', 'mj-breakpoint', 'mj-title'];
 
 /**
  * Cheap HTML to text for snippets and the search index. Not for display.
  * Works on cut-off HTML too (a 3 KB peek often ends inside <style> or <head>): blocks that never
  * close are dropped to the end, and when a <body> tag exists everything before it is ignored.
+ *
+ * Every step takes time in proportion to the length of the text, also for hostile input (see
+ * textScan.ts). Never add a regular expression here that can scan the same text again and again.
  */
 export function stripHtml(html: string): string {
-  let s = html
-    // Comments, including Outlook conditional comments (<!--[if gte mso 9]><xml>...<![endif]-->).
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<!--[\s\S]*$/, ' ')
-    // Downlevel-revealed conditionals and doctype: <![if !mso]>, <![endif]>, <!DOCTYPE ...>
-    .replace(/<![^>]*>/g, ' ');
+  // Comments, including Outlook conditional comments (<!--[if gte mso 9]><xml>...<![endif]-->), then
+  // downlevel-revealed conditionals and doctype: <![if !mso]>, <![endif]>, <!DOCTYPE ...>
+  let s = replaceDelimited(replaceDelimited(html, '<!--', '-->', 'drop'), '<!', '>', 'keep');
   // A cut-off peek can start in the middle of a block: "...css... </style><![endif]-->". Drop
   // everything up to an orphan closing tag (one with no opening tag before it).
   for (const tag of ['style', 'script', 'head', 'title', 'xml', 'noscript', 'template']) {
@@ -94,38 +111,19 @@ export function stripHtml(html: string): string {
   // Left-over comment markers whose other half was cut off.
   s = s.replace(/-->/g, ' ');
   // Skip the document head when we can see where the body starts.
-  const body = /<body\b[^>]*>/i.exec(s);
-  if (body) s = s.slice(body.index + body[0].length);
-  s = s
-    .replace(/<(script|style|head|title|xml|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    // MJML / Mailjet metadata blocks (the visible text is in <mj-text> and friends: keep those).
-    .replace(
-      /<(mj-head|mj-style|mj-attributes|mj-global-style|mj-font|mj-breakpoint|mj-title)\b[\s\S]*?<\/\1\s*>/gi,
-      ' ',
-    )
-    // An unclosed block (cut-off input) swallows the rest of the text.
-    .replace(
-      /<(script|style|head|title|xml|noscript|template|mj-head|mj-style|mj-attributes|mj-global-style)\b[\s\S]*$/i,
-      ' ',
-    )
-    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, ' ')
-    .replace(/<[^>]*>/g, ' ')
-    // A tag cut off at the end of the chunk.
-    .replace(/<[^>]*$/, ' ');
+  const body = /<body\b/i.exec(s);
+  const bodyEnd = body ? s.indexOf('>', body.index) : -1;
+  if (bodyEnd >= 0) s = s.slice(bodyEnd + 1);
+  s = replaceBlocks(replaceBlocks(s, DROPPED_BLOCKS), DROPPED_MJ_BLOCKS);
+  // An unclosed block (cut-off input) swallows the rest of the text.
+  const unclosed =
+    /<(?:script|style|head|title|xml|noscript|template|mj-head|mj-style|mj-attributes|mj-global-style)\b/i.exec(s);
+  if (unclosed) s = s.slice(0, unclosed.index) + ' ';
+  s = s.replace(/<br\s*\/?>|<\/(?:p|div|li|tr|h[1-6])>/gi, ' ');
+  // All other tags, and a tag that is cut off at the end of the chunk.
+  s = replaceDelimited(s, '<', '>', 'drop');
   s = stripInvisible(decodeEntities(s));
   return stripCss(s).replace(/\s+/g, ' ').trim();
-}
-
-/** Remove CSS that leaked into text: at-rules ("@font-face {...}") and "selector { prop: value }" blocks. */
-function stripCss(src: string): string {
-  return src
-    .replace(
-      /@(?:font-face|media|import|charset|page|keyframes|supports|-[a-z]+-keyframes)\b[^{};]*(?:\{(?:[^{}]|\{[^{}]*\})*\}|;)/gi,
-      ' ',
-    )
-    .replace(/@(?:font-face|media|keyframes|supports)\b[^{}]*\{[\s\S]*$/gi, ' ')
-    .replace(/[^{};]{0,80}\{\s*[a-z-]+\s*:[^{}]*\}/gi, ' ')
-    .replace(/[^{};]{0,80}\{\s*[a-z-]+\s*:[^{}]*$/gi, ' ');
 }
 
 // Start of an embedded JSON object / array: {"key": ...  or  [{"key": ...
@@ -237,19 +235,17 @@ function isTrackingUrl(u: string): boolean {
  * Addresses at the start are always dropped; a short bare address in a sentence is kept.
  */
 export function cleanSnippetText(src: string): string {
-  let s = stripCss(stripJsonBlobs(src))
-    .replace(/\[\s*(?:image|img|inline image|cid)\b[^\]]*\]/gi, ' ')
-    .replace(/\[\s*(?:image|img|inline image|cid)\b\S*/gi, ' ')
-    // Markdown-style [text](url): keep the text.
-    .replace(/\[([^\]\n]{0,200})\]\(\s*(?:https?:\/\/|www\.)[^)\s]*\s*\)/gi, ' $1 ')
+  let s = replaceImageMarks(stripCss(stripJsonBlobs(src)))
+    .replace(/\[\s*(?:image|img|inline image|cid)\b\S*/gi, ' ');
+  // Markdown-style [text](url): keep the text.
+  s = unwrapMarkdownLinks(s)
     // Links in angle brackets or square brackets, and bare URLs.
     .replace(/[<[(]\s*(?:https?:\/\/|www\.)[^\s>\])]*\s*[>\])]?/gi, ' ')
     .replace(/(?:https?:\/\/|www\.)\S*/gi, ' ')
     // Long addresses without "http://" (tracking links) in the middle of the text.
     .replace(BARE_URL_ANYWHERE, (m) => (isTrackingUrl(m) ? ' ' : m))
     .replace(/<\s*>|\(\s*\)|\[\s*\]/g, ' ');
-  s = stripInvisible(s)
-    .replace(/\uFFFD+\s*$/, '')
+  s = trimBrokenEnd(stripInvisible(s))
     .replace(/\s+/g, ' ')
     .trim();
   // "View in browser" style opening lines and addresses at the start, possibly several in a row.
@@ -269,10 +265,25 @@ export function cleanSnippetText(src: string): string {
 }
 
 /**
+ * Previews are made from the first 256 KB of the text or HTML. When that shows nothing (a very long
+ * head), one more try with 1 MB. The search index reads the first 1 MB of HTML.
+ */
+export const PREVIEW_INPUT_CHARS = 256 * 1024;
+export const SEARCH_INPUT_CHARS = 1024 * 1024;
+
+/**
  * `text` is the plain-text part (null when the message only has HTML: do not pass text that was
  * generated from the HTML). `max` caps the length.
  */
 export function makeSnippet(text: string | null, html: string | null, max = 200): string {
+  const first = snippetFrom(text, html, max, PREVIEW_INPUT_CHARS);
+  const cut = (text?.length ?? 0) > PREVIEW_INPUT_CHARS || (html?.length ?? 0) > PREVIEW_INPUT_CHARS;
+  return first || !cut ? first : snippetFrom(text, html, max, SEARCH_INPUT_CHARS);
+}
+
+function snippetFrom(fullText: string | null, fullHtml: string | null, max: number, cap: number): string {
+  const text = fullText && fullText.length > cap ? fullText.slice(0, cap) : fullText;
+  const html = fullHtml && fullHtml.length > cap ? fullHtml.slice(0, cap) : fullHtml;
   // A "plain text" part that is really HTML (a document, a fragment, a cut-off block): strip it
   // like HTML. Any text that contains tags is treated this way.
   const textIsMarkup = !!text && looksLikeMarkup(text);
@@ -290,7 +301,7 @@ function finishSnippet(s: string, max: number): string {
 
 /** Text stored in the search index, capped at 100 KB (ARCHITECTURE 5.5). */
 export function ftsText(text: string | null, html: string | null): string {
-  const src = text && text.trim() ? text : html ? stripHtml(html) : '';
+  const src = text && text.trim() ? text : html ? stripHtml(html.slice(0, SEARCH_INPUT_CHARS)) : '';
   return src.slice(0, 100 * 1024);
 }
 
@@ -298,11 +309,9 @@ export function ftsText(text: string | null, html: string | null): string {
 export function hasRemoteImages(html: string | null): boolean {
   if (!html) return false;
   return (
-    /<(img|video|source|image|input)\b[^>]*\b(src|poster|srcset)\s*=\s*["']?\s*(https?:)?\/\//i.test(
-      html,
-    ) ||
-    /\bbackground\s*=\s*["']?\s*https?:\/\//i.test(html) ||
-    /url\(\s*["']?\s*(https?:)?\/\//i.test(html)
+    hasRemoteImageTag(html) ||
+    hasRemoteValue(html, /\bbackground\s*=/gi, false) ||
+    hasRemoteValue(html, /url\(/gi, true)
   );
 }
 

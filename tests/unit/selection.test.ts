@@ -267,6 +267,15 @@ describe('selection.apply', () => {
     expect(await apply(s, { type: 'flag', flagged: true })).toMatchObject({ done: 3 });
   });
 
+  it('"mark as read" for a whole folder never counts as opened, whatever the size of the last part', async () => {
+    box = offlineMailbox();
+    box.addAccount('a');
+    for (let i = 0; i < 501; i++) box.add('a', 'INBOX', { messageId: `<a${i}@x>`, dateMs: Date.now() - i });
+    const s = await create({ scope: { kind: 'unifiedInbox' } });
+    expect(await apply(s, { type: 'markRead', read: true })).toMatchObject({ done: 501 });
+    expect(box!.db.prepare('SELECT COUNT(*) AS n, SUM(opened) AS o FROM sender_mail').get()).toEqual({ n: 501, o: 0 });
+  });
+
   it('is forgotten 10 minutes after the last use', async () => {
     let t = 1_700_000_000_000;
     box = offlineMailbox({ now: () => t });

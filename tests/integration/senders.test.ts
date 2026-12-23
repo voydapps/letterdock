@@ -66,17 +66,21 @@ const inTrash = (accountId: string, subject: string) => waitFor(`${subject} in T
 
 describe('choices, with a server', () => {
   it('new mail goes to Trash without a notification or an unread number; other mail notifies', async () => {
-    const acc = await boot({ inbox: [mail('Old')] });
+    const acc = await boot({ inbox: [mail('Old', { flags: ['\\Seen'] })] });
     await call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'trash' } });
     h!.events.length = 0;
     server!.deliver('INBOX', mail('Fresh'));
     await inTrash(acc.id, 'Fresh');
+    await waitFor('counts told', () => h!.eventsOfType('counts:changed').length > 0);
+    const quiet = h!.eventsOfType('counts:changed');
     server!.deliver('INBOX', mail('Hello', { from: 'Bob <bob@x.example>' }));
     await waitFor('notified', () => h!.eventsOfType('notify:newMail').length > 0);
     expect(h!.eventsOfType('notify:newMail').flatMap((e) => e.messages.map((m) => m.subject))).toEqual(['Hello']);
     const inbox = h!.folderByRole(acc.id, 'inbox').id;
-    const unread = h!.eventsOfType('counts:changed').map((e) => e.perFolder.find((f) => f.folderId === inbox)!.unread);
-    expect(Math.max(...unread)).toBeLessThanOrEqual(2); // "Old" and "Hello", never "Fresh"
+    expect(quiet.map((e) => e.unifiedInboxUnread)).toEqual(quiet.map(() => 0));
+    const unread = () => Math.max(...h!.eventsOfType('counts:changed').map((e) => e.perFolder.find((f) => f.folderId === inbox)!.unread));
+    await waitFor('"Hello" counted', () => unread() > 0);
+    expect(unread()).toBe(1);
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['Hello', 'Old']);
     expect(on('Trash')).toEqual(['Fresh']);
@@ -174,6 +178,23 @@ describe('clean up, with a server', () => {
     expect((await history()).items).toMatchObject([{ count: 3, restored: 2, gone: 1, undone: true }]);
   });
 
+  it('mail that was flagged on another device while the move waited stays, here and on the server', async () => {
+    const acc = await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });
+    await call('system.networkChanged', { online: false });
+    await waitFor('offline', () => h!.engine.sessions.statuses()[0]?.state === 'offline');
+    const end = await run();
+    expect(end).toMatchObject({ done: 3 });
+    await server!.setFlags('INBOX', server!.mailbox('INBOX').messages.find((m) => String(m.raw).includes('Subject: Two'))!.uid, { add: ['\\Flagged'] });
+    await call('system.networkChanged', { online: true });
+    await waitFor('sent', () => h!.engine.sessions.statuses()[0]?.state === 'online' && h!.engine.actions.count(acc.id) === 0);
+    await waitFor('back here', () => here(acc.id, 'inbox').includes('Two'));
+    expect(on('INBOX')).toEqual(['Two']);
+    expect(on('Trash')).toEqual(['One', 'Three']);
+    expect(h!.inboxMessages(acc.id)).toMatchObject([{ subject: 'Two', flagged: true }]);
+    expect((await history()).items).toMatchObject([{ count: 2, restored: 0 }]);
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 2, gone: 0, later: 0 });
+  });
+
   it('the server did the move, but the answer never came (crash): undo finds the mail in Trash', async () => {
     const acc = await boot({ inbox: [mail('One'), mail('Two')] });
     await call('system.networkChanged', { online: false });
@@ -220,6 +241,13 @@ describe('clean up, with a server', () => {
     expect(h!.eventsOfType('job:progress').filter((e) => e.finished)).toMatchObject([{ jobId: 'look', failed: 0 }]);
     const p = await call<CleanupPreview>('cleanup.preview', { addresses: [NEWS] });
     expect(p).toMatchObject({ total: 3, perAccount: [{ inbox: 2, folders: [{ name: 'Projects', count: 1 }] }] });
+    // Flagged on the phone after the search: the sync sees it, although the mail is older than what it downloads.
+    const uid = server!.mailbox('INBOX').messages.find((m) => String(m.raw).includes('Subject: Old 1'))!.uid;
+    await server!.setFlags('INBOX', uid, { add: ['\\Flagged'] });
+    await h!.engine.sessions.get(acc.id).syncFolderById(h!.folderByRole(acc.id, 'inbox').id);
+    expect(await call('cleanup.preview', { addresses: [NEWS] })).toMatchObject({ total: 2, kept: { flaggedPinned: 1 } });
+    await server!.setFlags('INBOX', uid, { remove: ['\\Flagged'] });
+    await h!.engine.sessions.get(acc.id).syncFolderById(h!.folderByRole(acc.id, 'inbox').id);
     expect(await run({ asOf: p.asOf })).toMatchObject({ done: 3 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['Other']);

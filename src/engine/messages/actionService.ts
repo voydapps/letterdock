@@ -112,6 +112,8 @@ export interface PartOptions {
    * What was planned some time ago (flagged since? moved since?) is checked here.
    */
   accept?: (row: MessageRow) => boolean;
+  /** The user marked just this one message (it counts as opened then). */
+  single?: boolean;
   /** A delete that would be for good (mail in Trash, account without Trash) fails instead. */
   trashOnly?: boolean;
   /** The History entry the moves belong to. */
@@ -154,6 +156,8 @@ interface Located {
   mismatch: boolean;
   /** local uid -> uid on the server now (null = the message is not there). */
   resolved: Map<number, number | null>;
+  /** Moves of a clean-up: local uids that are flagged on the server by now. They stay where they are. */
+  flagged?: Set<number>;
 }
 
 export class ActionService implements PendingOpsApi {
@@ -340,7 +344,7 @@ export class ActionService implements PendingOpsApi {
       return { succeeded: [], failed: [], requiresConfirm: true, permanent: true };
     }
     await this.settle(req.messageIds);
-    const { res, moved } = await this.applyPart(req.messageIds, req.action, { by: 'user' });
+    const { res, moved } = await this.applyPart(req.messageIds, req.action, { by: 'user', single: req.messageIds.length === 1 });
     if (moved.length > 0) {
       res.undoToken = this.rememberUndo(moved);
       res.undoCount = moved.length;
@@ -452,7 +456,7 @@ export class ActionService implements PendingOpsApi {
         accounts.add(r.account_id);
       }
       if (column === 'flag_seen' && value && changed.size > 0) {
-        this.watcher?.read(rows.filter((r) => changed.has(r.id)), opts.by === 'user' && rows.length === 1);
+        this.watcher?.read(rows.filter((r) => changed.has(r.id)), opts.single === true);
       }
     });
     const folderIds = [...new Set(rows.map((r) => r.folder_id))];
@@ -1292,7 +1296,9 @@ export class ActionService implements PendingOpsApi {
             entries.map((e) => ({ uid: e.origUid, mid: e.messageIdHeader })),
             first.srcUv,
           );
+          l.flagged = await this.flaggedSince(c, entries, l);
           const live = entries
+            .filter((e) => !l.flagged!.has(e.origUid))
             .map((e) => l.resolved.get(e.origUid))
             .filter((u): u is number => typeof u === 'number');
           const destPath = this.queue.serverPath(accountId, dest.path, dest.delimiter);
@@ -1324,8 +1330,14 @@ export class ActionService implements PendingOpsApi {
         dest.role === 'trash' ? 'delete' : undefined,
       );
     }
+    const flagged = entries.filter((e) => loc.flagged?.has(e.origUid));
+    if (flagged.length > 0) {
+      this.queue.removeMany(flagged.map((e) => opOf.get(e)!));
+      this.revertMove({ src, dest, entries: flagged });
+      this.ctx.messages.setFlagColumn(flagged.filter((e) => this.rowOf(e.id, e.messageIdHeader, e.key)).map((e) => e.id), 'flag_flagged', true);
+    }
     const gone = entries.filter((e) => loc.resolved.get(e.origUid) == null);
-    const live = entries.filter((e) => !gone.includes(e));
+    const live = entries.filter((e) => !gone.includes(e) && !flagged.includes(e));
     for (const e of live) e.serverUid = loc.resolved.get(e.origUid) ?? e.origUid;
     this.queue.removeMany(live.map((e) => opOf.get(e)!));
     this.dropOps(
@@ -1337,6 +1349,25 @@ export class ActionService implements PendingOpsApi {
     this.showCopiesOf(gone.map((e) => opOf.get(e)!));
     if (live.length > 0) this.finalizeMove({ src, dest, entries: live }, uidMap, accountId);
     return 'done';
+  }
+
+  /**
+   * A clean-up never moves flagged mail. The flag may have been set on another device after we looked (the move
+   * waited offline, or the row is of a folder that is not synced), so the server is asked right before the move.
+   */
+  private async flaggedSince(c: ImapFlow, entries: MoveEntry[], l: Located): Promise<Set<number>> {
+    const out = new Set<number>();
+    const local = new Map<number, number>();
+    for (const e of entries) {
+      const uid = l.resolved.get(e.origUid);
+      if (e.logId !== undefined && typeof uid === 'number') local.set(uid, e.origUid);
+    }
+    for (const part of chunk([...local.keys()], SERVER_BATCH)) {
+      const found = await c.search({ uid: toSequenceSet(part), flagged: true }, { uid: true });
+      this.requireOk(c, found, 'request');
+      for (const u of found || []) if (local.has(u)) out.add(local.get(u)!);
+    }
+    return out;
   }
 
   /** The server did the move: swap the placeholder uid for the real one. */

@@ -6,9 +6,9 @@ import { toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { searchUids, uidsAreValid } from '../imap/findByMessageId';
-import { fetchedToHeader } from '../imap/parse';
+import { fetchedToHeader, flagsToSet, type FetchedLike } from '../imap/parse';
 import type { SessionManager } from '../imap/sessionManager';
-import { chunk, FETCH_BATCH } from '../imap/syncDiff';
+import { chunk, FETCH_BATCH, toSequenceSet } from '../imap/syncDiff';
 import { fetchHeaders, learnContacts } from '../imap/syncFolder';
 import type { JobControl, JobEnd } from '../messages/jobs';
 import { senderAddress } from './senderMail';
@@ -76,7 +76,9 @@ export class ServerSearch {
     for (const address of wanted) {
       for (const u of await searchUids(c, { from: address })) uids.add(u);
     }
-    const missing = [...uids].filter((u) => this.ctx.messages.idAt(folder.id, u) === null).sort((a, b) => b - a);
+    const isHere = (u: number) => this.ctx.messages.idAt(folder.id, u) !== null;
+    const missing = [...uids].filter((u) => !isHere(u)).sort((a, b) => b - a);
+    await this.refreshFlags(c, folder, [...uids].filter(isHere));
     let found = 0;
     for (const part of chunk(missing.slice(0, Math.max(0, max)), FETCH_BATCH)) {
       if (ctl.cancelled) break;
@@ -89,6 +91,22 @@ export class ServerSearch {
       this.tell(folder.id, added);
     }
     return { found, more: missing.length > Math.max(0, max) };
+  }
+
+  /** Hits that are here already: a flag set on another device keeps the mail. */
+  private async refreshFlags(c: ImapFlow, folder: FolderRow, uids: number[]): Promise<void> {
+    const waiting = this.ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id);
+    for (const part of chunk(uids, 500)) {
+      const rows = (await c.fetchAll(toSequenceSet(part), { uid: true, flags: true }, { uid: true })) as unknown as FetchedLike[];
+      const updated = this.ctx.messages.applyFlags(
+        folder.id,
+        rows
+          .filter((r) => !waiting?.has(this.ctx.messages.idAt(folder.id, r.uid) ?? -1))
+          .map((r) => ({ uid: r.uid, flags: flagsToSet(r.flags) })),
+      );
+      this.ctx.folders.recomputeCounts(folder.id);
+      this.ctx.hub.changed({ folderIds: [folder.id], updated });
+    }
   }
 
   private tell(folderId: FolderId, added: number[]): void {

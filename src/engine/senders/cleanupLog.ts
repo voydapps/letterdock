@@ -173,10 +173,10 @@ export class CleanupLog {
     const at = req.cursor ? this.row(req.cursor) : null;
     const rows = this.ctx.db
       .prepare(
-        `SELECT * FROM cleanup_log WHERE count > 0 ${at ? 'AND (ts < @ts OR (ts = @ts AND id < @id))' : ''}
+        `SELECT l.*, EXISTS (SELECT 1 FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0) AS open FROM cleanup_log l WHERE count > 0 ${at ? 'AND (ts < @ts OR (ts = @ts AND id < @id))' : ''}
           ORDER BY ts DESC, id DESC LIMIT @limit`,
       )
-      .all({ limit: limit + 1, ...(at ? { ts: at.ts, id: at.id } : {}) }) as LogRow[];
+      .all({ limit: limit + 1, ...(at ? { ts: at.ts, id: at.id } : {}) }) as (LogRow & { open: number })[];
     const items = rows.slice(0, limit).map(
       (r): CleanupLogEntry => ({
         id: r.id,
@@ -190,7 +190,8 @@ export class CleanupLog {
         count: r.count,
         restored: r.restored,
         gone: r.gone,
-        undone: r.restored + r.gone >= r.count,
+        // Not from the numbers: the mail of a removed account is not listed any more.
+        undone: r.open === 0,
       }),
     );
     return { items, nextCursor: rows.length > limit ? items[items.length - 1]!.id : null, today: this.today() };

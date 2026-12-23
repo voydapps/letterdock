@@ -1035,6 +1035,12 @@ async function runFakeSelection(req: SelectionApplyReq): Promise<void> {
   const moved: { id: number; folderId: number }[] = [];
   let done = 0;
   let stopped = false;
+  // Like the engine: a delete that would be for good needs `confirm`.
+  if (!req.confirm && (req.action.type === 'deletePermanent' || (req.action.type === 'delete' && ids.some((id) => folderOf(messages.find((m) => m.id === id)!.folderId).role === 'trash')))) {
+    const error = { code: 'UNSUPPORTED' as const, message: 'This message is in Trash already.', retryable: false };
+    emitLocal({ type: 'job:progress', jobId: req.jobId, done: 0, total: ids.length, failed: ids.length, finished: true, error });
+    return;
+  }
   for (let i = 0; i < ids.length; i += 500) {
     if (cancelledJobs.has(req.jobId)) {
       stopped = true;
@@ -1057,7 +1063,7 @@ async function runFakeSelection(req: SelectionApplyReq): Promise<void> {
     failed: 0,
     finished: true,
     ...(stopped ? { stopped } : {}),
-    ...(moved.length > 0 ? { undoToken: undoStore.add(moved) } : {}),
+    ...(moved.length > 0 ? { undoToken: undoStore.add(moved), undoCount: moved.length } : {}),
   });
 }
 

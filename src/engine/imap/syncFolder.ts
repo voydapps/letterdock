@@ -265,8 +265,9 @@ async function incrementalSync(
   } else {
     // Messages with a queued (not yet sent) flag change keep their local flags until it is sent.
     const queued = ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id);
+    // All rows, also older ones that a search on the server brought: CONDSTORE reports changes of any age.
     const local = ctx.messages
-      .flagRows(folder.id, oldest)
+      .flagRows(folder.id)
       .filter((r) => !queued || !queued.has(r.id));
     const canCondstore = serverModseq !== null && state.highestmodseq !== null;
     let usedCondstore = false;

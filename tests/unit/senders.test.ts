@@ -281,6 +281,18 @@ describe('the History', () => {
     expect(roleOf(inInbox)).toBe('inbox');
   });
 
+  it('an account that was removed leaves an entry that cannot be undone', async () => {
+    fresh().addAccount('a');
+    box.addAccount('b');
+    box.add('a', 'INBOX', news({ messageId: '<1@x>' }));
+    box.add('b', 'INBOX', news({ messageId: '<2@x>' }));
+    const end = await run();
+    box.engine.ctx.accounts.remove('b');
+    expect((await history()).items).toMatchObject([{ count: 2, undone: false }]);
+    expect(await box.call('cleanupLog.undo', { id: end.logId })).toMatchObject({ restored: 1 });
+    expect((await history()).items).toMatchObject([{ count: 2, restored: 1, undone: true }]);
+  });
+
   it('leaves mail where the user put it since, and does not say it was restored', async () => {
     fresh().addAccount('a');
     const [x, y] = [1, 2].map((i) => box.add('a', 'INBOX', news({ messageId: `<${i}@x>` })));

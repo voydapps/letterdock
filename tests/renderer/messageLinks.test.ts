@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import type { ViteDevServer } from 'vite';
 import type { MessageBody } from '../../src/shared/ipc';
+import { WORD_MAIL } from './wordMail';
 
 const root = resolve(__dirname, '..', '..');
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
@@ -50,8 +51,8 @@ describe('links in a message (real Chromium; skipped when it is not installed)',
 
   type Win = { api: { invoke: (c: string, r: unknown) => Promise<unknown> }; opened: string[] };
   /** Opens a message whose body is replaced by `over`; every address the app wants to open is kept in `opened`. */
-  async function open(over: Partial<MessageBody>, neverLoaded = false): Promise<{ page: Page; close: () => Promise<void>; opened: () => Promise<string[]> }> {
-    const ctx = await browser!.newContext({ viewport: { width: 1400, height: 800 }, locale: 'en-US' });
+  async function open(over: Partial<MessageBody>, neverLoaded = false, colorScheme: 'light' | 'dark' = 'light'): Promise<{ page: Page; close: () => Promise<void>; opened: () => Promise<string[]> }> {
+    const ctx = await browser!.newContext({ viewport: { width: 1400, height: 800 }, locale: 'en-US', colorScheme });
     const page = await ctx.newPage();
     await page.goto(`${base}/?fake=1&scenario=demo`);
     await page.waitForSelector('.panes');
@@ -104,6 +105,50 @@ describe('links in a message (real Chromium; skipped when it is not installed)',
       expect(page.context().pages()).toHaveLength(1);
     } finally {
       await close();
+    }
+  });
+
+  it('the right button opens nothing, the middle button opens the link', async (ctx) => {
+    if (!browser) return ctx.skip();
+    const { page, close, opened } = await open({ html: HTML });
+    try {
+      const frame = page.frameLocator('.mbody iframe');
+      await frame.locator('#plain').click({ button: 'right' });
+      await frame.locator('#fake').click({ button: 'right' });
+      await page.waitForTimeout(200);
+      expect(await opened()).toEqual([]);
+      expect(await page.getByRole('dialog').count()).toBe(0);
+      await frame.locator('#plain').click({ button: 'middle' });
+      await page.waitForTimeout(200);
+      expect(await opened()).toEqual(['https://shop.example/sale?x=1']);
+      expect(page.context().pages()).toHaveLength(1);
+    } finally {
+      await close();
+    }
+  });
+
+  it('a Word mail looks as it was written: its paragraphs have no extra space, and it is readable in dark mode', async (ctx) => {
+    if (!browser) return ctx.skip();
+    const lum = (rgb: string) => (rgb.match(/[\d.]+/g) ?? []).slice(0, 3).reduce((a, n) => a + Number(n), 0) / 765;
+    for (const theme of ['light', 'dark'] as const) {
+      const { page, close } = await open({ html: WORD_MAIL }, false, theme);
+      try {
+        const look = () =>
+          page.locator('.mbody iframe').evaluate((f: HTMLIFrameElement) => {
+            const d = f.contentDocument!;
+            const cs = (q: string) => d.defaultView!.getComputedStyle(d.querySelector(q)!);
+            return { margin: cs('#one').margin, size: cs('#one').fontSize, text: cs('#one span').color, link: cs('#two a').color, scheme: cs('html').colorScheme };
+          });
+        const l = await look();
+        expect(l.margin).toBe('0px');
+        expect(parseFloat(l.size)).toBeCloseTo(14.67, 1); // 11 pt
+        if (theme === 'dark') {
+          expect(lum(l.text), JSON.stringify(l)).toBeGreaterThan(0.6);
+          expect(lum(l.link), JSON.stringify(l)).toBeGreaterThan(0.45);
+        } else expect(lum(l.text)).toBeLessThan(0.2);
+      } finally {
+        await close();
+      }
     }
   });
 

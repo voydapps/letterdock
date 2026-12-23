@@ -17,6 +17,8 @@ describe('addresses that may stay in a message', () => {
     expect(safeHref('//cdn.example/x')).toBe('https://cdn.example/x');
     expect(safeHref('\\\\server\\share')).toBe('https://server\\share'); // never a Windows network path
     expect(safeHref('ht\ntps://a.example/')).toBe('https://a.example/');
+    expect(safeHref('www.shop.it')).toBe('https://www.shop.it');
+    expect(safeHref(' WWW.Shop.it/a?b=1 ')).toBe('https://WWW.Shop.it/a?b=1');
   });
   it('drops everything else', () => {
     for (const bad of [
@@ -35,6 +37,11 @@ describe('addresses that may stay in a message', () => {
       'x.html',
       '/x',
       '../x',
+      'www.html',
+      'www/x.html',
+      'www..it',
+      'www.a:b@c.it',
+      'shop.it',
       '?a=b',
       '#top',
       '',

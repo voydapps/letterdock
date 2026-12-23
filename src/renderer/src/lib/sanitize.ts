@@ -4,7 +4,7 @@ import type * as TrackersModule from '../../../shared/trackers';
 import * as csstree from 'css-tree';
 import { IMAGE_SCHEME, isRemoteUrl, toProxyUrl } from '../../../shared/imageProxy';
 import { classify, detectDarkAware, type ClassifyResult } from './emailTheme';
-import { printCss } from './cssText';
+import { cleanSheetText, printCss } from './cssText';
 import { safeHref } from './links';
 import { QUOTE_FRAME_CSS } from './quotes';
 
@@ -90,6 +90,12 @@ const FORBID_TAGS = [
 ];
 
 const purify = DOMPurify(window);
+purify.addHook('beforeSanitizeElements', (node) => {
+  if (node.nodeName !== 'STYLE' || !(node instanceof Element)) return;
+  const css = node.textContent ?? '';
+  const clean = cleanSheetText(css);
+  if (clean !== css) node.textContent = clean ?? '';
+});
 purify.addHook('afterSanitizeAttributes', (node) => {
   // Links and the clickable parts of a picture (image maps) follow the same rules: web and email addresses only.
   if (node.tagName === 'A' || node.tagName === 'AREA') {

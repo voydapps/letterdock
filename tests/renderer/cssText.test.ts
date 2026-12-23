@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { buildSrcdoc, sanitizeEmailHtml } from '../../src/renderer/src/lib/sanitize';
 import { planBody, transformDesigned, transformSimple } from '../../src/renderer/src/lib/emailTheme';
 import { foldQuotedHtml } from '../../src/renderer/src/lib/quotes';
+import { WORD_MAIL } from './wordMail';
 
 const END = '\\3c/style\\3e\\3cimg src=x onerror=alert(1) id=evil\\3e\\3cmeta http-equiv=refresh content=0\\3e';
 const CSS: Record<string, string> = {
@@ -65,6 +66,67 @@ describe('CSS written back into the message', () => {
     expect(out.blocked).toContain('@media (max-width:600px){p{color:blue}}');
     // The escape stays an escape: the text of the rule still shows "<".
     expect(sanitizeEmailHtml('<style>p::before{content:"a \\3c b"}</style><p>x</p>').blocked).toMatch(/content:"a \\3c {1,2}b"/);
+  });
+});
+
+describe('style sheets that hold a "<"', () => {
+  const sheet = (css: string) => {
+    const d = new DOMParser().parseFromString(sanitizeEmailHtml(`<style>${css}</style><p title="a<b">Hello</p>`).allowed, 'text/html');
+    return d.querySelector('style')?.textContent ?? null;
+  };
+  it('a Word mail keeps its style sheet, in every way of showing it', () => {
+    const out = sanitizeEmailHtml(WORD_MAIL);
+    expect(out.classification.kind).toBe('simple');
+    for (const [dark, override] of [[false, null], [true, null], [true, 'dark'], [true, 'original']] as const) {
+      const plan = planBody({ html: out.blocked, kind: out.classification.kind, darkAware: out.darkAware }, { dark, setting: 'auto', override, autoFallback: false });
+      const srcdoc = buildSrcdoc(foldQuotedHtml(plan.html).html, false, { css: plan.css, scheme: plan.scheme, bodyPadding: 0 });
+      const doc = new DOMParser().parseFromString(srcdoc, 'text/html');
+      const css = [...doc.body.querySelectorAll('style')].map((s) => s.textContent).join('');
+      const label = `${dark} ${override}`;
+      expect(css, label).toMatch(/p\.MsoNormal,li\.MsoNormal,div\.MsoNormal\{margin:0cm;font-size:11\.0?pt/);
+      expect(css, label).not.toMatch(/<|-->|behavior/);
+      expect(doc.querySelector('#one')!.textContent).toContain('Good morning');
+    }
+  });
+  it('the wrapper, comments, texts and selectors do not cost the whole sheet', () => {
+    expect(sheet('<!-- p{margin:0} -->')).toBe('p{margin:0}');
+    expect(sheet('\n<!--\np{margin:0}\n-->\n')).toBe('p{margin:0}');
+    expect(sheet('/* <b> */p{margin:0}')).toBe('p{margin:0}');
+    expect(sheet('p[title="a<b"]{margin:0}')).toBe('p[title="a\\3c b"]{margin:0}');
+    expect(sheet('p::before{content:"<b>"}')).toBe('p::before{content:"\\3c b>"}');
+  });
+  it('none of these opens the way out again', () => {
+    for (const css of [
+      `<!-- p::before{content:"${END}"} -->`,
+      `<!-- --> <!-- p{x:"${END}"}`,
+      `/* <b> ${END} */p{color:#111}`,
+      `/*! ${END} */p{color:#111}`,
+      `p[title="a<b${END}"]{color:#111}`,
+      `<!--<img id=evil>-->p{color:#111}`,
+      `@media (width<${END}){p{color:#111}}`,
+    ]) {
+      const out = sanitizeEmailHtml(`<style>${css}</style><p>Hello</p>`);
+      for (const dark of [false, true]) {
+        const plan = planBody({ html: out.allowed, kind: 'simple', darkAware: false }, { dark, setting: 'auto', override: null, autoFallback: false });
+        checkFrame(buildSrcdoc(foldQuotedHtml(plan.html).html, true, { css: plan.css, scheme: plan.scheme, bodyPadding: 0 }), css);
+      }
+    }
+  });
+  it('size conditions with "<" are turned round and mean the same', () => {
+    const media = (q: string) => /^@media (.*?)\{p/.exec(sheet(`@media ${q}{p{color:red}}`)!)![1]!.replace(/\s/g, '');
+    expect(media('(width < 600px)')).toBe('(600px>width)');
+    expect(media('(width<=600px)')).toBe('(600px>=width)');
+    expect(media('(600px < width)')).toBe('(width>600px)');
+    expect(media('(400px <= width < 700px)')).toBe('(700px>width>=400px)');
+    expect(media('(width > 600px)')).toBe('(width>600px)');
+    expect(media('screen and (width < 600px)')).toBe('screenand(600px>width)');
+    expect(media('(max-width:600px)')).toBe('(max-width:600px)');
+  });
+  it('pictures named in such a sheet stay blocked until the user loads them', () => {
+    const out = sanitizeEmailHtml('<style><!-- p{background:url(https://a.example/x.png)} --></style><p>Hello</p>');
+    expect(out.hasRemote).toBe(true);
+    expect(out.blocked).not.toContain('a.example');
+    expect(out.allowed).toContain('letterdock-img://');
   });
 });
 

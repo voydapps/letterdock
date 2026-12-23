@@ -430,7 +430,9 @@ describe('a server without UIDVALIDITY', () => {
   it('new mail is announced once, and mail that was there before is not', async () => {
     await boot({ inbox: [mail('One'), mail('Two')] }, {}, () => server!.leaveOut('UIDVALIDITY'));
     await sync();
-    expect(told()).toEqual([]);
+    lose('One'); // (it comes back, and it is not new)
+    await sync();
+    expect([here('INBOX'), told()]).toEqual([['One', 'Two'], []]);
     server!.deliver('INBOX', mail('New'));
     await sync();
     await sync();

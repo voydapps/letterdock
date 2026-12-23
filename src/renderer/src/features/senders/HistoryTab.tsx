@@ -3,12 +3,24 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CleanupLogEntry } from '../../../../shared/ipc';
 import { Button, EmptyState, IconButton } from '../../components/ui';
 import { call } from '../../lib/api';
-import { countMessages, restoreWords, stillThereText, useUndo } from '../../store/undo';
+import { copiesText, countMessages, restoreWords, stillThereText, useUndo } from '../../store/undo';
 import { toastError } from '../../store/toasts';
 import { wordsOf } from './cleanupRun';
 import { day, num, senders } from './words';
 
 const PAGE = 50;
+
+interface Late {
+  refused: number;
+  maybe: number;
+  copies: number;
+}
+const NOTHING: Late = { refused: 0, maybe: 0, copies: 0 };
+
+function lineOf(said: string, { refused, maybe, copies } = NOTHING): string {
+  const line = refused > 0 ? stillThereText(refused, maybe) : said;
+  return copies > 0 ? `${line} ${copiesText(copies)}` : line;
+}
 
 export function HistoryTab() {
   const [items, setItems] = useState<CleanupLogEntry[] | null>(null);
@@ -16,6 +28,8 @@ export function HistoryTab() {
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<number, { subjects: string[]; more: number } | null>>({});
   const [said, setSaid] = useState<Record<number, string>>({});
+  /** What the server did not do of the last Undo of an entry. It can come before the Undo answers, and in parts. */
+  const [late, setLate] = useState<Record<number, Late>>({});
   const count = useRef(PAGE);
   /** The row whose Undo was pressed: the focus stays there when the button goes away. */
   const undone = useRef<number | null>(null);
@@ -44,11 +58,22 @@ export function HistoryTab() {
     return window.api.on((e) => {
       if (e.type === 'cleanup:logChanged') load();
       if (e.type !== 'undo:changed') return;
-      // The server refused the way back: what the line says is not right any more.
-      for (const r of e.refused ?? []) {
-        const id = Number(/^cleanup:(\d+)$/.exec(r.undoToken)?.[1]);
-        setSaid((s) => (s[id] ? { ...s, [id]: stillThereText(r.count, r.maybe) } : s));
-      }
+      // The server refused the way back, or it kept a copy: what the line says is not right any more.
+      const add = (token: string | null, n: Partial<Late>) => {
+        const id = Number(/^cleanup:(\d+)$/.exec(token ?? '')?.[1]);
+        if (!id) return;
+        setLate((l) => {
+          const { refused, maybe, copies } = l[id] ?? NOTHING;
+          const sum = {
+            refused: refused + (n.refused ?? 0),
+            maybe: maybe + (n.maybe ?? 0),
+            copies: copies + (n.copies ?? 0),
+          };
+          return { ...l, [id]: sum };
+        });
+      };
+      for (const r of e.refused ?? []) add(r.undoToken, { refused: r.count, maybe: r.maybe });
+      for (const c of e.copies ?? []) add(c.undoToken, { copies: c.count });
     });
   }, [load]);
 
@@ -65,6 +90,7 @@ export function HistoryTab() {
   };
 
   const undo = async (e: CleanupLogEntry) => {
+    setLate(({ [e.id]: _old, ...rest }) => rest);
     try {
       const r = await call('cleanupLog.undo', { id: e.id });
       // The same step must not be undone again by Ctrl+Z or the toast.
@@ -159,7 +185,7 @@ export function HistoryTab() {
                   </div>
                   {said[e.id] ? (
                     <p className="snd-said" role="status">
-                      {said[e.id]}
+                      {lineOf(said[e.id]!, late[e.id])}
                     </p>
                   ) : null}
                   {e.id in open ? (

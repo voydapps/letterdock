@@ -444,9 +444,15 @@ export class ActionService implements PendingOpsApi {
     const p: Promise<void> = this.runLoop(accountId, all).finally(() => {
       const n = this.notBack.get(accountId);
       this.notBack.delete(accountId);
-      if (n && n.gone + n.refused.size > 0) {
+      if (n && n.gone + n.refused.size + n.copies.size > 0) {
         const refused = [...n.refused].map(([undoToken, r]) => ({ undoToken, ...r }));
-        this.ctx.hub.emit({ type: 'undo:changed', notBack: n.gone, ...(refused.length > 0 ? { refused } : {}) });
+        const copies = [...n.copies].map(([undoToken, c]) => ({ undoToken, count: c }));
+        this.ctx.hub.emit({
+          type: 'undo:changed',
+          notBack: n.gone,
+          ...(refused.length > 0 ? { refused } : {}),
+          ...(copies.length > 0 ? { copies } : {}),
+        });
       }
       if (this.runners.get(accountId) === p) this.runners.delete(accountId);
       this.background.delete(p);
@@ -1214,22 +1220,30 @@ export class ActionService implements PendingOpsApi {
   }
 
   /** Mail that an undo said was restored, and it is not: told once, at the end of a pass. */
-  private notBack = new Map<string, { gone: number; refused: Map<string, { count: number; maybe: number }> }>();
+  private notBack = new Map<
+    string,
+    { gone: number; refused: Map<string, { count: number; maybe: number }>; copies: Map<string | null, number> }
+  >();
   /** Messages on their way back because of an undo, by the message id of the move. A refused one can be undone again. */
   private undoing = new Map<MessageId, { token: string; entry: MoveEntry }>();
 
-  private noteNotBack({ accountId, p }: MoveOp, isGone: boolean, maybe: boolean): void {
+  /** `copied`: it is back, and one stays where it was too, because the server does not let us delete it there. */
+  private noteNotBack({ accountId, p }: MoveOp, what: 'gone' | 'refused' | 'maybe' | 'copied'): void {
     const u = this.undoing.get(p.msgId);
     let n = this.notBack.get(accountId);
-    if (!n) this.notBack.set(accountId, (n = { gone: 0, refused: new Map() }));
-    if (isGone) {
+    if (!n) this.notBack.set(accountId, (n = { gone: 0, refused: new Map(), copies: new Map() }));
+    if (what === 'gone') {
       n.gone++;
       return;
     }
     const token = p.undoOf !== undefined ? `${CLEANUP_TOKEN}${p.undoOf}` : u?.token;
+    if (what === 'copied') {
+      n.copies.set(token ?? null, (n.copies.get(token ?? null) ?? 0) + 1);
+      return;
+    }
     if (token === undefined) return; // (undone before a restart)
     const c = n.refused.get(token) ?? { count: 0, maybe: 0 };
-    n.refused.set(token, { count: c.count + 1, maybe: c.maybe + (maybe ? 1 : 0) });
+    n.refused.set(token, { count: c.count + 1, maybe: c.maybe + (what === 'maybe' ? 1 : 0) });
     if (p.undoOf !== undefined || !u) return; // (the History knows its mail)
     const rec = this.undoStore.get(token);
     this.undoStore.set(token, { createdAt: this.ctx.now(), entries: [...(rec?.entries ?? []), { ...u.entry, id: p.msgId }] });
@@ -1750,11 +1764,14 @@ export class ActionService implements PendingOpsApi {
       /** The mail did not get to where this move takes it. */
       const didNotHappen = (op: MoveOp, isGone: boolean) => {
         const { key, date, size, logId, undo, undoOf } = op.p;
-        if (undo && isGone) this.noteNotBack(op, true, false);
+        if (undo && isGone) this.noteNotBack(op, 'gone');
         if (logId !== undefined) undone.push({ accountId, key, date, size, logId });
         if (undoOf !== undefined) notBack.push({ accountId, key, date, size, logId: undoOf, gone: isGone });
       };
-      for (const { op, out } of list) {
+      for (const { op, out: end } of list) {
+        // An undo made the copy, and the first one stays as well: the mail is back. Another undo would make more copies.
+        const copied = op.p.undo && end.is === 'home' && end.why === 'refused' ? end.copied : undefined;
+        const out: MoveOutcome = copied ? { is: 'moved', uid: copied.uid, was: null } : end;
         const next = this.queue.behind(op);
         const found = this.rowOf(op.p);
         // (With a move behind it, the row is in the folder that one goes to.)
@@ -1771,6 +1788,9 @@ export class ActionService implements PendingOpsApi {
           this.ctx.messages.deleteMany(copies);
           removed.push(...copies);
           if (src) this.forgetAt(src, out.was, srcUv, op.p, removed);
+          if (copied && src) this.fetchAgain(src, { accountId, mid: op.p.mid, key: op.p.key, date: op.p.date, size: op.p.size });
+          // (Not when the user moved it on, or when its folder is deleted next.)
+          if (copied && !next && op.p.srcPath === undefined) this.noteNotBack(op, 'copied');
           if (next) this.tell(next, { srcFolderId: op.p.destFolderId, srcPath: op.p.destPath, origUid: to, srcUv: toUv });
           else if (row && dest) {
             this.placeAt(row, dest, to, toUv, removed);
@@ -1821,7 +1841,7 @@ export class ActionService implements PendingOpsApi {
           continue;
         }
         if (out.why === 'refused') {
-          if (op.p.undo) this.noteNotBack(op, false, out.notSure === true);
+          if (op.p.undo) this.noteNotBack(op, out.notSure ? 'maybe' : 'refused');
           refused.push(op.p.msgId);
           error ??= out.error;
         }

@@ -216,13 +216,17 @@ describe('one growing toast', () => {
     await t.click(t.button()!);
     await t.tick(0);
     expect(t.text()).toBe('3 messages restored.');
-    await act(async () => t.undo.undoRefused([{ undoToken: 'a-3', count: 2, maybe: 0 }]));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'a-3', count: 2, maybe: 0 }] }),
+    );
     expect(t.text()).toBe('1 of 3 restored. 2 are still in Trash.');
     expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 2 }]);
     await act(async () => t.undo.undoLast());
     expect(calls).toEqual(['a-3', 'a-3']);
     // Not one that this window took back.
-    await act(async () => t.undo.undoRefused([{ undoToken: 'x', count: 2, maybe: 0 }]));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'x', count: 2, maybe: 0 }] }),
+    );
     expect(t.text()).toBe('3 messages restored.');
   });
 
@@ -233,7 +237,7 @@ describe('one growing toast', () => {
     );
     const early = { undoToken: 'b-2', count: 2, maybe: 2 };
     answer = async (token) => {
-      if (token === 'a-3') void t.undo.undoRefused([early]);
+      if (token === 'a-3') void t.undo.undoChanged({ refused: [early] });
       return { restored: Array.from({ length: Number(token.split('-')[1]) }, (_, i) => i) };
     };
     await t.click(t.button()!);
@@ -242,12 +246,41 @@ describe('one growing toast', () => {
       '3 of 5 restored. 2 may still be where they were moved to. Please look there.',
     );
     await t.push('c-1');
-    await act(async () => t.undo.undoRefused([{ undoToken: 'a-3', count: 3, maybe: 0 }]));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'a-3', count: 3, maybe: 0 }] }),
+    );
     expect(t.text()).toBe('1 message deleted');
     expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
       '0 of 5 restored. 3 are still where they were moved to. 2 may still be where they were moved to. Please look there.',
     ]);
     expect(t.undo.useUndo.getState().steps.map((s) => s.tokens)).toEqual([['a-3', 'b-2'], ['c-1']]);
+  });
+
+  it('the server kept a copy: the line says so, and nothing is offered again', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    await t.click(t.button()!);
+    await t.tick(0);
+    await act(async () => t.undo.undoChanged({ copies: [{ undoToken: 'a-3', count: 1 }] }));
+    const why = 'because the mail server does not let Letterdock delete';
+    expect(t.text()).toBe(`3 messages restored. A copy also stays in Trash, ${why} it there.`);
+    await t.tick(60_000);
+    expect(t.text()).toContain('A copy also stays'); // (it stays until it is closed)
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
+    // One that this window did not take back: only the main window says it.
+    const others = {
+      copies: [
+        { undoToken: 'cleanup:7', count: 2 },
+        { undoToken: null, count: 1 },
+      ],
+    };
+    await act(async () => t.undo.undoChanged(others));
+    expect(t.toasts.getState().items).toEqual([]);
+    await act(async () => t.undo.undoChanged(others, true));
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      `2 messages restored. 2 copies also stay in Trash, ${why} them there.`,
+      `1 message restored. A copy also stays where it was moved to, ${why} it there.`,
+    ]);
   });
 
   it('a window of its own: "nothing to restore" is not "too late"', async () => {

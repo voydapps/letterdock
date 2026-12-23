@@ -1,7 +1,7 @@
 // Undo of moves, archives, deletes and spam (DESIGN-SPEC 0.8 C5): one stack of steps, and one toast
 // that grows while new steps arrive. Ctrl+Z takes back the last step, then the one before it.
 import { create } from 'zustand';
-import { UNDO_MAX_STEPS, UNDO_WINDOW_MS, type UndoKind } from '../../../shared/ipc';
+import { UNDO_MAX_STEPS, UNDO_WINDOW_MS, type AppEvent, type UndoKind } from '../../../shared/ipc';
 import { asAppError, call } from '../lib/api';
 import { toast, toastError, useToasts } from './toasts';
 import { useList } from './list';
@@ -154,6 +154,14 @@ export function stillThereText(count: number, maybe: number): string {
   return `${countMessages(count)} could not be put back. ${it} ${where}`;
 }
 
+/** They are back, but the server did not let Letterdock delete the ones it had copied them from. */
+export function copiesText(count: number, notTrash = false): string {
+  const one = count === 1;
+  const place = !notTrash ? 'in Trash' : one ? 'where it was moved to' : 'where they were moved to';
+  const what = one ? 'A copy also stays' : `${count.toLocaleString('en-US')} copies also stay`;
+  return `${what} ${place}, because the mail server does not let Letterdock delete ${one ? 'it' : 'them'} there.`;
+}
+
 const KIND_WORDS: Record<UndoKind, string> = {
   delete: 'deleted',
   archive: 'archived',
@@ -237,6 +245,8 @@ interface Outcome {
   unsure: number;
   still: number;
   maybe: number;
+  /** Of `restored`: a copy also stays where they were moved to. */
+  copies: number;
   /** Where the mail was taken from, when all steps say the same. */
   kinds: Set<StepKind>;
   /** What can be undone again: the server did not say yet where that mail is. */
@@ -255,6 +265,7 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
     unsure: 0,
     still: 0,
     maybe: 0,
+    copies: 0,
     kinds: new Set(),
     again: [],
     error: null,
@@ -322,15 +333,28 @@ function keepForLater(o: Outcome): void {
 }
 
 /**
- * The server refused what an undo had said (`undo:changed`): correct the words, and offer the step again. Waits for an
- * undo that is running, because its words come first.
+ * The server refused what an undo had said, or it kept a copy (`undo:changed`): correct the words, and offer a refused
+ * step again. Waits for an undo that is running, because its words come first. `others`: also tell about copies of an
+ * undo that this window did not ask for (the History, or before a restart).
  */
-export function undoRefused(
-  list: readonly { undoToken: string; count: number; maybe: number }[],
+export function undoChanged(
+  e: Pick<Extract<AppEvent, { type: 'undo:changed' }>, 'refused' | 'copies'>,
+  others = false,
 ): Promise<void> {
+  if (!e.refused && !e.copies) return Promise.resolve();
   return queued(async () => {
     const outs = new Set<Outcome>();
-    for (const { undoToken, count, maybe } of list) {
+    for (const { undoToken, count } of e.copies ?? []) {
+      const t = undoToken === null ? undefined : taken.get(undoToken);
+      if (t) {
+        t.out.copies += count;
+        outs.add(t.out);
+      } else if (others) {
+        const notTrash = !undoToken?.startsWith('cleanup:');
+        toast(`${countMessages(count)} restored. ${copiesText(count, notTrash)}`, { duration: 0 });
+      }
+    }
+    for (const { undoToken, count, maybe } of e.refused ?? []) {
       const t = taken.get(undoToken);
       if (!t) continue; // (another window, or the History)
       const { out, step } = t;
@@ -370,6 +394,8 @@ function offerAgain(step: UndoStep): void {
 
 /** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */
 function resultOf(o: Outcome): UndoResult | null {
+  const notTrash = !(o.kinds.size === 1 && o.kinds.has('delete'));
+  const copies = o.copies > 0 ? ` ${copiesText(o.copies, notTrash)}` : '';
   // The server refused the move, or the user took the mail back: it is not lost.
   if (o.asked + o.restored + o.failed === 0 && !o.error)
     return { text: 'Nothing to restore. The messages are where they were before.', partial: false };
@@ -381,20 +407,21 @@ function resultOf(o: Outcome): UndoResult | null {
   }
   if (o.failed > 0) {
     return {
-      text: restoreWords({
-        asked: o.asked,
-        restored: o.restored,
-        gone: o.gone,
-        later: o.later,
-        unsure: o.unsure,
-        still: o.still,
-        maybe: o.maybe,
-        notTrash: !(o.kinds.size === 1 && o.kinds.has('delete')),
-      }),
+      text:
+        restoreWords({
+          asked: o.asked,
+          restored: o.restored,
+          gone: o.gone,
+          later: o.later,
+          unsure: o.unsure,
+          still: o.still,
+          maybe: o.maybe,
+          notTrash,
+        }) + copies,
       partial: true,
     };
   }
-  return { text: `${countMessages(o.restored)} restored.`, partial: false };
+  return { text: `${countMessages(o.restored)} restored.${copies}`, partial: copies !== '' };
 }
 
 function ownWords(result: UndoResult | null, steps: UndoStep[]): UndoResult | null {

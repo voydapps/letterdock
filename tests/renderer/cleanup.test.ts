@@ -323,6 +323,45 @@ describe('the Senders page', () => {
     expect(said()).toBe('2 messages could not be put back. They are still in Trash.');
   });
 
+  it.each(['refused', 'copies'] as const)(
+    'History knows what the server did not do, also before the undo answers and in parts (%s)',
+    async (what) => {
+      const emit = (window as unknown as { __fakeEmit: (e: AppEvent) => void }).__fakeEmit;
+      await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
+      await until(() => /^Move \d+ to Trash$/.test(go()?.textContent ?? ''), 'count');
+      await click(go());
+      await until(() => useUndo.getState().steps.length === 1, 'step');
+      const undoToken = useUndo.getState().steps[0]!.tokens[0]!;
+      await act(async () => useCleanup.setState({ tab: 'history' }));
+      const row = (sel: string) => $(`[data-log="${undoToken.split(':')[1]}"] ${sel}`);
+      await until(() => !!row('button[aria-label^="Undo"]'), 'entry');
+      const late = (count: number) =>
+        act(async () =>
+          emit({
+            type: 'undo:changed',
+            notBack: 0,
+            ...(what === 'refused'
+              ? { refused: [{ undoToken, count, maybe: 0 }] }
+              : { copies: [{ undoToken, count }] }),
+          }),
+        );
+      await click(row('button[aria-label^="Undo"]') as HTMLButtonElement);
+      expect(row('.snd-said')).toBeNull(); // (no answer yet)
+      await late(2);
+      await until(() => !!row('.snd-said'), 'said');
+      const said = () => row('.snd-said')?.textContent ?? '';
+      const words = (n: number) =>
+        what === 'refused'
+          ? new RegExp(`^${n} messages could not be put back. They are still in Trash.$`)
+          : new RegExp(
+              `^\\d+ messages restored. ${n} copies also stay in Trash, because the mail server does not let Letterdock delete them there.$`,
+            );
+      expect(said()).toMatch(words(2));
+      await late(1);
+      expect(said()).toMatch(words(3));
+    },
+  );
+
   it('a move that cannot start keeps the dialog, or saves the choice and offers it again', async () => {
     await act(async () => useCleanup.setState({ tab: 'senders' }));
     await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));

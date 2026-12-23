@@ -797,6 +797,82 @@ describe('an undo said "restored", and the server refused the way back', () => {
   });
 });
 
+describe('without the MOVE command: the server never lets us delete the first one, also not on the way back', () => {
+  const noMove = DEFAULT_PLUGINS.filter((p) => p !== 'MOVE');
+  const told = () => h!.eventsOfType('undo:changed');
+  const start = async (from: string) => {
+    await boot({ inbox: [mail('One'), mail('Two')], plugins: noMove });
+    const end = from === 'delete' ? await act(rows('INBOX').map((m) => m.id), { type: 'delete' }) : await clean();
+    await sent();
+    await sync('Trash');
+    return end.undoToken!;
+  };
+  const bothAreShown = async () => {
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], ['One', 'Two']]);
+    await waitFor('both are shown', () => here('INBOX').length === 2 && here('Trash').length === 2, 8000);
+    rowsAreTrue('INBOX');
+    rowsAreTrue('Trash');
+  };
+
+  it('it only marks them as deleted: then they are hidden there, as if they were moved', async () => {
+    const undoToken = await start('delete');
+    server!.rejectNext(['UID EXPUNGE'], { code: 'NOPERM', times: 1e6 });
+    expect((await undo(undoToken)).restored).toHaveLength(2);
+    await sent();
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await sent();
+    await sync('Trash');
+    await sync('INBOX');
+    expect([here('INBOX'), here('Trash')]).toEqual([['One'], ['Two']]);
+    expect([told(), h!.eventsOfType('action:failed')]).toEqual([[], []]);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+  });
+
+  it.each(['delete', 'clean-up'])('the mail is back once, and nothing offers the undo again (%s)', async (from) => {
+    const undoToken = await start(from);
+    server!.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6 });
+    expect((await undo(undoToken)).restored).toHaveLength(2);
+    await waitFor('told', () => told().length > 0);
+    for (let i = 0; i < 2; i++) {
+      await undo(undoToken).catch(() => undefined);
+      await sent();
+    }
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+    expect(told()).toEqual([{ type: 'undo:changed', notBack: 0, copies: [{ undoToken, count: 2 }] }]);
+    expect(h!.eventsOfType('action:failed')).toEqual([]);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+    if (from === 'clean-up') expect((await history())[0]).toMatchObject({ count: 2, restored: 2, undone: true });
+    await bothAreShown();
+  });
+
+  it('the same from the History', async () => {
+    await start('clean-up');
+    const { id } = (await history())[0]!;
+    server!.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6 });
+    expect(await undoLog(id)).toMatchObject({ restored: 2 });
+    await waitFor('told', () => told().length > 0);
+    await undoLog(id).catch(() => undefined);
+    await sent();
+    expect(told()).toEqual([{ type: 'undo:changed', notBack: 0, copies: [{ undoToken: `cleanup:${id}`, count: 2 }] }]);
+    expect((await history())[0]).toMatchObject({ count: 2, restored: 2, undone: true });
+    await bothAreShown();
+  });
+
+  it('it says "not now" first, and no in the end', async () => {
+    const undoToken = await start('delete');
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1e6 });
+    await undo(undoToken);
+    await waitFor('the copy is made', () => on('INBOX').length === 2);
+    await h!.engine.actions.drain();
+    server!.allowCommands();
+    server!.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6 });
+    await sent();
+    expect(told()).toEqual([{ type: 'undo:changed', notBack: 0, copies: [{ undoToken, count: 2 }] }]);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+    await bothAreShown();
+  });
+});
+
 describe('an undo said "restored", and the server knew better', () => {
   it.each(['toast', 'History'])('the user is told once when that is known (%s)', async (from) => {
     await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });

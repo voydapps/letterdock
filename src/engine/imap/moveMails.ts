@@ -54,7 +54,8 @@ export type MoveOutcome =
   | { is: 'home'; uid: number; why: 'flagged' | 'looked' }
   /** (`uid` null: it was looked for, and its number is not known.) */
   /** `notSure`: one that looks almost the same is there (`notToldError`). */
-  | { is: 'home'; uid: number | null; why: 'refused'; error: AppError; notSure?: true }
+  /** `copied`: without the MOVE command, the copy in the target was made, and this one could not be deleted. */
+  | { is: 'home'; uid: number | null; why: 'refused'; error: AppError; notSure?: true; copied?: { uid: number | null } }
   | { is: 'later'; uid: number; error: AppError }
   | { is: 'gone' };
 
@@ -382,7 +383,7 @@ export async function moveMails<T extends MoveItem>(
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
     const rest = twice.filter((i) => !flagged.has(i));
-    if (rest.length > 0) await remove(rest);
+    if (rest.length > 0) await remove(rest, (i) => found.hits.get(i)!.uid);
   }
   if (!src || open().length === 0) return res;
 
@@ -503,17 +504,22 @@ export async function moveMails<T extends MoveItem>(
     }
     const r = await c.messageCopy(set, o.to, { uid: true });
     if (r === undefined) throw lost();
-    if (r) await remove(items);
+    if (r) await remove(items, (i) => r.uidMap?.get(at.get(i)!) ?? null);
     return r;
   }
 
   /** The second half of "copy, then delete". A temporary problem throws: the mark says that the copy may be there. */
-  async function remove(items: T[]): Promise<void> {
+  async function remove(items: T[], copyOf: (i: T) => number | null): Promise<void> {
     clearCommandFailure(c);
     if (await c.messageDelete(toSequenceSet(items.map((i) => at.get(i)!)), { uid: true })) return;
     const e = refusal(c, o.what, takeCommandFailure(c), o.log);
     if (e.appError.retryable) throw e;
-    for (const i of items) res.of.set(i, no(i, e));
+    // Marked as deleted, only not taken away: then it is hidden there, here and in other programs.
+    const shown = await present(c, items.map((i) => at.get(i)!), true);
+    for (const i of items) {
+      const [uid, copy] = [at.get(i)!, copyOf(i)];
+      res.of.set(i, shown.has(uid) ? { is: 'home', uid, why: 'refused', error: e.appError, copied: { uid: copy } } : { is: 'moved', uid: copy, was: uid });
+    }
   }
 }
 

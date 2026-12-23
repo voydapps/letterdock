@@ -1911,8 +1911,15 @@ export type AppEvent =
    * `refused`: the server did not put these back, they are still where the action put them (`maybe` of them: a message
    * that is the same but for its size is there, and another undo does not help). The token can be used again. Correct
    * what was said; `action:failed` with the reason comes too.
+   * `copies`: these are back, and a copy also stays where the action had put them, because the server does not let
+   * Letterdock delete it there. Say it. The undo is done. `undoToken` null: an undo from before a restart.
    */
-  | { type: 'undo:changed'; notBack: number; refused?: { undoToken: string; count: number; maybe: number }[] }
+  | {
+      type: 'undo:changed';
+      notBack: number;
+      refused?: { undoToken: string; count: number; maybe: number }[];
+      copies?: { undoToken: string | null; count: number }[];
+    }
   /** Conversations changed (new mail, move, flag, merge). Re-fetch these rows. */
   | { type: 'conversations:changed'; accountId: AccountId; threadIds: string[] }
   /** Scheduled messages changed (added, rescheduled, sent, held, ...). Re-fetch `scheduled.list` / `scheduled.count`. */

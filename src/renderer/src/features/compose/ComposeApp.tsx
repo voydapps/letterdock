@@ -535,7 +535,10 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   // ----- quick replies (DESIGN-SPEC 3.13.4) -----
   const openQuick = () => {
     editor.current?.saveSelection();
-    const r = document.querySelector('.ctool [data-quick]')?.getBoundingClientRect();
+    // The button is inside "..." in a very narrow window: anchor the menu to "..." then.
+    const r = [...document.querySelectorAll('.ctool [data-quick], .ctool [data-more]')]
+      .map((el) => el.getBoundingClientRect())
+      .find((x) => x.width > 0);
     setQuick(r ? { x: r.left, y: r.bottom + 2 } : { x: 120, y: 90 });
   };
   const openQuickRef = useRef(openQuick);
@@ -686,12 +689,14 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
           onSendLater={(at) => void trySend({}, at)}
           onPick={() => setPickOpen(true)}
         />
-        <Button variant="subtle" icon="clip" onClick={() => void pickFiles()} title="Attach files (Ctrl+Shift+H)">
-          Attach
+        <Button variant="subtle" icon="clip" className="c-attach" aria-label="Attach" onClick={() => void pickFiles()} title="Attach files (Ctrl+Shift+H)">
+          <span className="lbl">Attach</span>
         </Button>
         <Button
           variant="subtle"
           icon="msg-text"
+          className="c-quick"
+          aria-label="Quick replies"
           aria-haspopup="menu"
           aria-expanded={quick !== null}
           data-quick=""
@@ -702,18 +707,36 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
             setQuick({ x: r.left, y: r.bottom + 2 });
           }}
         >
-          Quick replies
-        </Button>
-        <Button variant="subtle" icon="link" onClick={askLink} title="Insert link (Ctrl+K)">
-          Insert link
+          <span className="lbl">Quick replies</span>
         </Button>
         <span style={{ marginLeft: 'auto' }} />
-        <Button variant="subtle" icon="trash" onClick={askDiscard} title="Discard this message">
-          Discard
+        <Button variant="subtle" icon="trash" className="c-discard" aria-label="Discard" onClick={askDiscard} title="Discard this message">
+          <span className="lbl">Discard</span>
         </Button>
-        <Button variant="subtle" onClick={() => void save().then((ok) => ok && toast('Draft saved.'))} title="Save draft (Ctrl+S)">
-          Save
+        <Button
+          variant="subtle"
+          icon="save"
+          className="c-save"
+          aria-label="Save"
+          onClick={() => void save().then((ok) => ok && toast('Draft saved.'))}
+          title="Save draft (Ctrl+S)"
+        >
+          <span className="lbl">Save</span>
         </Button>
+        <IconButton
+          icon="more"
+          label="More actions"
+          className="c-more"
+          data-more=""
+          aria-haspopup="menu"
+          onMouseDown={() => editor.current?.saveSelection()}
+          onClick={(e) =>
+            openMenuAt(e.currentTarget, [
+              { label: 'Quick replies', icon: 'msg-text', hint: 'Ctrl+Shift+Q', onSelect: () => openQuickRef.current() },
+              { label: 'Discard', icon: 'trash', onSelect: askDiscard },
+            ])
+          }
+        />
       </div>
 
       {pausedFor !== null ? (

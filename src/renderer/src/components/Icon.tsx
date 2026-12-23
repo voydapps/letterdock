@@ -50,6 +50,13 @@ const P = {
   back: '<path d="m15 6-6 6 6 6"/>',
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1" class="fillme"/><circle cx="4.5" cy="12" r="1" class="fillme"/><circle cx="4.5" cy="18" r="1" class="fillme"/>',
   link: '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>',
+  save: '<path d="M5 4h11l3 3v13H5z"/><path d="M8 4v5h7V4M8 20v-6h8v6"/>',
+  'list-ol':
+    '<path d="M10 6h11M10 12h11M10 18h11"/><path d="M3.5 4.8 5 4v4.5M3.3 15.6c.3-1.4 2.7-1.4 2.7.2 0 1-2.7 2.3-2.7 3.7h2.9"/>',
+  indent: '<path d="M3 5h18M11 10h10M11 14h10M3 19h18M3 8.5 6.5 12 3 15.5"/>',
+  outdent: '<path d="M3 5h18M11 10h10M11 14h10M3 19h18M6.5 8.5 3 12l3.5 3.5"/>',
+  quote: '<path d="M4 12h6v6H4zM4 12c0-3.300 2-5.500 5-6M14 12h6v6h-6zM14 12c0-3.300 2-5.500 5-6"/>',
+  'clear-format': '<path d="M6 5h13M13 5 9.5 19M6 19h7M15.500 14.500l5.500 5.500M21 14.500 15.500 20"/>',
   'cloud-off':
     '<path d="M3 3l18 18M7.500 7.500A5.5 5.5 0 0 0 7 18h11a3.5 3.5 0 0 0 1.500-.3M17 10a5.5 5.5 0 0 0-8.700-3.200"/>',
   'bell-off':

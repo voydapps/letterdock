@@ -20,6 +20,9 @@
 .cstatus {
   color: var(--t3);
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ctool {
   height: 48px;
@@ -29,9 +32,54 @@
   gap: 6px;
   padding: 0 12px;
   border-bottom: 1px solid var(--border);
+  container: ctool / inline-size;
+}
+.ctool .btn {
+  flex: none;
 }
 .ctool .btn.primary {
   min-width: 84px;
+}
+.ctool .ibtn.c-more {
+  display: none;
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+/* Steps by toolbar width (DESIGN-SPEC 0.9 E). A container query measures inside the 24px of padding:
+   560px wide is 536px here, 440 is 416, 340 is 316. */
+@container ctool (max-width: 535px) {
+  .ctool .c-discard,
+  .ctool .c-save {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .ctool .c-discard .lbl,
+  .ctool .c-save .lbl {
+    display: none;
+  }
+}
+@container ctool (max-width: 415px) {
+  .ctool .c-attach,
+  .ctool .c-quick {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .ctool .c-attach .lbl,
+  .ctool .c-quick .lbl {
+    display: none;
+  }
+}
+@container ctool (max-width: 315px) {
+  .ctool .c-quick,
+  .ctool .c-discard {
+    display: none;
+  }
+  .ctool .ibtn.c-more {
+    display: inline-grid;
+  }
 }
 .cbanner {
   margin: 8px 12px 0;
@@ -152,11 +200,13 @@
   min-width: 0;
 }
 .fbar {
-  height: 36px;
+  min-height: 36px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
-  padding: 0 12px;
+  row-gap: 2px;
+  padding: 3px 12px;
   border-bottom: 1px solid var(--border);
   flex: none;
 }
@@ -176,10 +226,6 @@
 .fbar .fmt-strike {
   text-decoration: line-through;
   font-weight: 500;
-}
-.fbar .fmt-ol {
-  font-size: 12px;
-  font-weight: 600;
 }
 .ebox {
   flex: 1;
@@ -492,4 +538,13 @@
 .crescue .acts > span {
   margin-right: auto;
   color: var(--t3);
+}
+/* High contrast drops the blue fill: give Send the same edge the other buttons have. */
+@media (forced-colors: active) {
+  .splitsend {
+    border: 1px solid ButtonText;
+  }
+  .splitsend .segdiv {
+    background: ButtonText;
+  }
 }

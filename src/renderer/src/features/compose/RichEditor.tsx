@@ -346,24 +346,24 @@ export function FormatBar({
         <Icon name="list" />
       </button>
       <button type="button" className={`ibtn sm ${state.ol ? 'on' : ''}`} aria-label="Numbered list" aria-pressed={!!state.ol} title="Numbered list" onMouseDown={keep} onClick={() => onExec('ol')}>
-        <span className="fmt-ol">1.</span>
+        <Icon name="list-ol" />
       </button>
       <button type="button" className="ibtn sm" aria-label="Increase indent" title="Increase indent" onMouseDown={keep} onClick={() => onExec('indent')}>
-        <span className="fmt-ol">&rarr;</span>
+        <Icon name="indent" />
       </button>
       <button type="button" className="ibtn sm" aria-label="Decrease indent" title="Decrease indent" onMouseDown={keep} onClick={() => onExec('outdent')}>
-        <span className="fmt-ol">&larr;</span>
+        <Icon name="outdent" />
       </button>
       <span className="tsep" />
       <button type="button" className={`ibtn sm ${state.quote ? 'on' : ''}`} aria-label="Quote" aria-pressed={!!state.quote} title="Quote" onMouseDown={keep} onClick={() => onExec('quote')}>
-        <span className="fmt-ol">&ldquo;</span>
+        <Icon name="quote" />
       </button>
       <button type="button" className="ibtn sm" aria-label="Insert link (Ctrl+K)" title="Insert link (Ctrl+K)" onMouseDown={keep} onClick={onLink}>
         <Icon name="link" />
       </button>
       <span className="tsep" />
       <button type="button" className="ibtn sm" aria-label="Clear formatting" title="Clear formatting" onMouseDown={keep} onClick={() => onExec('clear')}>
-        <span className="fmt-ol">Tx</span>
+        <Icon name="clear-format" />
       </button>
     </div>
   );

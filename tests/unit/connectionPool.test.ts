@@ -328,6 +328,33 @@ it('tells how a job got its connection', async () => {
   await s.pool.close();
 });
 
+it('background work leaves one connection free, a sync may take it, and the limit stays', async () => {
+  const s = setup();
+  let now = 0;
+  let most = 0;
+  const work = async () => {
+    most = Math.max(most, ++now);
+    await quiet(60);
+    now--;
+  };
+  const jobs = [1, 2, 3].map(() => s.pool.run('background', work));
+  const t0 = performance.now();
+  await s.pool.run('user', s.nameOf);
+  expect(performance.now() - t0).toBeLessThan(40);
+  expect(most).toBe(1);
+  jobs.push(s.pool.run('sync', work));
+  await Promise.all(jobs);
+  expect(most).toBe(2);
+  expect(s.made).toHaveLength(2);
+  await s.pool.close();
+});
+
+it('with only one connection allowed, background work still runs', async () => {
+  const one = new WorkPool(async () => ({ usable: true, close: () => undefined, logout: async () => undefined }) as unknown as ImapFlow, () => 1, new Semaphore(12));
+  expect(await one.run('background', async () => 'done')).toBe('done');
+  await one.close();
+});
+
 it('the limit over all accounts holds, also when a new job comes at the moment a place gets free', async () => {
   const sem = new Semaphore(1);
   let now = 0;

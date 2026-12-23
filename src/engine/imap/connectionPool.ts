@@ -208,10 +208,12 @@ export const jobStartOf = (c: ImapFlow): JobStart | undefined => jobStarts.get(c
 /**
  * Per-account pool of work connections. Jobs run with exclusive use of one client.
  * FIFO within a priority; `user` jobs jump ahead of `sync`, which jump ahead of `background`.
+ * Background jobs leave one connection free (when more than one is allowed), so a click never waits for them.
  */
 export class WorkPool {
   private idle: { client: ImapFlow; since: number; timer: ReturnType<typeof setTimeout> }[] = [];
   private active = 0;
+  private activeBackground = 0;
   private queues: Record<Priority, Job[]> = { user: [], sync: [], background: [] };
   private closed = false;
   /** Clients that a running job uses, and a way to wait until those jobs are over. */
@@ -256,6 +258,7 @@ export class WorkPool {
 
   private next(): Job | undefined {
     for (const p of PRIORITY_ORDER) {
+      if (p === 'background' && this.activeBackground >= Math.max(1, this.maxSize() - 1)) continue;
       const j = this.queues[p].shift();
       if (j) return j;
     }
@@ -267,6 +270,7 @@ export class WorkPool {
       const job = this.next();
       if (!job) return;
       this.active++;
+      if (job.priority === 'background') this.activeBackground++;
       void this.execute(job);
     }
   }
@@ -304,6 +308,7 @@ export class WorkPool {
       if (client) this.busy.delete(client);
       release();
       this.active--;
+      if (job.priority === 'background') this.activeBackground--;
       if (this.active === 0) for (const w of this.waitIdle.splice(0)) w();
       this.pump();
     }

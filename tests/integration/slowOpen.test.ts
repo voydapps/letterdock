@@ -73,6 +73,21 @@ it('the connection died right after it was used: the mail comes over another one
   expect(Date.now() - t0).toBeLessThan(4000);
 });
 
+it('both work connections died: still never more than the limit allows', async () => {
+  const ids = await boot({ connTimings: QUICK });
+  const session = h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId);
+  await Promise.all([1, 2].map(() => session.run('user', (c) => c.noop().then(() => quiet(200)))));
+  expect(imap.connectionCount()).toBe(3); // the main one and two for work
+  goSilent();
+  let most = 0;
+  const watch = setInterval(() => (most = Math.max(most, imap.connectionCount())), 2);
+  const t0 = Date.now();
+  expect((await open(ids[1]!)).text).toContain('Hello');
+  clearInterval(watch);
+  expect(Date.now() - t0).toBeLessThan(4000);
+  expect(most).toBe(3);
+});
+
 it('the background download of the same mail died: the open does not wait for it', async () => {
   const ids = await boot({ connTimings: QUICK });
   const held = imap.holdCommands(['UID FETCH']);

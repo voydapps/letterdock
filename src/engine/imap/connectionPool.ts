@@ -205,6 +205,9 @@ export interface JobStart {
 const jobStarts = new WeakMap<ImapFlow, JobStart>();
 export const jobStartOf = (c: ImapFlow): JobStart | undefined => jobStarts.get(c);
 
+/** `since` of a resting connection that may be dead (see `doubt`). */
+const DOUBTED = -Infinity;
+
 /**
  * Per-account pool of work connections. Jobs run with exclusive use of one client.
  * FIFO within a priority; `user` jobs jump ahead of `sync`, which jump ahead of `background`.
@@ -333,7 +336,8 @@ export class WorkPool {
       }
       if (!old) client = await this.create();
       else if (got - pooled!.since < this.rest.afterMs) client = old;
-      else client = await (job.priority === 'user' ? this.checked(old) : this.checkedAlone(old));
+      else if (pooled!.since === DOUBTED) client = await this.checkedAlone(old, this.rest.checkMs);
+      else client = await (job.priority === 'user' ? this.checked(old) : this.checkedAlone(old, this.rest.checkMs + this.rest.graceMs));
       const newConnection = client !== old;
       if (this.closed) throw poolClosed(); // closed while connecting: do not start work
       this.busy.add(client);
@@ -428,10 +432,10 @@ export class WorkPool {
   }
 
   /**
-   * The same for a sync or background job, which has time: the old one gets all of it, and only then a new one
-   * is opened. A server that is only slow gets no login more.
+   * The same without a second one at the same time: the old one gets `waitMs`, and only then a new one is opened.
+   * For sync and background jobs, which have time (a server that is only slow gets no login more), and `doubt`.
    */
-  private async checkedAlone(old: ImapFlow): Promise<ImapFlow> {
+  private async checkedAlone(old: ImapFlow, waitMs: number): Promise<ImapFlow> {
     this.busy.add(old);
     let cut: (() => void) | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -441,7 +445,7 @@ export class WorkPool {
           () => old.usable,
           () => false,
         ),
-        new Promise<null>((res) => (timer = setTimeout(() => res(null), this.rest.checkMs + this.rest.graceMs))),
+        new Promise<null>((res) => (timer = setTimeout(() => res(null), waitMs))),
         new Promise<never>((_, no) => this.cuts.add((cut = () => no(poolClosed())))),
       ]);
       if (answer) return old;
@@ -456,9 +460,13 @@ export class WorkPool {
     return this.create();
   }
 
-  /** A connection is silent in the middle of a job: the resting ones are checked before their next job. */
+  /**
+   * A connection is silent in the middle of a job: the resting ones are checked before their next job. One that
+   * does not answer either is closed before a new one is opened: the silent one is still there, so an extra one
+   * would be more than the limit allows.
+   */
   doubt(): void {
-    for (const i of this.idle) i.since = -Infinity;
+    for (const i of this.idle) i.since = DOUBTED;
   }
 
   /** It never answered, and another one did: end its job, and ask the main connection whether it is alive. */

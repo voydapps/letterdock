@@ -12,7 +12,7 @@ describe('message frame focus ring', () => {
   });
   it('draws the app-coloured ring on the scroll wrapper (fully visible on a wide frame), set for keyboard focus only', () => {
     expect(css).toMatch(/\.mscroll\[data-kb='1'\]\s*\{[^}]*outline:\s*2px solid var\(--ring-o\)/);
-    const pane = readFileSync('src/renderer/src/features/reading/ReadingPane.tsx', 'utf8');
+    const pane = readFileSync('src/renderer/src/features/reading/HtmlFrame.tsx', 'utf8');
     expect(pane).toContain("hasAttribute('data-autofocus')"); // code focus (viewer window) shows no ring
   });
   for (const f of ['ViewerApp', 'EmlViewerApp']) {

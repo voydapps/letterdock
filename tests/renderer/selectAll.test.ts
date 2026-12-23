@@ -438,6 +438,8 @@ describe('big actions on loaded rows', () => {
     expect(of('messages.apply').map((r) => (r.messageIds as number[]).length)).toEqual([
       500, 500, 200,
     ]);
+    // (Else the last part would look like a few messages that the user picked one by one.)
+    expect(of('messages.apply').every((r) => r.partOfMore === true)).toBe(true);
     expect(s.useUndo.getState().steps).toHaveLength(1);
     expect(s.useUndo.getState().steps[0]).toMatchObject({
       tokens: ['tok1', 'tok2', 'tok3'],

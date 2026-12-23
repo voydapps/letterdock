@@ -615,6 +615,7 @@ export class ConversationService {
       messageIds: [...ids],
       action: req.action,
       confirm: req.confirm,
+      partOfMore: req.partOfMore,
     });
     return { ...res, threadCount, messageCount: res.succeeded.length };
   }

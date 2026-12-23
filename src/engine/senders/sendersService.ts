@@ -147,7 +147,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
     this.tell();
   }
 
-  moved(moves: LocalMove[], by: ChangeBy): void {
+  moved(moves: LocalMove[], by: ChangeBy, few: boolean): void {
     const outOfTrash = moves.filter((m) => m.from.role === 'trash' && m.to.role !== 'trash').map((m) => m.row);
     if (outOfTrash.length > 0) this.offers.restored(outOfTrash);
     // What the user puts into the Inbox, from any folder, stays there; the same for what comes out of Trash.
@@ -155,7 +155,8 @@ export class SendersService implements SendersApi, ChangeWatcher {
     if (kept.length > 0) this.choices.exempt(kept.map((m) => m.row), true);
     // "Not spam": now it counts as received.
     for (const m of moves) if (!RECEIVED.has(m.from.role) && RECEIVED.has(m.to.role) && m.row.flag_draft === 0) this.mail.ensure(m.row, this.mail.nextStamp());
-    if (by === 'user') {
+    // Emptying a list ("Select all", many ticked rows) says nothing about a sender.
+    if (by === 'user' && few) {
       this.offers.deleted(moves.filter((m) => m.to.role === 'trash' && m.from.role !== 'trash' && RECEIVED.has(m.from.role)).map((m) => m.row));
     }
     this.tell();

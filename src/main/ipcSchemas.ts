@@ -249,6 +249,7 @@ export const schemas: Schemas = {
     messageIds: z.array(id).min(1).max(1000),
     action,
     confirm: z.boolean().optional(),
+    partOfMore: z.boolean().optional(),
   }),
   'messages.undo': z.object({ undoToken: str(200) }),
   'selection.create': z
@@ -343,6 +344,7 @@ export const schemas: Schemas = {
     scope,
     action,
     confirm: z.boolean().optional(),
+    partOfMore: z.boolean().optional(),
   }),
   'senders.allowImages': z.object({ address: str(320), allow: z.boolean() }),
   'senders.listAllowed': none,

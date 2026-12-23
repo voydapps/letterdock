@@ -1,5 +1,6 @@
 // The quiet offer (DESIGN-SPEC 0.8 C4): the user deleted three messages of one sender within 30 days without
-// opening them. At most one a day, once per sender, never for people the user writes to, never for a sender with a choice.
+// opening them (one by one, or a few ticked ones; a big action does not count). At most one a day, once per sender,
+// never for people the user writes to, never for a sender with a choice.
 import type { AccountId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { MessageRow } from '../db/repos/messageRepo';

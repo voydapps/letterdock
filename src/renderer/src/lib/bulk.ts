@@ -355,6 +355,7 @@ export async function runInParts(
     retry: null,
   };
   const again: MessageId[] = [];
+  const partOfMore = ids.length > CHUNK ? { partOfMore: true } : {};
 
   begin(jobId, verbOf(action, opts.permanent), total);
   if (leaving) {
@@ -378,11 +379,13 @@ export async function runInParts(
               scope: scope!,
               action,
               ...(opts.confirm ? { confirm: true } : {}),
+              ...partOfMore,
             })
           : await call('messages.apply', {
               messageIds: part,
               action,
               ...(opts.confirm ? { confirm: true } : {}),
+              ...partOfMore,
             });
         const changed = grouped ? (res as ConversationActRes).messageCount : res.succeeded.length;
         out.done += changed;

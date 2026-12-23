@@ -178,12 +178,16 @@ export interface MovedMail {
   logId?: number;
 }
 
+/** More messages than this in one action were not picked one by one: the user empties a list. */
+const FEW = 5;
+
 /**
  * Told about every change made on this PC (implemented by the senders part). `moved` and `read` run inside
  * the transaction of the change, so what they write can never disagree with it.
  */
 export interface ChangeWatcher {
-  moved(moves: LocalMove[], by: ChangeBy): void;
+  /** `few`: the user picked these one by one (a single message, or up to FEW in one action). */
+  moved(moves: LocalMove[], by: ChangeBy, few: boolean): void;
   /** Messages were marked as read. `one`: the user marked a single message. */
   read(rows: MessageRow[], one: boolean): void;
   /** The server refused these moves for good; the rows are back where they were. */
@@ -203,6 +207,8 @@ export interface PartOptions {
   accept?: (row: MessageRow) => boolean;
   /** The user marked just this one message (it counts as opened then). */
   single?: boolean;
+  /** The user picked just these few. */
+  few?: boolean;
   /** A delete that would be for good (mail in Trash, account without Trash) fails instead. */
   trashOnly?: boolean;
   /** The History entry the moves belong to. */
@@ -573,7 +579,8 @@ export class ActionService implements PendingOpsApi {
       return { succeeded: [], failed: [], requiresConfirm: true, permanent: true };
     }
     await this.settleIds(req.messageIds);
-    const { res, moved } = await this.applyPart(req.messageIds, req.action, { by: 'user', single: req.messageIds.length === 1 });
+    const picked = req.partOfMore === true ? Infinity : req.messageIds.length;
+    const { res, moved } = await this.applyPart(req.messageIds, req.action, { by: 'user', single: picked === 1, few: picked <= FEW });
     if (moved.length > 0) {
       res.undoToken = this.rememberUndo(moved);
       res.undoCount = moved.length;
@@ -1288,7 +1295,7 @@ export class ActionService implements PendingOpsApi {
         succeeded.push(...ids);
         forGood = true; // no undo token for these
       }
-      if (moves.length > 0) this.watcher?.moved(moves, opts.by);
+      if (moves.length > 0) this.watcher?.moved(moves, opts.by, opts.few === true);
       opts.inTx?.(entries, back);
       for (const f of touched) this.ctx.folders.recomputeCounts(f);
     });

@@ -5,6 +5,7 @@ import type {
   CleanupLogRes,
   CleanupPreview,
   CleanupTargets,
+  ListConversationsRes,
   SenderChoice,
   SenderChoiceSetRes,
   SendersListRes,
@@ -642,9 +643,10 @@ describe('the quiet offer', () => {
     t += 31 * DAY;
     await del(box.add('a', 'INBOX', NAMED(3, 'a@x.example')));
     expect(offers()).toEqual([]);
-    const b = [1, 2, 3].map((i) => box.add('a', 'INBOX', NAMED(i, 'b@x.example')));
+    const b = [1, 2, 3, 4].map((i) => box.add('a', 'INBOX', NAMED(i, 'b@x.example')));
     const c = [1, 2, 3, 4].map((i) => box.add('a', 'INBOX', NAMED(i, 'c@x.example')));
-    await del(...b, ...c);
+    await del(...b.slice(0, 2), c[0]!);
+    await del(b[2]!, ...c.slice(1));
     expect(offers()).toMatchObject([{ address: 'c@x.example', count: 4 }]);
   });
 
@@ -694,11 +696,36 @@ describe('the quiet offer', () => {
     expect(offers()).toHaveLength(2);
   });
 
-  it('a big "Select all" delete makes at most one offer, at its end', async () => {
+  // It made one offer before ("You deleted 55 messages from ..."). But who empties a list says nothing about a sender.
+  it.each([1100, 3])('a "Select all" delete (%i messages) makes no offer, and the offer of that day is still free', async (n) => {
     fresh().addAccount('a');
-    for (let i = 0; i < 1100; i++) box.add('a', 'INBOX', NAMED(i, `s${i % 7}@x.example`));
+    for (let i = 0; i < n; i++) box.add('a', 'INBOX', NAMED(i, n === 3 ? NEWS : `s${i % 7}@x.example`));
     const s = await box.call<{ selectionId: string }>('selection.create', { scope: { kind: 'unifiedInbox' }, unreadOnly: false, grouped: false });
-    await box.job('selection.apply', { selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] });
-    expect(offers()).toHaveLength(1);
+    expect(await box.job('selection.apply', { selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] })).toMatchObject({ done: n });
+    expect(offers()).toEqual([]);
+    // Nothing of it was counted: the next two do not make it three.
+    const from = n === 3 ? NEWS : 's1@x.example';
+    const more = [1, 2, 3].map((i) => box.add('a', 'INBOX', NAMED(5000 + i, from)));
+    await del(more[0]!);
+    await del(more[1]!);
+    expect(offers()).toEqual([]);
+    await del(more[2]!);
+    expect(offers()).toMatchObject([{ address: from, count: 3 }]);
+  });
+
+  it('up to 5 ticked mails count, more in one action do not; the last part of a big action does not either', async () => {
+    fresh().addAccount('a');
+    const some = (n: number, address: string) => Array.from({ length: n }, (_, i) => box.add('a', 'INBOX', NAMED(i, address)));
+    await del(...some(6, 'six@x.example'));
+    const rest = some(3, 'rest@x.example');
+    await box.call('messages.apply', { messageIds: rest, action: { type: 'delete' }, partOfMore: true });
+    const thread = (i: number) => news({ messageId: `<t${i}@x>`, references: i > 0 ? '<t0@x>' : null, from: { name: 'T', address: 'thread@x.example' } });
+    for (let i = 0; i < 6; i++) box.add('a', 'INBOX', thread(i));
+    const conv = (await box.call<ListConversationsRes>('conversations.list', { scope: { kind: 'unifiedInbox' }, cursor: null, limit: 50 })).items[0]!;
+    await box.call('conversations.act', { threadIds: [conv.threadId], scope: { kind: 'unifiedInbox' }, action: { type: 'delete' } });
+    expect(rows().filter((r) => r.role === 'trash')).toHaveLength(15);
+    expect(offers()).toEqual([]);
+    await del(...some(5, 'five@x.example'));
+    expect(offers()).toMatchObject([{ address: 'five@x.example', count: 5 }]);
   });
 });

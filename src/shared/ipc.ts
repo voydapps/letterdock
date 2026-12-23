@@ -358,6 +358,8 @@ export interface ConversationActReq {
    * `requiresConfirm: true` and `messageCount` (what would be deleted) so the UI can ask first.
    */
   confirm?: boolean;
+  /** This call is one part of a bigger action (many ticked rows are sent in parts): its size says nothing. */
+  partOfMore?: boolean;
 }
 export interface ConversationActRes extends ApplyActionRes {
   threadCount: number;
@@ -570,6 +572,8 @@ export interface ApplyActionReq {
    * `requiresConfirm: true`.
    */
   confirm?: boolean;
+  /** This call is one part of a bigger action (many ticked rows are sent in parts): its size says nothing. */
+  partOfMore?: boolean;
 }
 export interface ApplyActionRes {
   succeeded: MessageId[];

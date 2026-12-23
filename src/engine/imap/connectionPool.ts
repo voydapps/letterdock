@@ -217,6 +217,10 @@ export class WorkPool {
   /** When the running background jobs began. */
   private background = new Map<Job, number>();
   private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The free connection was opened (or tried) since the last background job began. */
+  private spareAsked = false;
+  /** Jobs that will take a resting connection in a moment. */
+  private starting = 0;
   private queues: Record<Priority, Job[]> = { user: [], sync: [], background: [] };
   private closed = false;
   /** Clients that a running job uses, and a way to wait until those jobs are over. */
@@ -267,7 +271,7 @@ export class WorkPool {
 
   private next(): Job | undefined {
     for (const p of PRIORITY_ORDER) {
-      if (p === 'background' && !this.backgroundMayStart()) continue;
+      if (p === 'background' && !this.backgroundMayStart()) return this.openForUser();
       const j = this.queues[p].shift();
       if (j) return j;
     }
@@ -278,7 +282,8 @@ export class WorkPool {
     const now = performance.now();
     const quick = [...this.background.values()].map((at) => at + this.backgroundLongMs - now).filter((left) => left > 0);
     if (quick.length < Math.max(1, this.maxSize() - 1)) return true;
-    if (this.queues.background.length > 0 && this.backgroundTimer === null) {
+    if (this.queues.background.length === 0) return false;
+    if (this.backgroundTimer === null) {
       this.backgroundTimer = setTimeout(() => {
         this.backgroundTimer = null;
         this.pump();
@@ -287,12 +292,28 @@ export class WorkPool {
     return false;
   }
 
+  /**
+   * A background job has to wait, and no connection rests: open one all the same, as that job would have done. It
+   * rests for the user's click, which then needs no login. One try per background job, so there are no more logins
+   * than when they ran side by side.
+   */
+  private openForUser(): Job | undefined {
+    if (this.queues.background.length === 0 || this.spareAsked || this.idle.length > this.starting) return undefined;
+    this.spareAsked = true;
+    const nothing = () => undefined;
+    return { priority: 'sync', since: performance.now(), run: async () => undefined, resolve: nothing, reject: nothing };
+  }
+
   private pump(): void {
     while (!this.closed && this.active < this.maxSize()) {
       const job = this.next();
       if (!job) return;
       this.active++;
-      if (job.priority === 'background') this.background.set(job, performance.now());
+      this.starting++;
+      if (job.priority === 'background') {
+        this.background.set(job, performance.now());
+        this.spareAsked = false;
+      }
       void this.execute(job);
     }
   }
@@ -302,6 +323,7 @@ export class WorkPool {
     let client: ImapFlow | null = null;
     const got = performance.now();
     try {
+      this.starting--;
       const pooled = this.idle.pop();
       if (pooled) clearTimeout(pooled.timer);
       const old = pooled?.client.usable ? pooled.client : null;
@@ -484,16 +506,15 @@ export class WorkPool {
       this.discard(client);
       return;
     }
-    const rests = {
-      client,
-      since: performance.now(),
-      timer: setTimeout(() => {
-        // The user may open the next mail soon: the last one waits for that. (Never two, and none after a sync.)
-        const left = this.idle.length === 1 ? this.userAt + this.keepMs - performance.now() : 0;
-        if (left > 0) rests.timer = setTimeout(close, left);
-        else close();
-      }, this.idleCloseMs()),
+    const due = () => {
+      // Background work goes on: this one stays free for the user. (It would be in use without that rule.)
+      if (this.queues.background.length > 0) return void (rests.timer = setTimeout(due, this.idleCloseMs()));
+      // The user may open the next mail soon: the last one waits for that. (Never two, and none after a sync.)
+      const left = this.idle.length === 1 ? this.userAt + this.keepMs - performance.now() : 0;
+      if (left > 0) rests.timer = setTimeout(close, left);
+      else close();
     };
+    const rests = { client, since: performance.now(), timer: setTimeout(due, this.idleCloseMs()) };
     const close = () => {
       this.idle = this.idle.filter((i) => i !== rests);
       client.logout().catch(() => client.close());

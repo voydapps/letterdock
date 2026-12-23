@@ -368,6 +368,50 @@ it('background work leaves one connection free, a sync may take it, and the limi
   await s.pool.close();
 });
 
+describe('while background work waits, the free connection is open already', () => {
+  function slowLogin(o: { ms: number; failFrom?: number; closeMs?: number }) {
+    let logins = 0;
+    const pool = new WorkPool(
+      async () => {
+        const n = ++logins;
+        await quiet(o.ms);
+        if (n >= (o.failFrom ?? Infinity)) throw new Error('refused');
+        const c = { usable: true, noop: async () => undefined, close: () => void (c.usable = false), logout: async () => void (c.usable = false) };
+        return c as unknown as ImapFlow;
+      },
+      () => 2, new Semaphore(12), () => o.closeMs ?? 60_000,
+    );
+    return { pool, logins: () => logins };
+  }
+
+  it('a click needs no new login, and there are no more logins than with two background jobs side by side', async () => {
+    const s = slowLogin({ ms: 200 });
+    const jobs = [1, 2, 3, 4].map(() => s.pool.run('background', () => quiet(300)));
+    await quiet(300);
+    const t0 = performance.now();
+    await s.pool.run('user', async () => undefined);
+    expect(performance.now() - t0).toBeLessThan(100);
+    await Promise.all(jobs);
+    expect(s.logins()).toBe(2);
+    await s.pool.close();
+  });
+
+  it('it is not closed and opened again and again while the background work goes on', async () => {
+    const s = slowLogin({ ms: 5, closeMs: 50 });
+    await Promise.all(Array.from({ length: 10 }, () => s.pool.run('background', () => quiet(40))));
+    expect(s.logins()).toBe(2);
+    await s.pool.close();
+  });
+
+  it('it cannot be opened: no more tries than background jobs, and those go on', async () => {
+    const s = slowLogin({ ms: 5, failFrom: 2 });
+    const done = await Promise.all([1, 2, 3, 4].map(() => s.pool.run('background', () => quiet(40).then(() => 'done'))));
+    expect(done).toEqual(['done', 'done', 'done', 'done']);
+    expect(s.logins()).toBeLessThanOrEqual(4);
+    await s.pool.close();
+  });
+});
+
 it('a background job that takes long does not hold up the other background work', async () => {
   const pool = new WorkPool(
     async () => ({ usable: true, close: () => undefined, logout: async () => undefined }) as unknown as ImapFlow,

@@ -2,6 +2,7 @@ import { ImapFlow, type SearchObject } from 'imapflow';
 import type { Account } from '../../shared/ipc';
 import type { Credential } from '../../shared/internal';
 import type { Logger } from '../logger';
+import { uploadTimeMs, whileUploading } from '../uploads';
 import { DEFAULT_TIMINGS } from './connTimings';
 
 export type Priority = 'user' | 'sync' | 'background';
@@ -46,9 +47,6 @@ export function clearCommandFailure(client: ImapFlow): void {
   lastFailure.delete(client);
 }
 
-/** An upload is given at least this speed before it counts as dead. */
-const MIN_UPLOAD_BYTES_PER_MS = 32;
-
 /**
  * Windows takes a whole upload into its own buffers at once, so its progress cannot be seen: the line
  * looks silent until the server answers. Give an upload time by its size instead.
@@ -60,9 +58,10 @@ function allowUploads(client: ImapFlow, silenceMs: number): void {
     if (socket) socket.setTimeout?.(ms);
   };
   client.append = async (path, content, ...rest) => {
-    setLimit(silenceMs + Math.ceil(Buffer.byteLength(content) / MIN_UPLOAD_BYTES_PER_MS));
+    const bytes = Buffer.byteLength(content);
+    setLimit(silenceMs + uploadTimeMs(bytes));
     try {
-      return await append(path, content, ...rest);
+      return await whileUploading(bytes, () => append(path, content, ...rest));
     } finally {
       setLimit(silenceMs);
     }
@@ -627,6 +626,11 @@ export class WorkPool {
       clearTimeout(i.timer);
       this.discard(i.client);
     }
+  }
+
+  /** The open connections, also the resting ones. */
+  clients(): ImapFlow[] {
+    return [...this.busy, ...this.idle.map((i) => i.client)];
   }
 
   /** Close every connection, also the ones in use (their jobs fail and can be tried again). */

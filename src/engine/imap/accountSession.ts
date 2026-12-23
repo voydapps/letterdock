@@ -33,6 +33,19 @@ import { anyNotes, askAgainIn, deliverNews, dueWaits } from './newMail';
 import { newMailToAnnounce } from '../notify';
 import { backfillThreadIdsBatch, markThreadIdsDone, threadIdsDone } from './threadIds';
 import { Prefetcher } from '../messages/prefetch';
+import { uploadsTimeMs } from '../uploads';
+
+interface Question {
+  /** Silence for this long means that the main connection is dead. */
+  limitMs: number;
+  /** Then the work connections are most likely dead too. */
+  dropWork: boolean;
+  /** The line may only be full: see `pingIdle`. */
+  maybeFull: boolean;
+  /** How long it waits, and how long nothing came on any connection of the account. */
+  askedMs: number;
+  silentMs: number;
+}
 
 export interface SessionShared {
   semaphore: Semaphore;
@@ -167,7 +180,8 @@ export class AccountSession {
   private loggedFailures = new Set<string>();
   private loggedSyncErrors = new Map<string, string>();
 
-  private aliveCheck = false;
+  /** The question to the main connection that waits for its answer. */
+  private question: Question | null = null;
   private backfillRunning = false;
   private backfilled = new Map<FolderId, number>();
   private readonly prefetcher: Prefetcher;
@@ -273,7 +287,7 @@ export class AccountSession {
       this.t.workRest,
       this.t.workKeepMs,
       this.t.backgroundLongMs,
-      { ms: this.t.openSilenceMs, ask: () => void this.pingIdle(this.t.aliveTimeoutMs, true) },
+      { ms: this.t.openSilenceMs, ask: () => void this.pingIdle(this.t.aliveTimeoutMs, true, true) },
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');
@@ -946,27 +960,59 @@ export class AccountSession {
   /**
    * Ask the main connection for a sign of life; without one it is replaced. `dropWork`: running work
    * connections are most likely dead too (after sleep). Otherwise they have their own silence limit.
+   * `maybeFull`: the user waits, and that alone does not mean that the line is dead. When something fills the upload
+   * line, the question waits behind it. So every byte that comes on any connection counts as a sign of life, and
+   * what is uploaded here gets the time that it may need. All together never longer than `watchdogTimeoutMs`.
    */
-  private async pingIdle(limitMs: number, dropWork: boolean): Promise<void> {
+  private async pingIdle(limitMs: number, dropWork: boolean, maybeFull = false): Promise<void> {
     const c = this.idleClient;
-    if (!c || this.aliveCheck) return;
-    this.aliveCheck = true;
+    if (!c) return;
+    if (this.question) {
+      // It was asked already, and that answer counts for both. The one who has less time decides.
+      const q = this.question;
+      if (!dropWork) return;
+      q.maybeFull = maybeFull && (q.maybeFull || !q.dropWork);
+      q.dropWork = true;
+      q.limitMs = Math.min(limitMs, q.limitMs);
+      if (!maybeFull) q.askedMs = 0; // (it was asked before the sleep)
+      return;
+    }
+    const q: Question = { limitMs, dropWork, maybeFull, askedMs: 0, silentMs: 0 };
+    this.question = q;
     let timer: TimerHandle | null = null;
+    let lineWorks = false;
     try {
       await Promise.race([
         c.noop(),
         new Promise((_, reject) => {
-          timer = this.t.timers.set(() => reject(new Error('no answer')), limitMs);
+          const every = Math.min(limitMs, this.t.aliveTimeoutMs) / 10;
+          const received = () => new Map([c, ...(this.pool?.clients() ?? [])].map((x) => [x, x.stats?.().received ?? 0]));
+          let before = received();
+          let uploadMs = 0;
+          const look = () => {
+            const now = received();
+            const came = [...now].some(([x, bytes]) => bytes > (before.get(x) ?? 0));
+            before = now;
+            q.askedMs += every;
+            q.silentMs = came ? 0 : q.silentMs + every;
+            uploadMs = Math.max(uploadMs, uploadsTimeMs()); // (when it is done, its last part may still be on the way)
+            const most = Math.max(q.limitMs, this.t.watchdogTimeoutMs);
+            const dead = q.maybeFull ? q.silentMs >= Math.min(q.limitMs + uploadMs, most) : q.askedMs >= q.limitMs;
+            if (!dead && q.askedMs < most) return void (timer = this.t.timers.set(look, every));
+            lineWorks = !dead;
+            reject(new Error('no answer'));
+          };
+          timer = this.t.timers.set(look, every);
         }),
       ]);
     } catch {
       if (this.idleClient === c) {
-        if (dropWork) this.pool?.dropAll();
+        if (q.dropWork && !lineWorks) this.pool?.dropAll();
         this.idleLost(c);
       }
     } finally {
       if (timer !== null) this.t.timers.clear(timer);
-      this.aliveCheck = false;
+      this.question = null;
     }
   }
 

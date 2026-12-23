@@ -1264,14 +1264,13 @@ mark {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 4px;
   padding: 0 8px 0 16px;
   border-bottom: 1px solid var(--border);
   background: var(--accent-sub);
   container-type: inline-size;
 }
 .sel-bar .hcheck {
-  margin-right: -8px;
+  margin-right: -4px;
 }
 .sel-bar .cntl {
   font-weight: 600;
@@ -1292,8 +1291,9 @@ mark {
 .sel-bar .sel-more {
   display: none;
 }
-/* A list narrower than 360px (the query measures inside the bar's 24px of padding). */
-@container (max-width: 335px) {
+/* A list narrower than 380px (the query measures inside the bar's 24px of padding): below that a
+   count like "2,340 selected" would not fit beside all the buttons. */
+@container (max-width: 355px) {
   .sel-bar .sel-extra {
     display: none;
   }

@@ -275,6 +275,12 @@ export class MessageService {
       }
       if (cur.uid <= 0) {
         const src = mv ? this.ctx.folders.row(mv.srcFolderId) : null;
+        const own = this.ctx.folders.row(cur.folder_id);
+        if (!mv && own && cur.message_id && !this.ctx.drafts?.isLocalDraft(cur.id)) {
+          // It has no UID because the server did not tell its place (rowCheck.ts, or a move without an answer
+          // about it): -1 is no UIDVALIDITY, so it is looked up by its Message-ID.
+          return { path: pending?.serverPath?.(own) ?? own.path, uid: cur.uid, uv: -1, mid: cur.message_id };
+        }
         if (!mv || !src) {
           throw new AppException(
             'NOT_FOUND',

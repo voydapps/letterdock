@@ -104,6 +104,33 @@ describe('one mail that the server cannot give out', () => {
     expect(s.ctx.messages.idAt(s.folder().id, 11)).not.toBeNull();
   });
 
+  it('a busy server does not make pinned rows of a folder with new numbers lose their place', async () => {
+    const s = await repaired((f) => {
+      f.uidValidity = 101n;
+      f.msgs.forEach((m) => (m.uid += 10));
+      f.top += 10;
+    });
+    s.fake.byMessageId = 'refused';
+    s.fake.refusal = { serverResponseCode: 'UNAVAILABLE' };
+    for (let i = 0; i < 5; i++) await expect(s.run()).rejects.toThrow('Command failed');
+    expect(s.uids()).toEqual([1, 2]);
+    s.fake.byMessageId = true;
+    await s.run();
+    expect(s.pins.map((id) => row(s, id)!.uid)).toEqual([11, 12]);
+  });
+
+  it('a server that refuses every single mail is out of order: the first sync waits', async () => {
+    const s = setupSync();
+    for (let u = 1; u <= 5; u++) {
+      s.fake.add(u);
+      s.fake.refuses.add(u);
+    }
+    for (let i = 0; i < 5; i++) await expect(s.run()).rejects.toThrow('Command failed');
+    s.fake.refuses.clear();
+    await s.run();
+    expect(s.uids()).toEqual([1, 2, 3, 4, 5]);
+  });
+
   it('a server that is only busy, or a connection that broke, does not count as a bad mail', async () => {
     const s = setupSync();
     for (let u = 1; u <= 5; u++) s.fake.add(u);

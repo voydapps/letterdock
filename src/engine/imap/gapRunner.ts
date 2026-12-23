@@ -16,8 +16,8 @@ const SETTLED = 60;
 /** The server refused, or did not answer: 1 hour, then 2, 4, ... up to a day. */
 const FAILED = 240;
 const FAILED_MAX = 24 * FAILED;
-/** Mails that one check of one folder downloads at most. */
-const MAX_PER_CHECK = 500;
+/** Steps (of 50 mails) of one check of one folder at most. */
+const MAX_STEPS = 10;
 
 /** Adds up what all accounts found, so that the app shows one line and not one per folder. */
 class FoundMail {
@@ -161,13 +161,19 @@ export class GapRunner {
   private async check(f: FolderRow, work: GapWork): Promise<'done' | 'later' | 'failed' | 'broken'> {
     let client: ImapFlow | null = null;
     try {
-      for (;;) {
+      for (let steps = 1; ; steps++) {
         if (!this.on() || changesWait(this.ctx, f)) return 'later';
         const how = await this.host.step(f.id, (c) => gapStep(this.ctx, (client = c), f.id, () => this.host.days(), work));
         if (how === 'later') return how;
         await new Promise<void>((r) => setTimeout(r, this.ctx.gapPauseMs ?? PAUSE_MS));
         if (how === 'done') return how;
-        if (work.fetched >= MAX_PER_CHECK) return 'later'; // enough for one time
+        if (steps >= MAX_STEPS) {
+          this.ctx.log.info(
+            { accountId: f.account_id, folderId: f.id, role: f.role, fetched: work.fetched, left: work.todo?.length ?? 0 },
+            'much mail was missing in a folder; going on in a few minutes',
+          );
+          return 'later';
+        }
       }
     } catch (e) {
       if (!this.on() || (client as ImapFlow | null)?.usable === false) return 'broken';

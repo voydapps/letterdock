@@ -16,7 +16,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { rowKey } from '../messages/identity';
-import { clearTries, countTry, fetchPatiently, MAX_TRIES } from './badMail';
+import { clearTries, fetchPatiently, goOnWithout } from './badMail';
 import { copyWords, fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, diffFlags, FETCH_BATCH, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, noAnswer, stillConnected } from './syncFolder';
@@ -110,7 +110,7 @@ export async function checkStoredRows(
   let goesOn: boolean | null = null;
   const orFail = (e: unknown = noAnswer()): void => {
     stillConnected(client);
-    if (!(goesOn ??= countTry(ctx, folder.id, 'rows') >= MAX_TRIES)) throw e;
+    if (!(goesOn ??= goOnWithout(ctx, client, folder.id, 'rows', e))) throw e;
   };
   const silent = new Set(there.filter((u) => !at.has(u)));
   if (silent.size > 0) orFail();

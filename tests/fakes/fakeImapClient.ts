@@ -24,6 +24,8 @@ export class FakeImap {
   silent = new Set<number>();
   /** SEARCH HEADER works, or is refused together with the slow way (reading the list). */
   byMessageId: boolean | 'refused' = false;
+  /** More about the refusal. */
+  refusal: object = {};
   /** Mails with this subject all have the same Message-ID. */
   sameId = new Set<string>();
   /** Every question that was asked, with the UIDs it named. */
@@ -114,7 +116,7 @@ export class FakeImap {
 
   // eslint-disable-next-line require-yield
   async *fetch(): AsyncGenerator<never> {
-    throw Object.assign(new Error('Command failed'), { responseStatus: 'NO' });
+    throw Object.assign(new Error('Command failed'), { responseStatus: 'NO', ...this.refusal });
   }
 
   async search(q: { since?: Date; before?: Date; uid?: string; header?: Record<string, string> }): Promise<number[]> {

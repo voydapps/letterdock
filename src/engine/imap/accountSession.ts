@@ -1117,7 +1117,10 @@ export class AccountSession {
       if (synced.has(f.id) || f.selectable !== 1 || f.uidnext !== null) continue;
       if (this.ctx.pendingOps?.isFolderPending?.(this.account.id, f.id) || this.ctx.messages.minUid(f.id) === null) continue;
       if (rowsCheckedFor(this.ctx, f.id) !== null) continue;
-      await this.withFolderLock(f.id, () => this.run('background', (c) => checkUnsyncedFolder(this.ctx, c, f))).catch((e) =>
+      await this.withFolderLock(f.id, async () => {
+        // (A newer connection may have done it while this one waited.)
+        if (!stale() && rowsCheckedFor(this.ctx, f.id) === null) await this.run('background', (c) => checkUnsyncedFolder(this.ctx, c, f));
+      }).catch((e) =>
         this.syncFailed(f.path, e),
       );
     }

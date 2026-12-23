@@ -16,7 +16,7 @@
 import type { ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import { clearTries, countTry, fetchPatiently, MAX_TRIES } from './badMail';
+import { clearTries, fetchPatiently, goOnWithout } from './badMail';
 import { fetchedToHeader, type FetchedLike } from './parse';
 import { findMissing, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, learnContacts, stillConnected, upsertFetched } from './syncFolder';
@@ -228,7 +228,8 @@ export async function gapStep(
   if (silent.length > 0) {
     const there = answered(await client.search({ uid: toSequenceSet(silent) }, { uid: true }));
     if (got.length === 0 && there.length > 0) {
-      if (countTry(ctx, folderId, 'gap') < MAX_TRIES) throw new Error('the server did not send the missing mail');
+      const e = new Error('the server did not send the missing mail');
+      if (!goOnWithout(ctx, client, folderId, 'gap', e)) throw e;
       ctx.log.warn({ folderId, count: there.length }, 'the server lists mail that it does not send; left out');
     }
     for (const u of silent) work.left.add(u);

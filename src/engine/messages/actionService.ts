@@ -587,7 +587,8 @@ export class ActionService implements PendingOpsApi {
             srcFolderId: g.src.id,
             destFolderId: g.dest.id,
             origUid: e.origUid,
-            srcUv: this.ctx.folders.syncState(g.src.id)?.uidvalidity ?? null,
+            // (A row without a UID: -1 is no UIDVALIDITY, so the mail is looked up by its Message-ID.)
+            srcUv: e.origUid <= 0 ? -1 : (this.ctx.folders.syncState(g.src.id)?.uidvalidity ?? null),
           });
           accounts.add(e.accountId);
         }

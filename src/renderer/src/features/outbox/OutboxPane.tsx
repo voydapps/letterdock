@@ -45,7 +45,14 @@ export function OutboxPane() {
   );
 }
 
-function statusOf(it: OutboxItem, now: number): { text: string; tone: 'info' | 'bad' | 'busy' } {
+export function statusOf(it: OutboxItem, now: number): { text: string; tone: 'info' | 'bad' | 'busy' } {
+  if (it.maybeSent) {
+    return {
+      text: `This message may have been sent. ${it.lastError ?? ''} Check with the receiver before you send it again.`.replace(/  +/g, ' '),
+      tone: 'bad',
+    };
+  }
+  if (it.damaged) return { text: it.lastError ?? 'This message is damaged.', tone: 'bad' };
   if (it.state === 'failed') return { text: `Couldn't send. ${it.lastError ?? ''}`.trim(), tone: 'bad' };
   if (it.state === 'sending') return { text: 'Sending...', tone: 'busy' };
   if (it.attempts > 0) {
@@ -103,30 +110,41 @@ function OutboxRow({
             Undo send
           </Button>
         ) : null}
-        {it.state === 'failed' || (it.state === 'queued' && it.attempts > 0) ? (
+        {it.maybeSent ? (
           <Button
             size="sm"
-            variant="primary"
+            disabled={busy}
+            onClick={() => void run(() => call('outbox.markSent', { outboxId: it.id }).then(() => toast('Marked as sent.')))}
+          >
+            It was sent
+          </Button>
+        ) : null}
+        {(it.state === 'failed' && !it.damaged) || (it.state === 'queued' && it.attempts > 0) ? (
+          <Button
+            size="sm"
+            variant={it.maybeSent ? undefined : 'primary'}
             disabled={busy}
             onClick={() => void run(() => call('outbox.retry', { outboxId: it.id }).then(() => toast('Trying again...')))}
           >
-            Retry
+            {it.maybeSent ? 'Send again' : 'Retry'}
           </Button>
         ) : null}
         {it.state !== 'sending' && !(it.state === 'queued' && it.attempts === 0) ? (
           <>
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void run(async () => {
-                  const r = await call('outbox.cancel', { outboxId: it.id });
-                  if (r.draftId) await call('compose.openWindow', { mode: 'new', draftId: r.draftId });
-                })
-              }
-            >
-              Edit
-            </Button>
+            {it.maybeSent || it.damaged ? null : (
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const r = await call('outbox.cancel', { outboxId: it.id });
+                    if (r.draftId) await call('compose.openWindow', { mode: 'new', draftId: r.draftId });
+                  })
+                }
+              >
+                Edit
+              </Button>
+            )}
             <Button
               size="sm"
               variant="subtle"

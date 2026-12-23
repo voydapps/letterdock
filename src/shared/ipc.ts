@@ -649,6 +649,13 @@ export interface OutboxItem {
   /** Epoch ms the send starts (during the undo window this is in the future). */
   sendAt: EpochMs;
   attempts: number;
+  /**
+   * Only with state 'failed': the server may have the message, it just never confirmed it. It is not sent
+   * again by itself. The user chooses: `outbox.retry` (send again), `outbox.markSent` or `outbox.cancel`.
+   */
+  maybeSent?: true;
+  /** Only with state 'failed': the stored data cannot be read. It can only be deleted. */
+  damaged?: true;
 }
 export interface OutboxCancelRes {
   /** Pass to compose.openWindow / compose.prepare to get the draft back. null if nothing to restore. */
@@ -763,7 +770,8 @@ export interface RuleDraft {
   trigger: RuleTrigger;
 }
 export interface RuleWarning {
-  kind: 'folderMissing';
+  /** 'damaged': the stored conditions cannot be read. The rule is off until they are set again. */
+  kind: 'folderMissing' | 'damaged';
   /** Plain words for the row: "Folder 'Receipts' is missing. Edit the rule to choose another." */
   message: string;
   folderPath: string | null;
@@ -773,7 +781,7 @@ export interface Rule extends RuleDraft {
   /** 1-based order; rules run from top to bottom. */
   position: number;
   createdAt: EpochMs;
-  /** Set when the engine switched the rule off because its target folder is gone. */
+  /** Set when the rule is switched off because its target folder is gone or its conditions are damaged. */
   warning: RuleWarning | null;
 }
 export interface CreateRuleReq extends RuleDraft {
@@ -1355,6 +1363,8 @@ export interface IpcMethods {
   'drafts.retrySave': { req: { messageId: MessageId }; res: void };
   'outbox.list': { req: void; res: OutboxItem[] };
   'outbox.retry': { req: { outboxId: number }; res: void };
+  /** "It was sent" on a message with `maybeSent`: finish it like a sent message. */
+  'outbox.markSent': { req: { outboxId: number }; res: void };
   /** Undo send / remove a failed message. Rejects with CANCELLED if it is already being sent. */
   'outbox.cancel': { req: { outboxId: number }; res: OutboxCancelRes };
 
@@ -1523,7 +1533,8 @@ export type AppEvent =
   | { type: 'rulesActivity:changed' }
   | ({ type: 'rules:progress' } & RulesProgress)
   | { type: 'outbox:changed' }
-  | { type: 'send:result'; outboxId: number; ok: boolean; error?: AppError }
+  /** `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision. */
+  | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; error?: AppError }
   | { type: 'update:status'; status: UpdateStatus }
   /**
    * Sent to every window after `settings.set` or `oauth.setSettings`. Carries the full current

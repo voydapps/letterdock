@@ -84,7 +84,7 @@ describe('PendingQueue', () => {
     const { q } = setup();
     q.addFlag('acc-1', flag({ msgId: 3 }));
     q.addFlag('acc-1', flag({ msgId: 4 }));
-    q.addDelete('acc-1', { msgId: 3, mid: null, folderId: 1, uv: null });
+    q.addDelete('acc-1', { msgId: 3, mid: '<a@x>', folderId: 1, uv: null });
     expect(q.forAccount('acc-1').map((o) => [o.kind, (o.p as { msgId: number }).msgId])).toEqual([
       ['flag', 4],
       ['delete', 3],

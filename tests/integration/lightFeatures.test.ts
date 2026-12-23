@@ -14,6 +14,7 @@ import type {
   UnsubscribeInfo,
   UndoRes,
 } from '../../src/shared/ipc';
+import { rowKey } from '../../src/engine/messages/identity';
 import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
@@ -685,9 +686,15 @@ describe('unsubscribe', () => {
   });
 });
 
+/** What the notification carries for this message (made by main from the header). */
+const keyOf = (c: Booted, id: number): string => {
+  const row = c.h.engine.ctx.messages.row(id);
+  return row ? rowKey(row) : 'gone';
+};
+
 describe('notification buttons (engine side)', () => {
   const act = (c: Booted, id: number, action: 'read' | 'archive' | 'delete', accountId = c.acc.id) =>
-    call<{ done: boolean; undoToken?: string }>(c.h, 'notifications.action', { accountId, messageId: id, action });
+    call<{ done: boolean; undoToken?: string }>(c.h, 'notifications.action', { accountId, messageId: id, key: keyOf(c, id), action });
 
   it('Mark as read marks it, silently skips a read or missing message', async () => {
     const c = await boot();

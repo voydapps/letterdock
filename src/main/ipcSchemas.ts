@@ -324,6 +324,7 @@ export const schemas: Schemas = {
   'drafts.retrySave': z.object({ messageId: id }),
   'outbox.list': none,
   'outbox.retry': z.object({ outboxId: id }),
+  'outbox.markSent': z.object({ outboxId: id }),
   'outbox.cancel': z.object({ outboxId: id }),
 
   'scheduled.create': z.object({ draftId: str(100), sendAt: z.number().int(), draft: sendReq.optional() }),

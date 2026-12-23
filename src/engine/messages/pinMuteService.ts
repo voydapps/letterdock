@@ -18,8 +18,9 @@ import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { excludedFromUnified } from '../db/repos/accountRepo';
-import { scopeFilter, type MessageRow } from '../db/repos/messageRepo';
+import { scopeFilter } from '../db/repos/messageRepo';
 import type { ActionService } from './actionService';
+import { rowKey, stillSame } from './identity';
 import { foldersOf, resolveTargets, type LightRow, type LightUndo } from './lightShared';
 
 const YEAR_MS = 365 * 24 * 3600_000;
@@ -47,7 +48,7 @@ export class PinMuteService {
   set(req: PinSetReq): PinSetRes {
     const rows = resolveTargets(this.ctx, req);
     if (rows.length === 0) return { ok: true, changed: [] };
-    const prev = rows.map((r) => ({ id: r.id, pinned: r.pinned_at }));
+    const prev = rows.map((r) => ({ id: r.id, key: rowKey(r), pinned: r.pinned_at }));
     if (req.pinned) {
       // Limit: pinned conversations per folder (a conversation counts once, however many of its
       // messages are in the folder).
@@ -74,7 +75,7 @@ export class PinMuteService {
     const value = req.pinned ? now : null;
     this.writePins(rows.map((r) => ({ id: r.id, pinned: value })), rows);
     const undoToken = this.undo.add(async () => {
-      const cur = prev.map((p) => this.ctx.messages.row(p.id)).filter((r): r is MessageRow => !!r);
+      const cur = stillSame(this.ctx, prev);
       this.writePins(prev.filter((p) => cur.some((r) => r.id === p.id)), cur);
       return cur.map((r) => r.id);
     });

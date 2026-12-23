@@ -91,8 +91,13 @@ export interface MainToEngineMethods {
   };
   /** A button on a notification was pressed (Mark as read / Archive / Delete). */
   'notifications.action': {
-    req: { accountId: string; messageId: number; action: 'read' | 'archive' | 'delete' };
+    req: { accountId: string; messageId: number; key: string; action: 'read' | 'archive' | 'delete' };
     res: { done: boolean; undoToken?: string };
+  };
+  /** A notification was clicked: does this id still belong to the message it was about? */
+  'notifications.check': {
+    req: { accountId: string; messageId: number; key: string };
+    res: { same: boolean };
   };
   /** A .eml file read by main (3.14): the engine parses it and keeps the message under `token`. Rejects INVALID_INPUT with `details` = an EmlErrorCode. */
   'eml.open': {

@@ -20,6 +20,7 @@ import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { ActionService } from './actionService';
+import { rowKey, stillSame } from './identity';
 import { accountsOf, foldersOf, resolveTargets, type LightUndo } from './lightShared';
 
 const MAX_AHEAD_MS = 366 * 24 * 3600_000;
@@ -126,13 +127,11 @@ export class SnoozeService {
       }
     }
     if (ok.length === 0) return res;
-    const prev = ok.map((r) => ({ id: r.id, until: r.snoozed_until, returned: r.snooze_returned_at }));
+    const prev = ok.map((r) => ({ id: r.id, key: rowKey(r), until: r.snoozed_until, returned: r.snooze_returned_at }));
     this.writeSnooze(ok.map((r) => ({ id: r.id, until: req.until, returned: null })), ok);
     res.snoozed = ok.map((r) => r.id);
     res.undoToken = this.undo.add(async () => {
-      const rowsNow = prev
-        .map((p) => this.ctx.messages.row(p.id))
-        .filter((r): r is MessageRow => !!r);
+      const rowsNow = stillSame(this.ctx, prev);
       this.writeSnooze(prev.filter((p) => rowsNow.some((r) => r.id === p.id)), rowsNow);
       return rowsNow.map((r) => r.id);
     });
@@ -162,12 +161,10 @@ export class SnoozeService {
   async clear(req: LightTargets): Promise<SnoozeClearRes> {
     const rows = resolveTargets(this.ctx, req, { includeSnoozed: true }).filter((r) => r.snoozed_until !== null);
     if (rows.length === 0) return { cleared: [] };
-    const prev = rows.map((r) => ({ id: r.id, until: r.snoozed_until, returned: r.snooze_returned_at, seen: r.flag_seen }));
+    const prev = rows.map((r) => ({ id: r.id, key: rowKey(r), until: r.snoozed_until, returned: r.snooze_returned_at, seen: r.flag_seen }));
     await this.wake(rows, false);
     const undoToken = this.undo.add(async () => {
-      const now = prev
-        .map((p) => this.ctx.messages.row(p.id))
-        .filter((r): r is MessageRow => !!r);
+      const now = stillSame(this.ctx, prev);
       this.writeSnooze(
         prev.filter((p) => now.some((r) => r.id === p.id)).map((p) => ({ id: p.id, until: p.until, returned: p.returned })),
         now,

@@ -429,9 +429,10 @@ export class FolderOps {
         this.finish(op);
         const row = this.ctx.folders.row(op.p.folderId);
         if (row) {
-          this.ctx.messages.setFlagColumn(op.p.ids, 'flag_deleted', false);
+          const ids = this.stillIn(row.id, op.p.ids);
+          this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
           this.ctx.folders.recomputeCounts(row.id);
-          this.ctx.hub.changed({ folderIds: [row.id], added: op.p.ids });
+          this.ctx.hub.changed({ folderIds: [row.id], added: ids });
         }
         this.ctx.hub.emit({
           type: 'action:failed',
@@ -546,6 +547,11 @@ export class FolderOps {
     return 'done';
   }
 
+  /** Of these remembered ids, the ones that are in this folder. (The id of a deleted row can be another mail's now.) */
+  private stillIn(folderId: number, ids: readonly number[]): number[] {
+    return ids.filter((id) => this.ctx.messages.row(id)?.folder_id === folderId);
+  }
+
   private async execEmpty(accountId: string, op: FolderEmptyOp): Promise<FolderOutcome> {
     const row = this.ctx.folders.row(op.p.folderId);
     if (!row) {
@@ -564,9 +570,10 @@ export class FolderOps {
     );
     this.finish(op);
     // The hidden rows are really gone now. Mail that arrived meanwhile stays until the next sync.
-    this.ctx.messages.deleteMany(op.p.ids);
+    const ids = this.stillIn(row.id, op.p.ids);
+    this.ctx.messages.deleteMany(ids);
     this.ctx.folders.recomputeCounts(row.id);
-    this.ctx.hub.changed({ folderIds: [row.id], removed: op.p.ids });
+    this.ctx.hub.changed({ folderIds: [row.id], removed: ids });
     if (!exists) this.notify(accountId, 'empty', row.name, 'gone');
     return 'done';
   }

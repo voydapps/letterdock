@@ -52,7 +52,7 @@ import { Notifier } from './notifications';
 import { buildToastXml } from './toast';
 import { resolveToastIcons, toastIconsDir } from './toastIcons';
 import { WindowsMode, toastIsDark } from './windowsTheme';
-import { onToastActivation } from './toastActions';
+import { onToastActivation, openFromToast } from './toastActions';
 import { MicrosoftOAuth } from './oauth/microsoft';
 import { OAuthService } from './oauth/service';
 import { APP_CSP } from '../shared/appCsp';
@@ -261,7 +261,10 @@ async function boot(): Promise<void> {
       !mainWindow.isMinimized() &&
       mainWindow.isFocused(),
     accountName,
-    focusMain,
+    focusMain: (message) =>
+      message
+        ? void openFromToast({ engine: (channel, payload) => engineRef!.request(channel, payload), openMessage: focusMain }, message)
+        : focusMain(),
     show: (t) => {
       if (!Notification.isSupported()) return;
       const plain = () => {

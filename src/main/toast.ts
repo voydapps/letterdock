@@ -15,15 +15,20 @@ export type ToastAction = 'open' | 'read' | 'archive' | 'delete';
 export interface ToastContext {
   accountId: string;
   messageId: number;
+  /**
+   * Fingerprint of the message (shared/messageKey.ts). A notification stays in the Action Center for days;
+   * by then the id can belong to another mail, so the engine compares this before it does anything.
+   */
+  key: string;
 }
 
 /**
  * Context of the test notification (Settings > Notifications > "Show a test notification"). It
  * belongs to no real account or message: pressing anything on that toast does nothing.
  */
-export const TEST_TOAST_CONTEXT: ToastContext = { accountId: '__letterdock_test__', messageId: 0 };
+export const TEST_TOAST_CONTEXT: ToastContext = { accountId: '__letterdock_test__', messageId: 0, key: '' };
 
-export function isTestToastContext(c: ToastContext): boolean {
+export function isTestToastContext(c: Pick<ToastContext, 'accountId'>): boolean {
   return c.accountId === TEST_TOAST_CONTEXT.accountId;
 }
 
@@ -66,9 +71,9 @@ export function escapeXml(s: string): string {
   return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, '').replace(/[&<>"']/g, (c) => XML_ESCAPES[c]!);
 }
 
-/** `a=read&acc=...&msg=42` (values URL-encoded). */
+/** `a=read&acc=...&msg=42&k=...` (values URL-encoded). */
 export function encodeActivationArgs(action: ToastAction, ctx: ToastContext): string {
-  const q = new URLSearchParams({ a: action, acc: ctx.accountId, msg: String(ctx.messageId) });
+  const q = new URLSearchParams({ a: action, acc: ctx.accountId, msg: String(ctx.messageId), k: ctx.key });
   return q.toString();
 }
 
@@ -76,6 +81,8 @@ export interface ParsedActivation {
   action: ToastAction;
   accountId: string;
   messageId: number;
+  /** Empty on a notification shown by a version before 0.7: it cannot prove which mail it belongs to. */
+  key: string;
 }
 
 /** Reads the `arguments` string of an activation. Returns null for anything that is not ours or not valid. */
@@ -93,7 +100,9 @@ export function parseActivationArgs(raw: string | undefined | null): ParsedActiv
   if (a !== 'open' && a !== 'read' && a !== 'archive' && a !== 'delete') return null;
   if (!acc || acc.length > 100) return null;
   if (!msg || !/^\d{1,12}$/.test(msg)) return null;
-  return { action: a, accountId: acc, messageId: Number(msg) };
+  const key = q.get('k') ?? '';
+  if (!/^[a-z0-9-]{0,40}$/.test(key)) return null;
+  return { action: a, accountId: acc, messageId: Number(msg), key };
 }
 
 export function buildToastXml(spec: ToastXmlSpec): string {

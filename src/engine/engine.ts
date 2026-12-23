@@ -18,6 +18,7 @@ import { ComposeService } from './smtp/composeService';
 import { ScheduledService } from './smtp/scheduledService';
 import { SearchService } from './search/searchService';
 import { ActionService } from './messages/actionService';
+import { rowKey } from './messages/identity';
 import { MessageService } from './messages/messageService';
 import { EmlService } from './messages/emlService';
 import { ConversationService } from './messages/conversationService';
@@ -221,6 +222,7 @@ export function createEngine(opts: EngineOptions): Engine {
     'drafts.retrySave': (r) => compose.retrySave(r.messageId),
     'outbox.list': () => compose.list(),
     'outbox.retry': (r) => compose.retry(r.outboxId),
+    'outbox.markSent': (r) => compose.markSent(r.outboxId),
     'outbox.cancel': (r) => compose.cancel(r.outboxId),
 
     'contacts.suggest': (r) => ctx.contacts.suggest(r.query, r.accountId, r.limit ?? 8),
@@ -284,6 +286,14 @@ export function createEngine(opts: EngineOptions): Engine {
     },
   };
 
+  /** The message a notification was about, or null when it is gone (its id may be another mail's by now). */
+  const notified = (r: { accountId: string; messageId: number; key: string }) => {
+    const row = ctx.messages.row(r.messageId);
+    if (row && row.account_id === r.accountId && rowKey(row) === r.key) return row;
+    ctx.log.info({ messageId: r.messageId, exists: row !== null }, 'a notification is about a message that is gone; ignored');
+    return null;
+  };
+
   const internal: {
     [K in
       | 'engine.settings'
@@ -299,6 +309,7 @@ export function createEngine(opts: EngineOptions): Engine {
       | 'unsubscribe.targets'
       | 'unsubscribe.sendMailto'
       | 'notifications.action'
+      | 'notifications.check'
       | 'scheduled.recheck'
       | 'system.powerChanged']: (
       req: MainToEngineMethods[K]['req'],
@@ -331,8 +342,8 @@ export function createEngine(opts: EngineOptions): Engine {
     'unsubscribe.sendMailto': (r) => unsubscribe.sendMailto(r),
     // A button on a notification (DESIGN-SPEC 3.13.3): silent when the message is gone, read, archived or deleted.
     'notifications.action': async (r) => {
-      const row = ctx.messages.row(r.messageId);
-      if (!row || row.account_id !== r.accountId || row.flag_deleted === 1) return { done: false };
+      const row = notified(r);
+      if (!row || row.flag_deleted === 1) return { done: false };
       if (r.action === 'read') {
         if (row.flag_seen === 1) return { done: false };
         const res = await actions.applyQuiet([row.id], { type: 'markRead', read: true });
@@ -349,6 +360,7 @@ export function createEngine(opts: EngineOptions): Engine {
       const res = await actions.apply({ messageIds: [row.id], action: { type: 'archive' } });
       return { done: res.succeeded.length > 0, undoToken: res.undoToken };
     },
+    'notifications.check': (r) => ({ same: notified(r) !== null }),
     // The PC woke up or was unlocked: clocks may have jumped, so look at the schedule and the snoozed mail again.
     // The network connections are most likely dead after sleep: connect again now, not after the backoff.
     'scheduled.recheck': (r) => {

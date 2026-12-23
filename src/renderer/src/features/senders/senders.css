@@ -547,14 +547,16 @@
 .app.has-sbar .snd-wrap {
   padding-bottom: max(0px, calc(var(--toasts-cover, 0px) - 26px));
 }
-/* The name column keeps its room: Account and Last give way. */
+/* The name column keeps its room: Account gives way, and the numbers move closer. */
 @container (max-width: 899px) {
   .snd-row {
-    grid-template-columns: 44px minmax(0, 1fr) 64px 96px 152px 80px;
+    grid-template-columns: 44px minmax(0, 1fr) 60px 84px 56px 152px 80px;
   }
-  .snd-row .c-acc,
-  .snd-row .c-last {
+  .snd-row .c-acc {
     display: none;
+  }
+  .snd-row .c-last {
+    padding-left: 8px;
   }
 }
 /* Two lines per row: name, then the numbers. */

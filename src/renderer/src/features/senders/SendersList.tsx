@@ -632,11 +632,12 @@ const Row = memo(function Row({
             {row.protected ? <Icon name="person" /> : null}
             <span className="snd-nm">{name}</span>
             {row.protected && !narrow ? <span className="snd-hint">You write to them</span> : null}
+            {/* In two-line rows the choice stands beside the name: the second line is for the numbers. */}
+            {narrow && choice ? <span className="snd-hint">{choice}</span> : null}
           </span>
           {narrow ? (
             <span className="snd-l2">
-              {/* The date leaves when there is a choice: both do not fit in a small window. */}
-              {[received, `${num(row.neverOpened)} never opened`, choice || last]
+              {[received, `${num(row.neverOpened)} never opened`, last]
                 .filter(Boolean)
                 .join(' · ')}
             </span>

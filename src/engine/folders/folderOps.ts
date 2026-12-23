@@ -243,7 +243,7 @@ export class FolderOps {
   }
 
   /** Rename: the row (and its children) change at once; the server follows. */
-  renameLocal(row: FolderRow, newPath: string, leaf: string): void {
+  renameLocal(row: FolderRow, newPath: string): void {
     const accountId = row.account_id;
     this.errors.delete(String(row.id));
     const create = this.waitingCreate(accountId, row.id);

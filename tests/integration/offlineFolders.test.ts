@@ -394,10 +394,11 @@ describe('folder names that are used again while the changes wait', () => {
     if (what === 'renamed') await renameFolder(h, id(h, acc.id, 'P'), 'Q');
     else await deleteFolder(h, id(h, acc.id, 'P'));
     await renameFolder(h, c.id, 'P');
-    await apply(h, [byTitle(h, acc.id, 'Msg 1').id], { type: 'move', destFolderId: c.id });
+    // (Mail for it would make the folder too.)
+    if (what === 'deleted') await apply(h, [byTitle(h, acc.id, 'Msg 1').id], { type: 'move', destFolderId: c.id });
     await goOnline(h, acc.id);
     expect(both(h, srv, acc.id, ['C', 'P', 'Q'])).toEqual(what === 'renamed' ? [['P', 'Q'], ['P', 'Q']] : [['P'], ['P']]);
-    expect(subj(srv, 'P')).toEqual(['Msg 1']);
+    expect(subj(srv, 'P')).toEqual(what === 'renamed' ? [] : ['Msg 1']);
     if (what === 'renamed') expect(subj(srv, 'Q')).toEqual(['Msg 1', 'Msg 2']);
     expect(conflicts(h)).toEqual([]);
   });
@@ -478,16 +479,16 @@ describe('folder names that are used again while the changes wait', () => {
   it('a folder that was only on this PC and is deleted again is not made by the mail that was to go there', async () => {
     const { h, server: srv, acc } = await start();
     await goOffline(h, acc.id);
-    const mail = h.folderMessages(id(h, acc.id, 'P'))[0]!;
-    const inbox = h.folderByRole(acc.id, 'inbox').id;
-    await apply(h, [mail.id], { type: 'move', destFolderId: inbox });
-    await deleteFolder(h, id(h, acc.id, 'P'));
+    const [one, two] = h.folderMessages(id(h, acc.id, 'P'));
     const c = await createFolder(h, acc.id, 'C');
-    await apply(h, [mail.id], { type: 'move', destFolderId: c.id });
+    await apply(h, [one!.id, two!.id], { type: 'move', destFolderId: c.id });
+    await deleteFolder(h, id(h, acc.id, 'P'));
+    await apply(h, [two!.id], { type: 'delete' }); // (this one goes on to Trash by itself)
     await deleteFolder(h, c.id);
     await goOnline(h, acc.id);
     expect(both(h, srv, acc.id, ['C', 'P'])).toEqual([[], []]);
-    expect([...subj(srv, 'Trash'), ...subj(srv, 'INBOX')].filter((s) => s === mail.subject).length).toBe(2); // (the Inbox has one of that name)
+    expect(subj(srv, 'Trash')).toEqual(['Msg 1', 'Msg 2']);
+    expect(subj(srv, 'INBOX')).toHaveLength(4);
   });
 
   it('a new folder took over the folders of another one and is deleted: they keep their place', async () => {

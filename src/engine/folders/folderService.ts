@@ -147,7 +147,7 @@ export class FolderService {
     if (this.actions.folderOps.takenHere(fresh.account_id, newPath, fresh.delimiter)) {
       throw new AppException('INVALID_INPUT', 'A folder with this name already exists.');
     }
-    this.actions.folderOps.renameLocal(fresh, newPath, leaf);
+    this.actions.folderOps.renameLocal(fresh, newPath);
     await this.settle(row.account_id);
     const err = this.actions.folderOps.takeError(row.id);
     if (err) throw new AppException(err.code, err.message, { retryable: false });

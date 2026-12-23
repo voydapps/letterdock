@@ -170,7 +170,9 @@ export function HistoryTab() {
                       <span className="snd-hint">
                         {e.restored >= e.count
                           ? 'Restored'
-                          : `${num(e.restored)} of ${num(e.count)} restored`}
+                          : e.count === 1
+                            ? 'Not restored'
+                            : `${num(e.restored)} of ${num(e.count)} restored`}
                       </span>
                     ) : null}
                     {!e.undone && left > 0 ? (

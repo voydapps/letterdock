@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.7.0 - 2026-12-23
+<!-- hero: Finds emails it missed before, sends each email once, and repairs itself. -->
+### New
+- Letterdock finds messages that an earlier version missed and adds them quietly, with their own date. It keeps checking from time to time.
+- If the mail database is damaged, Letterdock offers to repair it. Accounts, rules, drafts, pins, snoozes and scheduled mail are kept as far as they can be read. Your mail downloads again.
+- Small backups on your PC of your accounts (without passwords), rules, contacts and draft texts.
+- See where a link goes: point at it and the address appears at the bottom left. Letterdock asks before it opens a link that shows one website but goes to another.
+- Safer attachments. Common files open with one click, Letterdock asks before it opens unknown files, and dangerous files can only be saved. Word and Excel open files from emails in Protected View.
+
+### Changed
+- Letterdock never sends a message twice by itself. If the connection breaks at the last moment, Letterdock checks your Sent folder instead of sending again. If it is still not sure, it asks you.
+- Quitting waits for your open drafts and for messages that are still inside the "Undo send" time. Without a connection, Letterdock tells you and sends them next time.
+- Ticking a box no longer opens a message or marks it as read. The message you are reading stays on screen, and actions apply to the ticked messages.
+- After deleting, archiving or moving several messages, you stay at the same place in the list.
+- Images from "always load" senders wait for your click when the message is clearly not from them.
+- Recent mail in Sent now downloads in the background like new mail in the Inbox, so it opens at once.
+- Accounts reconnect right after sleep, after unlocking the PC and when the network returns. Letterdock signs in to your mail server far less often.
+- Newer built-in browser and libraries, with their security fixes.
+- If you use Letterdock on more than one PC, update all of them. An older version can still replace newer draft text.
+
+### Fixed
+- A message you send now appears in the Sent folder by itself, usually within seconds, also with Gmail and Outlook. Before, it could appear only after the next sync.
+- Opening a message no longer hangs for a long time on a lost connection.
+- An email that arrived at the exact moment Letterdock was checking a folder could stay missing from the list. The same problem could overwrite a draft you had just changed on another PC.
+- Mail could disappear from the list when the connection broke while a folder was being read.
+- An account could stay disconnected for days after the mail server refused a correct password by mistake. Letterdock now keeps trying by itself.
+- A quick network drop could leave an account offline until the next restart.
+- Changes such as read, move or delete are no longer taken back when the server is slow.
+- A message you are writing is no longer lost if it cannot be saved. The window stays open and asks what to do.
+- "Undo send" keeps your text in Drafts, also if you just close the window.
+- Attachments of older drafts are no longer deleted.
+- A draft changed on another PC opens with the newest text.
+- A single broken or hostile email can no longer freeze Letterdock. If the part that handles your mail stops answering, it restarts by itself.
+- When your disk is full, new messages still open, and Letterdock tells you why they were not saved.
+- When the mail server refuses a new message for a short time, it still comes in with its notification.
+- "Undo send" keeps its waiting time when the clock of the PC is changed.
+- Old notifications can no longer act on a different message.
+- The preview line no longer changes to capital letters or picture code after you open a message.
+- Messages written in Word and Outlook keep their fonts and spacing.
+- Clickable pictures in newsletters work like normal links, and links in plain text no longer include the full stop or bracket after them.
+- Pinned and snoozed messages stay pinned and snoozed when the mail server rebuilds a folder.
+- Uninstalling also removes Letterdock's entries for email links, start at sign-in and notifications.
+
 ## 0.6.20 - 2026-10-24
 <!-- hero: New mail downloads in the background, so it opens at once. -->
 ### New

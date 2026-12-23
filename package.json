@@ -36,14 +36,14 @@
   "dependencies": {
     "better-sqlite3": "^13.0.3",
     "electron-updater": "^6.8.9",
-    "fast-xml-parser": "^5.11.2",
+    "fast-xml-parser": "^5.12.1",
     "html-to-text": "^10.0.1",
     "imapflow": "^2.2.11",
     "koffi": "^3.3.3",
-    "mailparser": "^3.9.37",
-    "nodemailer": "^10.0.16",
+    "mailparser": "^3.9.47",
+    "nodemailer": "^10.1.7",
     "pino": "^10.4.0",
-    "zod": "^4.6.5"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
@@ -60,8 +60,8 @@
     "@types/smtp-server": "^3.5.13",
     "@vitejs/plugin-react": "^5.2.0",
     "css-tree": "^3.2.1",
-    "dompurify": "^3.4.16",
-    "electron": "^44.7.0",
+    "dompurify": "^3.5.2",
+    "electron": "^44.13.3",
     "electron-builder": "^26.15.3",
     "electron-vite": "^5.0.0",
     "eslint": "^10.12.0",
@@ -79,11 +79,16 @@
     "smtp-server": "^3.19.18",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.71.1",
-    "vite": "^7.3.7",
+    "vite": "^7.3.8",
     "vitest": "^5.0.3",
     "zustand": "^5.0.15"
   },
   "engines": {
     "node": ">=24"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
   }
 }

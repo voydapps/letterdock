@@ -208,6 +208,11 @@ describe('quoting HTML mail as text', () => {
     expect(t).not.toMatch(/pixel\.gif|mandrillapp|logo\.png|b\.png|Company logo/);
   });
 
+  it('does not overflow the stack on deeply nested HTML', () => {
+    const html = '<p>Top</p>' + '<div>'.repeat(10_000) + 'deep' + '</div>'.repeat(10_000);
+    expect(htmlToPlain(html)).toContain('Top');
+  });
+
   it('keeps the capitals of headings and table headers', () => {
     expect(htmlToPlain('<h2>Hello from a file</h2><h1>Big News</h1><table><tr><th>Name</th></tr></table>')).toContain(
       'Hello from a file',

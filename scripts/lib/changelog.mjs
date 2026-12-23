@@ -106,3 +106,12 @@ export function applyChip(indexHtml, chipHtml) {
   const current = indexHtml.slice(from, b);
   return { html: indexHtml.slice(0, from) + chipHtml + indexHtml.slice(b), current, stale: current !== chipHtml };
 }
+
+/** The CHANGELOG section of one version as GitHub release text (Markdown). Throws when there is none. */
+export function releaseNotes(md, version) {
+  const entry = parse(md).find((e) => lastVersion(e.label) === version);
+  if (!entry || !entry.groups.some((g) => g.items.length)) {
+    throw new Error(`CHANGELOG.md has no section with text for version ${version}`);
+  }
+  return `${entry.groups.map((g) => [`### ${g.name}`, ...g.items.map((i) => `- ${i}`)].join('\n')).join('\n\n')}\n`;
+}

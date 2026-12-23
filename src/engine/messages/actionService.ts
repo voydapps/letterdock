@@ -353,12 +353,20 @@ export class ActionService implements PendingOpsApi {
     const uids = new Set(rows.map((r) => r.uid));
     /** Moves that do not know the number: the folder was rebuilt, or a move in front of them is not over. */
     const open: MoveOp[] = [];
+    /** Moves into this folder that were sent: the mail may be here already. */
+    const into: MoveOp[] = [];
     for (const o of this.queue.forAccount(accountId)) {
+      if (o.kind === 'move' && o.p.sent?.uv === uv && o.p.destFolderId === folderId && o.p.destPath === undefined) {
+        const { copy } = o.p.sent;
+        if (copy === undefined) into.push(o);
+        else if (uids.has(copy)) out.add(copy);
+        continue;
+      }
       if (o.kind !== 'move' || o.p.srcFolderId !== folderId || o.p.srcPath !== undefined) continue;
       if (o.p.origUid === null || o.p.srcUv !== uv) open.push(o);
       else if (uids.has(o.p.origUid)) out.add(o.p.origUid);
     }
-    if (open.length === 0) return out;
+    if (open.length + into.length === 0) return out;
     const byKey = new Map<string, number[]>();
     for (const r of rows) {
       if (out.has(r.uid) || this.ctx.messages.idAt(folderId, r.uid) !== null) continue; // (a row is a mail that stays)
@@ -368,6 +376,16 @@ export class ActionService implements PendingOpsApi {
       else byKey.set(key, [r.uid]);
     }
     this.queue.atomic(() => {
+      for (const o of into) {
+        const { next } = o.p.sent!;
+        const like = byKey.get(`${o.p.key}|${o.p.date}|${o.p.size}`);
+        const at = like && next !== null ? like.findIndex((u) => u >= next) : -1;
+        if (at < 0) continue;
+        const copy = like!.splice(at, 1)[0]!;
+        out.add(copy);
+        o.p = { ...o.p, sent: { ...o.p.sent!, copy } };
+        this.queue.persistPayload(o);
+      }
       for (const o of open) {
         // One mail for one move: of two that look the same, the other one stays.
         const uid = byKey.get(`${o.p.key}|${o.p.date}|${o.p.size}`)?.pop();
@@ -748,6 +766,15 @@ export class ActionService implements PendingOpsApi {
         ? this.ctx.messages.idsWithoutMessageId(folderId, m.date)
         : [];
     return ids.map((id) => this.ctx.messages.row(id)!).filter((r) => sameMail(remember(r), m));
+  }
+
+  /** A mail in the target that was not shown because of this move (`leaving`) is not the mail of this move: show it. */
+  private showCopy(p: MovePayload, uid: number | null = null): void {
+    if (p.sent?.copy === undefined || p.sent.copy === uid) return;
+    const dest = p.destPath === undefined ? this.ctx.folders.row(p.destFolderId) : undefined;
+    if (!dest) return;
+    askGapCheck(this.ctx, dest); // (it finds the mail also when another one there looks the same)
+    this.fetchAgain(dest, { accountId: dest.account_id, mid: p.mid, key: p.key, date: p.date, size: p.size });
   }
 
   /** Mail to read from the server again, by folder. */
@@ -1615,6 +1642,7 @@ export class ActionService implements PendingOpsApi {
             beforeSend: (mark, items) =>
               this.queue.atomic(() => {
                 for (const { op } of items) {
+                  this.showCopy(op.p);
                   op.p = { ...op.p, sent: mark };
                   this.queue.persistPayload(op);
                 }
@@ -1653,6 +1681,7 @@ export class ActionService implements PendingOpsApi {
     // The server said no, for now: nothing was moved, so these are waiting moves again.
     this.queue.atomic(() => {
       for (const { op } of later) {
+        this.showCopy(op.p);
         const { sent: _, ...rest } = op.p;
         op.p = rest;
         this.queue.persistPayload(op);
@@ -1696,6 +1725,8 @@ export class ActionService implements PendingOpsApi {
         // (With a move behind it, the row is in the folder that one goes to.)
         const row = !next && found && (!dest || found.folder_id === dest.id) ? found : null;
         this.queue.remove(op);
+        // (Moved, and it is not known where to: the mail is read again anyway, see placeAt.)
+        if (out.is !== 'moved' || out.uid !== null) this.showCopy(op.p, out.is === 'moved' ? out.uid : null);
 
         if (out.is === 'moved') {
           const copies = this.hiddenCopies(op.p).map((r) => r.id); // Gmail took it out of these too

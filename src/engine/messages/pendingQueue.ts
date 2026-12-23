@@ -50,8 +50,11 @@ export interface MovePayload extends MailPayload {
   srcUv: number | null;
   /** The move in front of this one (`pending_op.id`): the mail is where that one leaves it. */
   after?: number;
-  /** The numbers of the target folder right before the command went out. */
-  sent?: Mark;
+  /**
+   * The numbers of the target folder right before the command went out. `copy`: the uid there of a mail like this one
+   * that came since. It is not shown while this waits: the row of this mail is shown there (`leaving`).
+   */
+  sent?: Mark & { copy?: number };
   /**
    * Set when the folder is not on this PC any more: its path on the server. From then on the ids above mean
    * nothing (SQLite gives them to new folders).

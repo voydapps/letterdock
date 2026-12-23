@@ -537,6 +537,69 @@ describe('Trash was rebuilt, and the server counts the sizes in another way now'
   });
 });
 
+describe('without the MOVE command: the copy is made, and the server does not let us delete the first one now', () => {
+  const noMove = DEFAULT_PLUGINS.filter((p) => p !== 'MOVE');
+  async function half() {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Trash: [mail('One', { id: '<other@x>' })] }, plugins: noMove });
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'INUSE', times: 1e6 });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await h!.engine.actions.drain();
+    expect([count(), on('INBOX'), on('Trash')]).toEqual([1, ['One', 'Two'], ['One', 'One']]);
+  }
+
+  it('the mail is shown once, in the target', async () => {
+    await half();
+    await sync('INBOX');
+    await sync('Trash');
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    server!.allowCommands();
+    await sent();
+    await sync('Trash');
+    await sync('INBOX');
+    expect([on('INBOX'), on('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    rowsAreTrue('Trash');
+  });
+
+  it('the user takes it back in the meantime: it is shown once, in the Inbox', async () => {
+    await half();
+    await sync('Trash');
+    await act([(h!.engine.actions.queue.forAccount(acc)[0]!.p as { msgId: number }).msgId], { type: 'move', destFolderId: folder('INBOX') });
+    await sync('Trash');
+    await sync('INBOX');
+    expect([here('INBOX'), here('Trash')]).toEqual([['One', 'Two'], ['One']]);
+    server!.allowCommands();
+    await sent();
+    await sync('Trash');
+    await sync('INBOX');
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], ['One']]);
+    expect([here('INBOX'), here('Trash')]).toEqual([['One', 'Two'], ['One']]);
+  });
+
+  it('it stays in the end: then both are shown', async () => {
+    await half();
+    await sync('Trash');
+    server!.allowCommands();
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'NOPERM', times: 1e6 });
+    await h!.engine.actions.flush(acc);
+    server!.allowCommands();
+    await waitFor('both are shown', () => here('INBOX').length === 2 && here('Trash').length === 2);
+    rowsAreTrue('Trash');
+    rowsAreTrue('INBOX');
+  });
+
+  it('the user deletes the first one on another device: the copy is the mail', async () => {
+    await half();
+    await sync('Trash');
+    server!.allowCommands();
+    await server!.expunge('INBOX', uidOn('INBOX', 'One'));
+    await sent();
+    await sync('Trash');
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    rowsAreTrue('Trash');
+  });
+});
+
 describe('undo while the server works', () => {
   it('a server without UIDPLUS: undo in the middle of a move brings the mail back', async () => {
     await boot({ plugins: DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS'), inbox: [mail('One'), mail('Two'), mail('NoId', { id: null })] });

@@ -8,7 +8,7 @@ import { notBackNow } from '../../src/engine/messages/actionService';
 import { Resting } from '../../src/engine/messages/heldOps';
 import type { AppEvent, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
-import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
+import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
 
 const NEWS = 'news@shop.example';
 let server: FakeImapServer | null = null;
@@ -2145,6 +2145,129 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     await sync('INBOX');
     await sync('Trash');
     expect([here('INBOX'), here('Trash')]).toEqual([on('INBOX'), on('Trash')]);
+  });
+
+  /** One is starred since its copy was made. Right after Letterdock looked for the copy, this happens. */
+  async function whenCopyIsFound(target: string, then: (one: SeedMessage) => void): Promise<void> {
+    const one = mail('One');
+    await boot({ inbox: [one], folders: { P: [] }, plugins: noMove });
+    refuse();
+    const again = () => move([idOf('INBOX', 'One')], folder(target));
+    await again();
+    await sent();
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: true });
+    await sent();
+    expect([on('INBOX'), on(target)]).toEqual([['One'], ['One']]);
+    server!.allowCommands();
+    /** What each connection opened (a sync opens the target too, on another one). */
+    const opened = new Map<unknown, unknown[]>();
+    let over = false;
+    for (const name of ['SELECT', 'EXAMINE']) {
+      const open = server!.raw.getCommandHandler(name);
+      if (!open) throw new Error(name);
+      server!.raw.setCommandHandler(name, (conn, parsed, data, callback) => {
+        const path = (parsed as { attributes?: { value?: unknown }[] }).attributes?.[0]?.value;
+        const list = [...(opened.get(conn) ?? []), path].slice(-3);
+        opened.set(conn, list);
+        if (over || list.join() !== ['INBOX', target, 'INBOX'].join()) return open(conn, parsed, data, callback);
+        over = true;
+        then(one);
+        return open(conn, parsed, data, callback);
+      });
+    }
+    await again();
+    await sent();
+    expect(over).toBe(true);
+  }
+
+  it('the target is rebuilt before its copy gets the star: no other mail gets it', async () => {
+    await whenCopyIsFound('P', (one) => server!.resetMailbox('P', [mail('Other'), one]));
+    expect([on('INBOX'), on('P')]).toEqual([[], ['One', 'Other']]);
+    expect([flagsOn('P', 'Other'), flagsOn('P', 'One')].map((l) => l.includes('\\Flagged'))).toEqual([false, true]);
+  });
+
+  it('the target is deleted before its copy gets the star: the mail is not lost', async () => {
+    await whenCopyIsFound('P', () => (server!.raw as unknown as { deleteMailbox(path: string): void }).deleteMailbox('P'));
+    expect([...on('INBOX'), ...(exists('P') ? on('P') : [])]).toEqual(['One']);
+  });
+
+  /** What the user does, with the mail in the Inbox and with its copy in Trash; then the flags in Trash. */
+  type Both = [string, string[], Record<string, unknown> | null, Record<string, unknown>, string[]];
+  it.each<Both>([
+    ['a star', [], null, { type: 'flag', flagged: true }, ['\\Flagged']],
+    ['a star that is taken away', ['\\Flagged'], null, { type: 'flag', flagged: false }, []],
+    ['read', [], null, { type: 'markRead', read: true }, ['\\Seen']],
+    ['unread', ['\\Seen'], null, { type: 'markRead', read: false }, []],
+    ['read, and a star on the first one', [], { type: 'flag', flagged: true }, { type: 'markRead', read: true }, ['\\Flagged', '\\Seen']],
+  ])('what the user did with the copy in Trash stays (%s)', async (_what, flags, first, copy, expected) => {
+    await boot({ inbox: [mail('One', { flags })], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    await sync('Trash');
+    if (first) await act([idOf('INBOX', 'One')], first);
+    await act([idOf('Trash', 'One')], copy);
+    await sent();
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    expect(flagsOn('Trash', 'One').filter((f) => f !== '\\Recent').sort()).toEqual(expected);
+  });
+
+  it('the copy got the star, and the user takes it away there: it stays away', async () => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: true });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect(flagsOn('Trash', 'One')).toContain('\\Flagged');
+    await sync('Trash');
+    await act([idOf('Trash', 'One')], { type: 'flag', flagged: false });
+    await sent();
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    expect(flagsOn('Trash', 'One')).not.toContain('\\Flagged');
+  });
+
+  it.each(['the copy', 'the first one'])('the connection breaks after the copy was made, and another device puts a star on %s', async (which) => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    let broke = false;
+    server!.rejectNext(['UID STORE'], {
+      when: (c) => JSON.stringify(c.attributes).includes('\\\\Deleted'),
+      before: () => {
+        broke = true;
+        server!.mailbox(which === 'the copy' ? 'Trash' : 'INBOX').messages[0]!.flags.push('\\Flagged');
+        server!.dropConnections();
+      },
+    });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await waitFor('it broke', () => broke);
+    await waitFor('connected again', () => state() === 'online');
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    expect(flagsOn('Trash', 'One')).toContain('\\Flagged');
+  });
+
+  it('it was not written down which flags the copy had: nothing is taken away from it', async () => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    h!.engine.ctx.db.prepare("UPDATE kv SET v = json_remove(v, '$.flags') WHERE k LIKE 'copied:%'").run();
+    await sync('Trash');
+    await act([idOf('Trash', 'One')], { type: 'flag', flagged: true });
+    await act([idOf('INBOX', 'One')], { type: 'markRead', read: true });
+    await sent();
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    expect(flagsOn('Trash', 'One')).toEqual(expect.arrayContaining(['\\Flagged', '\\Seen']));
   });
 
   it('two mails that look the same: each one has its copy', async () => {

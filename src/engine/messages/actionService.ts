@@ -1908,14 +1908,24 @@ export class ActionService implements PendingOpsApi {
                 // The user wants it somewhere else by now: only find out what became of the first try.
                 onlyLook: op.p.srcPath === undefined && this.queue.behind(op) !== undefined && this.queue.behind(op)!.p.logId === undefined,
               })),
-              beforeSend: (mark, items) =>
+              beforeSend: (mark, items, flagsOf) =>
                 this.queue.atomic(() => {
-                  for (const { op } of items) {
+                  for (const i of items) {
+                    const { op } = i;
                     this.showCopy(op.p);
-                    op.p = { ...op.p, sent: mark };
+                    const flags = flagsOf(i);
+                    op.p = { ...op.p, sent: { ...mark, ...(flags ? { flags } : {}) } };
                     this.queue.persistPayload(op);
                   }
                 }),
+              nowFlags: ({ op }, flags) => {
+                const note = copyNotes.get(op);
+                const mark = note === undefined ? null : readNote<Mark>(this.ctx.db, note);
+                if (mark) writeNote(this.ctx.db, note!, { ...mark, flags });
+                if (!op.p.sent) return;
+                op.p = { ...op.p, sent: { ...op.p.sent, flags } };
+                this.queue.persistPayload(op);
+              },
             }),
           ),
         ),
@@ -2115,8 +2125,9 @@ export class ActionService implements PendingOpsApi {
   /** This mail is in both folders now: a move from one of them to the other makes no more copies. */
   private noteCopy(op: MoveOp, src: FolderRow, srcUv: number | null, uid: number | null, dest: FolderRow, destUv: number | null, copy: number | null): void {
     const { sent } = op.p; // (none: it is the copy that was made before)
-    if (sent && uid !== null) writeNote(this.ctx.db, copyKey(op.p, src, uid, srcUv, dest), { uv: sent.uv, next: sent.next });
-    if (copy !== null && uid !== null) writeNote(this.ctx.db, copyKey(op.p, dest, copy, destUv, src), { uv: srcUv, next: uid });
+    const flags = sent?.flags ? { flags: sent.flags } : {};
+    if (sent && uid !== null) writeNote(this.ctx.db, copyKey(op.p, src, uid, srcUv, dest), { uv: sent.uv, next: sent.next, ...flags });
+    if (copy !== null && uid !== null) writeNote(this.ctx.db, copyKey(op.p, dest, copy, destUv, src), { uv: srcUv, next: uid, ...flags });
   }
 
   /** The move in front is over: this one starts where the mail is now. (`marks`: when it did not leave its folder.) */

@@ -36,6 +36,8 @@ export interface Mark {
   uv: number | null;
   /** The next mail that arrives there gets this uid or a higher one. */
   next: number | null;
+  /** Without the MOVE command: the flags (of `CARRIED`) that a mail had when its copy was made behind this mark. */
+  flags?: string[];
 }
 
 export interface MoveItem extends MailId {
@@ -73,6 +75,9 @@ export interface MoveResult<T> {
   rebuilt: boolean;
 }
 
+/** What a user changes on a mail, here and in other programs. */
+const CARRIED = ['\\Flagged', '\\Seen', '\\Answered', '$Forwarded'];
+
 const BATCH = 500;
 /** More mails than this to look for: read the list of the folder instead of asking for each. */
 const ASK_ONE_BY_ONE = 20;
@@ -98,12 +103,12 @@ export function refusal(c: ImapFlow, what: string, f: CommandFailure | undefined
 export const notToldError = (what: string): AppError =>
   new AppException('SERVER_REJECTED', `The ${what} was not done, because Letterdock could not tell for sure which message on the server it is.`, { retryable: false }).appError;
 
-/** The source folder was built anew while we looked in the target: the numbers are of other mail now. Begin again. */
+/** One of the two folders was built anew while we looked in the other: the numbers are of other mail now. Begin again. */
 class Renumbered extends Error {}
 /** After so many times it is not a rebuilt folder, but a server that gives new numbers at every open. */
 const MAX_RENUMBERED = 3;
 
-/** Runs `moveMails` again, at once and on the same connection, as long as the source folder gets new numbers. */
+/** Runs `moveMails` again, at once and on the same connection, as long as one of its folders gets new numbers. */
 export async function whenRenumbered<R>(move: (again: number) => Promise<R>): Promise<R> {
   for (let again = 0; ; again++) {
     try {
@@ -355,7 +360,8 @@ export async function locate<T extends MailId & { uid: number | null }>(
 
 /**
  * Move mails from one folder to another and say for each one what happened. `beforeSend` is called with the
- * numbers of the target right before a command goes out that can move `items`; it must be stored safely then.
+ * numbers of the target right before a command goes out that can move `items`; it must be stored safely then, for each
+ * one with its `flagsOf`. `nowFlags`: from now on these count as the flags that the mail had when its copy was made.
  * Call it in `whenRenumbered`. `again`: how often it had to begin again. After MAX_RENUMBERED times what is left stays
  * where it is.
  */
@@ -369,7 +375,8 @@ export async function moveMails<T extends MoveItem>(
     what: string;
     log?: Logger;
     again: number;
-    beforeSend(mark: Mark, items: readonly T[]): void;
+    beforeSend(mark: Mark, items: readonly T[], flagsOf: (i: T) => string[] | undefined): void;
+    nowFlags(i: T, flags: string[]): void;
   },
 ): Promise<MoveResult<T>> {
   const res: MoveResult<T> = { of: new Map(), srcUv: null, destUv: null, rebuilt: false };
@@ -427,7 +434,8 @@ export async function moveMails<T extends MoveItem>(
     if (items.length === 0) return res;
     const mark = await numbersOf(c, o.to);
     if (mark.uv !== null) res.destUv = mark.uv;
-    o.beforeSend(mark, items);
+    const flags = canMove ? null : await carriedOf(items.map((i) => at.get(i)!));
+    o.beforeSend(mark, items, (i) => flags?.get(at.get(i)!));
     clearCommandFailure(c);
     const answer = await send(items, mark);
     if (open().length === 0) return res; // copied, but the server does not let us delete
@@ -482,11 +490,32 @@ export async function moveMails<T extends MoveItem>(
     const box = await openBox(c, o.from);
     // (Object.is: a server that gives no UIDVALIDITY.)
     if (box && Object.is(Number(box.uidValidity), here.uv)) return true;
+    return beginAgain(copied, copyOf);
+  }
+
+  /** Or, when that did not help: what is left stays where it is. */
+  function beginAgain(copied: readonly T[], copyOf: (i: T) => number | null): false {
     if (o.again < MAX_RENUMBERED) throw new Renumbered();
     const error = notToldError(o.what);
     for (const i of open()) res.of.set(i, { is: 'home', uid: null, why: 'refused', notSure: true, error });
     for (const i of copied) res.of.set(i, { is: 'home', uid: null, why: 'refused', error, copied: { uid: copyOf(i) } });
     return false;
+  }
+
+  /** The flags of these mails in the open folder. (A server that does not tell them does not hold up the move.) */
+  async function carriedOf(uids: readonly number[]): Promise<Map<number, string[]>> {
+    const out = new Map<number, string[]>();
+    try {
+      for (const part of chunk([...uids], BATCH)) {
+        for (const m of await c.fetchAll(toSequenceSet(part), { uid: true, flags: true }, { uid: true })) {
+          if (m.flags) out.set(m.uid, CARRIED.filter((f) => m.flags!.has(f)));
+        }
+      }
+    } catch (e) {
+      if (!c.usable) throw e;
+    }
+    if (!c.usable || !c.mailbox) throw lost();
+    return out;
   }
 
   /** Mail in the source folder that must stay there because it is flagged on the server. */
@@ -500,28 +529,36 @@ export async function moveMails<T extends MoveItem>(
   }
 
   /**
-   * The first mail goes, and the copy was made before: a star and the like that changed since is only on the first.
-   * False: see `backToSource`.
+   * The first mail goes, and the copy was made before. When the two have not the same flags, the newer change counts:
+   * the one of the mail that is not as it was when the copy was made. (Not known how that was: nothing is taken away
+   * from the copy.) False: see `backToSource`.
    */
   async function bringFlags(items: readonly T[], copyOf: (i: T) => number): Promise<boolean> {
-    const flagsAt = async (uids: number[]): Promise<Map<number, Set<string>>> => {
-      const out = new Map<number, Set<string>>();
-      for (const part of chunk(uids, BATCH)) {
-        for (const m of await c.fetchAll(toSequenceSet(part), { uid: true, flags: true }, { uid: true })) if (m.flags) out.set(m.uid, m.flags);
+    const first = await carriedOf(items.map((i) => at.get(i)!));
+    const box = await openBox(c, o.to);
+    // (The copies went with the folder, or the numbers are of other mail.)
+    if (!box || !Object.is(Number(box.uidValidity), res.destUv)) return beginAgain(items, () => null);
+    const copies = await carriedOf(items.map(copyOf));
+    const changes = new Map<string, { add: number[]; remove: number[] }>(CARRIED.map((f) => [f, { add: [], remove: [] }]));
+    for (const i of items) {
+      const [mine, its] = [first.get(at.get(i)!), copies.get(copyOf(i))];
+      if (!mine || !its) continue;
+      const then = (i.sent ?? i.copied)?.flags;
+      for (const f of CARRIED) {
+        const has = mine.includes(f);
+        if (has !== its.includes(f) && has !== (then?.includes(f) ?? false)) changes.get(f)![has ? 'add' : 'remove'].push(copyOf(i));
       }
-      if (!c.usable || !c.mailbox) throw lost();
-      return out;
-    };
-    const first = await flagsAt(items.map((i) => at.get(i)!));
-    if (!(await openBox(c, o.to))) return backToSource(items, copyOf);
-    const copies = await flagsAt(items.map(copyOf));
-    for (const flag of ['\\Flagged', '\\Seen', '\\Answered', '$Forwarded']) {
-      const differ = (has: boolean): number[] =>
-        items.filter((i) => first.get(at.get(i)!)?.has(flag) === has && copies.get(copyOf(i))?.has(flag) === !has).map(copyOf);
-      for (const part of chunk(differ(true), BATCH)) await c.messageFlagsAdd(toSequenceSet(part), [flag], { uid: true });
-      for (const part of chunk(differ(false), BATCH)) await c.messageFlagsRemove(toSequenceSet(part), [flag], { uid: true });
+    }
+    let done = true;
+    for (const [f, { add, remove: off }] of changes) {
+      for (const part of chunk(add, BATCH)) done = (await c.messageFlagsAdd(toSequenceSet(part), [f], { uid: true })) && done;
+      for (const part of chunk(off, BATCH)) done = (await c.messageFlagsRemove(toSequenceSet(part), [f], { uid: true })) && done;
     }
     if (!c.usable) throw lost();
+    for (const i of done ? items : []) {
+      const mine = first.get(at.get(i)!);
+      if (mine) o.nowFlags(i, mine);
+    }
     return backToSource(items, copyOf);
   }
 

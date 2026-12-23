@@ -524,10 +524,13 @@ export class ActionService implements PendingOpsApi {
   private readonly watchers = new Set<(folder: FolderRow, id: MessageId) => void>();
 
   /**
-   * The same, before a folder is deleted or emptied. Returns the mail that was moved out of a folder and is back there,
-   * because the server did not take it: the user does not want it to be deleted for good with the rest.
+   * The same, before `target` is deleted or emptied. Returns what the user does not want to be deleted for good with the
+   * rest. `back`: mail that was moved out of a folder and is there again, because the server did not take it. `came`:
+   * what is in `target` only since the wait began.
    */
-  async settleBefore(accountId: string, about: (folder: FolderRow) => boolean): Promise<Set<MessageId>> {
+  async settleBefore(target: FolderRow, about: (folder: FolderRow) => boolean): Promise<{ back: Set<MessageId>; came: MessageId[] }> {
+    const accountId = target.account_id;
+    const before = new Set(this.ctx.messages.idsForFolder(target.id));
     const back = new Set<MessageId>();
     const watch = (folder: FolderRow, id: MessageId) => {
       if (folder.account_id === accountId && about(folder)) back.add(id);
@@ -538,7 +541,7 @@ export class ActionService implements PendingOpsApi {
     } finally {
       this.watchers.delete(watch);
     }
-    return back;
+    return { back, came: this.ctx.messages.idsForFolder(target.id).filter((id) => !before.has(id)) };
   }
 
   /**
@@ -835,7 +838,7 @@ export class ActionService implements PendingOpsApi {
     this.showCopies(op.p, touched);
     this.queue.remove(op);
     if (op.p.after !== undefined) this.ctx.messages.relocate(row.id, src.id, -row.id); // the one in front goes on
-    else this.placeAt(row, src, op.p.origUid, op.p.srcUv, removed, op.p.marks);
+    else this.placeBack(row, src, op.p.origUid, op.p.srcUv, removed, op.p.marks);
     this.showAgain(row);
   }
 
@@ -867,6 +870,12 @@ export class ActionService implements PendingOpsApi {
       removed.push(dup);
     }
     this.ctx.messages.relocate(row.id, folder.id, at);
+  }
+
+  /** The mail did not leave this folder: an Empty that waits must not take it for old mail. */
+  private placeBack(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[], marks?: MovePayload['marks']): void {
+    this.placeAt(row, folder, uid, uv, removed, marks);
+    if (!this.ctx.messages.row(row.id)) this.folderOps.emptyOnlyHidden(folder.account_id, folder.id);
   }
 
   /**
@@ -1127,7 +1136,10 @@ export class ActionService implements PendingOpsApi {
             this.cancelMove(row, op, touched, removed);
             this.markAgain(row, op.p);
             updated.push(row.id);
-          } else this.queue.remove(op);
+          } else {
+            this.queue.remove(op);
+            this.folderOps.emptyOnlyHidden(accountId, op.p.srcFolderId); // (the mail is still there, and has no row)
+          }
           continue;
         }
         // The mail may be in this folder on the server already: it has to come out again before the folder goes.
@@ -2103,7 +2115,7 @@ export class ActionService implements PendingOpsApi {
           this.queue.remove(next);
           if (behind) this.tell(behind, here);
           else if (found?.folder_id === src.id) {
-            this.placeAt(found, src, out.uid, srcUv, removed);
+            this.placeBack(found, src, out.uid, srcUv, removed);
             this.showAgain(found);
             updated.push(found.id);
           }
@@ -2134,8 +2146,7 @@ export class ActionService implements PendingOpsApi {
           continue;
         }
         if (out.why === 'flagged') this.ctx.messages.setFlagColumn([row.id], 'flag_flagged', true);
-        this.placeAt(row, src, out.uid, srcUv, removed, op.p.marks);
-        if (!this.ctx.messages.row(row.id)) this.folderOps.emptyOnlyHidden(accountId, src.id);
+        this.placeBack(row, src, out.uid, srcUv, removed, op.p.marks);
         this.markAgain(row, op.p);
         this.showAgain(row);
         updated.push(row.id);
@@ -2501,8 +2512,8 @@ export class ActionService implements PendingOpsApi {
     if (folder.role !== 'trash' && folder.role !== 'junk') {
       throw new AppException('INVALID_INPUT', 'Only Trash and Junk can be emptied.');
     }
-    const back = await this.settleBefore(folder.account_id, (f) => f.id === folderId);
-    const deleted = this.folderOps.emptyLocal(folder, back);
+    const { back, came } = await this.settleBefore(folder, (f) => f.id === folderId);
+    const deleted = this.folderOps.emptyLocal(folder, new Set([...back, ...came]));
     await this.flushAll(folder.account_id);
     const err = this.folderOps.takeError(folderId);
     if (err) throw new AppException(err.code, err.message, { retryable: false });

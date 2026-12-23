@@ -37,7 +37,8 @@ interface SendersState extends Filters {
 
   setFilters: (f: Partial<Filters>) => void;
   /** Read again what is on screen (senders changed). */
-  reload: () => Promise<void>;
+  /** `keep`: while the count runs, true leaves the rows that are on screen as they are. */
+  reload: (keep?: () => boolean) => Promise<void>;
   loadMore: () => Promise<void>;
   toggle: (row: SenderRow, on?: boolean) => void;
   /** Ticks every sender that fits the filters, but no person you write to. */
@@ -63,6 +64,8 @@ let seq = 0;
 let loadingMore = false;
 let following = false;
 let changedAgain = false;
+/** Reloads that still wait for their answer. */
+let reloading = 0;
 
 /**
  * The engine says senders changed: read again, one reload at a time. A reload of thousands of rows
@@ -83,6 +86,23 @@ export async function followChanges(): Promise<void> {
   } finally {
     following = false;
   }
+}
+
+/** How often the list is read again while the first count runs (ms). Changed by tests. */
+export const COUNT_POLL = { ms: 2500 };
+
+/**
+ * While the first count runs: reads the list again now and then, so that rows show as they are found. This is
+ * also what ends the counting state when the last `senders:progress` was not heard: only an answer of the list
+ * says that the count is over. Returns the stop.
+ */
+export function watchCount(keep: () => boolean): () => void {
+  const t = setInterval(() => {
+    // Not beside a next page: a new read would drop it, and with it "tick all".
+    if (useSenders.getState().counting && reloading === 0 && !following && !loadingMore)
+      void useSenders.getState().reload(keep);
+  }, COUNT_POLL.ms);
+  return () => clearInterval(t);
 }
 
 const reqOf = (s: Filters, cursor: string | null): SendersListReq => ({
@@ -129,15 +149,21 @@ export const useSenders = create<SendersState>((set, get) => ({
     void get().reload();
   },
 
-  async reload() {
+  async reload(keep) {
     const mine = ++seq;
     const want = Math.max(PAGE, get().loading ? 0 : get().rows.length);
+    reloading++;
     try {
       let rows: SenderRow[] = [];
       let cursor: string | null = null;
       for (;;) {
         const res: SendersListRes = await call('senders.list', reqOf(get(), cursor));
         if (mine !== seq) return;
+        // Asked at the first answer: pages that would be thrown away are not read.
+        if (res.counting && get().rows.length > 0 && keep?.()) {
+          set({ counting: res.counting, error: null });
+          return;
+        }
         rows = rows.concat(res.items);
         cursor = res.nextCursor;
         if (!cursor || rows.length >= want) {
@@ -157,6 +183,8 @@ export const useSenders = create<SendersState>((set, get) => ({
       }
     } catch (e) {
       if (mine === seq) set({ loading: false, error: asAppError(e).message });
+    } finally {
+      reloading--;
     }
   },
 

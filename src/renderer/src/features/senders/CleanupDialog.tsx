@@ -100,6 +100,15 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
   const info = useCounted<SenderUnsubscribe[]>(online ? address : null, () =>
     call('senders.unsubscribeInfo', { addresses: [address] }),
   );
+  // The first count also finds which mail has a way to unsubscribe: ask again when it ends.
+  const { retry: askAgain } = info;
+  useEffect(
+    () =>
+      window.api.on((e) => {
+        if (e.type === 'senders:progress' && e.done >= e.total) askAgain();
+      }),
+    [askAgain],
+  );
   const unsub = (info.data ?? []).filter((u) => !off.includes(u.accountId));
   const direct = unsub.filter((u) => directMethod(u));
   const pageOnly =

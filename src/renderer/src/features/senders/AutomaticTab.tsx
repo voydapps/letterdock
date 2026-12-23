@@ -13,8 +13,13 @@ export function AutomaticTab() {
   const list = useCounted<SenderChoice[]>(String(version), () => call('senderChoice.list'));
   const [find, setFind] = useState('');
   const [ask, setAsk] = useState<{ choice: SenderChoice; key: ChoiceKey } | null>(null);
+  // The end of the first count too: names come from what is counted.
   useEffect(
-    () => window.api.on((e) => e.type === 'senders:changed' && setVersion((v) => v + 1)),
+    () =>
+      window.api.on((e) => {
+        if (e.type === 'senders:changed' || (e.type === 'senders:progress' && e.done >= e.total))
+          setVersion((v) => v + 1);
+      }),
     [],
   );
 

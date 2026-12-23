@@ -21,7 +21,7 @@ import { cleanUpSender, useCleanup } from '../../store/cleanup';
 import { useUi } from '../../store/ui';
 import { toast, toastError } from '../../store/toasts';
 import { wordsOf } from './cleanupRun';
-import { followChanges, rememberScroll, useSenders } from './sendersStore';
+import { followChanges, rememberScroll, useSenders, watchCount } from './sendersStore';
 import { CHOICES, choiceKey, choiceShort, choiceValue, day, num, type ChoiceKey } from './words';
 
 const CHIPS: [SenderChip, string][] = [
@@ -85,14 +85,25 @@ export function SendersTabPanel() {
 
   // Load on the way in, and follow the engine while the page is open.
   useEffect(() => {
-    void useSenders.getState().reload();
-    return window.api.on((e) => {
+    const off = window.api.on((e) => {
       if (e.type === 'senders:progress') {
-        useSenders.setState({
-          counting: e.done < e.total ? { done: e.done, total: e.total } : null,
-        });
+        // The end is only asked for: "No senders yet" must come from a list read after it.
+        if (e.done >= e.total) void followChanges();
+        else useSenders.setState({ counting: { done: e.done, total: e.total } });
       } else if (e.type === 'senders:changed') void followChanges();
     });
+    void useSenders.getState().reload();
+    // Rows must not move under the mouse, under the keyboard or away from ticks while more are found.
+    const stop = watchCount(
+      () =>
+        useSenders.getState().ticked.size > 0 ||
+        (scroller.current?.scrollTop ?? 0) > 0 ||
+        !!box.current?.matches(':hover, :focus-within'),
+    );
+    return () => {
+      off();
+      stop();
+    };
   }, []);
 
   // "Find a sender": ask after a short pause in typing.

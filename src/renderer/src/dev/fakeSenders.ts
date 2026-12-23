@@ -253,6 +253,7 @@ export function fakeSenders(d: FakeSendersDeps) {
     told();
   }
 
+  /** As the engine does it: quiet at first, then `senders:progress` only, and no `senders:changed` at the end. */
   function startCounting(): void {
     const total = 48_000;
     counting = { done: 0, total };
@@ -261,10 +262,9 @@ export function fakeSenders(d: FakeSendersDeps) {
       const done = Math.min(total, counting.done + 3000);
       counting = done < total ? { done, total } : null;
       d.emit({ type: 'senders:progress', done, total });
-      d.emit({ type: 'senders:changed' });
       if (counting) setTimeout(step, 500);
     };
-    setTimeout(step, 500);
+    setTimeout(step, 3000);
   }
 
   function list(r: SendersListReq) {

@@ -186,6 +186,8 @@ describe('clean up, with a server', () => {
     h = await createHarness(server!, o);
     h.engine.start();
     await ready(acc.id);
+    // (Before that, this PC does not know that one is gone: the undo would say 3, and correct it later.)
+    await h.engine.sessions.get(acc.id).syncFolderById(h.engine.ctx.folders.rowByRole(acc.id, 'trash')!.id);
     expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 3, restored: 2, gone: 1, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One', 'Star']);

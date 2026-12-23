@@ -1950,7 +1950,9 @@ export class ActionService implements PendingOpsApi {
     this.undoStore.delete(token);
     const left = [...rec.entries];
     const keep = (entries: MoveEntry[]) => {
-      if (entries.length > 0) this.undoStore.set(token, { ...rec, entries });
+      // (A part that was sent already may have been refused in the meantime: `noteNotBack`.)
+      const refused = this.undoStore.get(token)?.entries ?? [];
+      if (entries.length > 0) this.undoStore.set(token, { ...rec, entries: [...refused, ...entries] });
     };
     let r: Awaited<ReturnType<ActionService['moveBack']>>;
     try {

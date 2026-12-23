@@ -1425,6 +1425,10 @@ describe('the server says "not now" to one change', () => {
     else await call('folders.rename', { folderId: id, newName: 'Projects' });
     await waitFor('all of it is done', () => count() === 0, 5000);
     expect([exists('Projects'), exists('Fresh'), exists('Other'), conflicts()]).toEqual([how !== 'deleted', false, true, []]);
+    // The folder in it stays, under its old name.
+    expect(exists('Projects/Sub')).toBe(true);
+    const paths = h!.engine.ctx.folders.rowsForAccount(acc).map((f) => f.path);
+    expect(paths.filter((p) => /^(Projects|Fresh)/.test(p)).sort()).toEqual([...(how === 'deleted' ? [] : ['Projects']), 'Projects/Sub']);
   });
 
   it('a folder that was made since is about the old name: the rename stays in front', async () => {

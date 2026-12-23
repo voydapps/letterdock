@@ -256,7 +256,7 @@ export class AccountService {
       try {
         await this.ctx.secrets.set(cur.id, { password: newPassword });
       } catch (e) {
-        await this.sessions.restart(cur.id);
+        await this.sessions.restart(cur.id, false); // goes on with the old password
         throw e;
       }
     }

@@ -155,8 +155,8 @@ describe('a refused password', () => {
       await settle(25);
       await waitFor('idle', () => inside(acc.id).attemptRunning === 0);
     }
-    // 13 minutes of pressing: at most 4 refused logins per 15 minutes, all reasons together.
-    expect(server.loginCount() - (logins - 2)).toBe(4);
+    // 13 minutes of pressing: 3 refused logins. The 4th place at this server is for other accounts.
+    expect(server.loginCount() - (logins - 2)).toBe(3);
     expect(status(acc.id).state).toBe('auth_failed');
   });
 
@@ -700,8 +700,8 @@ describe('a server that does not answer', () => {
       clock.advance(35 * SEC);
       await settle(20);
     }
-    // 11 minutes. Two refusals before, so two more places: an answer we did not wait for counts too.
-    expect(hold.held()).toBe(2);
+    // 11 minutes. Two refusals before, so one more place: an answer we did not wait for counts too.
+    expect(hold.held()).toBe(1);
     expect(status(acc.id).state).toBe('auth_failed');
   });
 
@@ -825,6 +825,60 @@ describe('limits for refused logins', () => {
     }
     await waitFor('others online', () => accs.slice(1).every((a) => isUp(a.id)));
     expect(status(accs[0]!.id).state).toBe('auth_failed');
+  });
+});
+
+describe('an account that works, next to one with a refused password', () => {
+  /** Fetches new mail over a new work connection, and reconnects when its main connection drops. */
+  async function stillWorks(acc: Account) {
+    const count = h.inboxMessages(acc.id).length;
+    inside(acc.id).pool!.dropIdle();
+    server.deliver('INBOX', { raw: rawMessage({ subject: 'New for the good account' }) });
+    await waitFor('fetched', () => {
+      clock.advance(100);
+      return h.inboxMessages(acc.id).length === count + 1;
+    });
+    await settled(acc.id);
+    const old = inside(acc.id).idleClient as unknown as { close(): void };
+    old.close();
+    await waitFor('lost', () => status(acc.id).state === 'retrying');
+    clock.advance(1 * SEC);
+    await settled(acc.id);
+    expect(inside(acc.id).idleClient).not.toBe(old);
+  }
+
+  it('goes on although the user presses Sync now many times', async () => {
+    await boot();
+    const good = await upAndIdle({ email: 'good@example.com' });
+    const bad = await upAndIdle({ email: 'bad@example.com' });
+    h.secrets.set(bad.id, 'wrong');
+    (inside(bad.id).idleClient as unknown as { close(): void }).close();
+    await waitFor('lost', () => status(bad.id).state === 'retrying');
+    for (const wait of [1, 5]) {
+      clock.advance(wait * SEC);
+      await waitFor('answer', () => inside(bad.id).attemptRunning === 0);
+    }
+    expect(status(bad.id).state).toBe('auth_failed');
+    for (let i = 0; i < 6; i++) {
+      await h.engine.handle('sync.all', undefined);
+      clock.advance(31 * SEC);
+      await waitFor('answer', () => inside(bad.id).attemptRunning === 0);
+    }
+    await settled(good.id);
+    await stillWorks(good);
+  });
+
+  it('goes on although wrong passwords were typed in a dialog', async () => {
+    await boot();
+    const good = await upAndIdle({ email: 'good@example.com' });
+    for (let i = 0; i < 6; i++) {
+      await expect(h.addAccount({ email: 'new@example.com', password: 'typo' })).rejects.toMatchObject({
+        appError: { code: 'AUTH_FAILED' },
+      });
+    }
+    await stillWorks(good);
+    const added = await h.addAccount({ email: 'new@example.com' });
+    await settled(added.id);
   });
 });
 

@@ -48,8 +48,16 @@ export class LoginBudget {
     this.changed();
   }
 
-  add(): void {
+  private add(): void {
     this.recent().push(this.now());
+  }
+
+  /**
+   * A password that the user typed in a dialog was refused. It counts, but never takes the last place:
+   * typing mistakes must not keep accounts that work from signing in.
+   */
+  addTyped(): void {
+    if (this.recent().length < this.max - 1) this.add();
   }
 
   clear(): void {

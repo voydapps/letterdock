@@ -130,10 +130,10 @@ export class SessionManager {
     this.ensure(a);
   }
 
-  /** Connect again with credentials that were just accepted (new password, Microsoft sign-in). */
-  async restart(accountId: string): Promise<void> {
+  /** Connect again. `verified`: with credentials that were just accepted (new password, Microsoft sign-in). */
+  async restart(accountId: string, verified = true): Promise<void> {
     const a = this.ctx.accounts.get(accountId);
-    if (a) await this.applyUpdate(a, true);
+    if (a) await this.applyUpdate(a, verified);
   }
 
   async remove(accountId: string): Promise<void> {
@@ -146,7 +146,7 @@ export class SessionManager {
 
   /** A password the user typed was refused (add account, new password): the server counted that too. */
   noteRefusedTest(host: string): void {
-    this.shared.hosts.for(host).add();
+    this.shared.hosts.for(host).addTyped();
   }
 
   statuses(): AccountStatus[] {

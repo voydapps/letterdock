@@ -430,13 +430,13 @@ export class AccountSession {
 
   /**
    * How many refusals a login of this kind may find in the budgets. Queued jobs run in parallel: they
-   * leave places for the second try and for the user. An account whose password is in doubt leaves
-   * the last place at the server to the accounts that work.
+   * leave places for the second try and for the user. An account whose password is in doubt never
+   * takes the last place at the server, also not for Retry: the accounts that work need it.
    */
   private limits(by: LoginBy, host: LoginBudget): { own: number; host: number } {
     return {
       own: by === 'work' ? Math.max(1, this.budget.max - 2) : this.budget.max,
-      host: by !== 'user' && this.lastRefusal ? Math.max(1, host.max - 1) : host.max,
+      host: this.lastRefusal ? Math.max(1, host.max - 1) : host.max,
     };
   }
 

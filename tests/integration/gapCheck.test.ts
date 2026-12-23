@@ -115,6 +115,10 @@ describe('after the update', () => {
     await quiet(600);
     expect(checks()).toEqual([]);
     expect(h.eventsOfType('mail:found')).toEqual([]);
+    // The rule itself works: new mail is sorted.
+    imap!.deliver('INBOX', seed('E'));
+    await waitFor('the rule', () => row('E')?.folder_id === h.folderByRole(acc, 'trash').id, 15_000);
+    expect(subjects()).toEqual(['A', 'B', 'C', 'D']);
   });
 
   it('nothing is missing: every folder is in the log, and the app says nothing', async () => {
@@ -145,21 +149,25 @@ describe('after the update', () => {
     await allChecked();
   });
 
-  it('mail that was moved here and not on the server yet does not come back', async () => {
-    await boot({ inbox: [seed('A', 5), seed('B')], folders: { Projects: [] } });
+  it('nothing is compared while a move waits: the moved mail does not come back, and the missing one does later', async () => {
+    await boot({ inbox: [seed('A', 5), seed('B', 3), seed('C')], folders: { Projects: [] } });
     const held = imap!.holdCommands(['UID MOVE', 'UID COPY']);
-    await restart('', { gapCheckDelayMs: 1 });
+    await restart(lose('C'), { gapCheckDelayMs: 1500 });
     const to = h.folderByPath(acc, 'Projects').id;
     await call('messages.apply', { messageIds: [row('A')!.id], action: { type: 'move', destFolderId: to } });
     await waitFor('waits at the server', () => held.held() > 0);
-    await quiet(500);
+    expect(checks()).toEqual([]); // the check is still to come
+    await quiet(2500);
     expect(subjects()).toEqual(['B']);
+    expect(checks()).toEqual([]);
     held.release();
+    imap!.allowCommands();
     await h.engine.actions.drain();
-    await quiet(300);
-    expect(subjects()).toEqual(['B']);
+    await call('accounts.reconnect', { accountId: acc }); // (else it looks again in two minutes)
+    await waitFor('the missing mail', () => subjects().includes('C'), 20_000);
+    await allChecked();
+    expect(subjects()).toEqual(['B', 'C']);
     expect(subjects(to)).toEqual(['A']);
-    expect(h.eventsOfType('mail:found')).toEqual([]);
   });
 });
 

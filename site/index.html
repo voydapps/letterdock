@@ -51,7 +51,7 @@
       "description": "A free, open-source email client for Windows with unlimited accounts. Your mail stays on your PC.",
       "applicationCategory": "CommunicationApplication",
       "operatingSystem": "Windows 10, Windows 11",
-      "softwareVersion": "0.7.0",
+      "softwareVersion": "0.8.0",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
       "license": "https://github.com/voydapps/letterdock/blob/main/LICENSE",
@@ -110,7 +110,7 @@
     </div>
     <p class="small">Free and open source (MIT) · Windows 10 and 11, 64-bit · about 100 MB</p>
     <p class="small">Not sure it is safe? <a href="#install">See how to install</a>. If the download does not start, <a href="https://github.com/voydapps/letterdock/releases/latest">open the download page</a>.</p>
-    <p class="whatsnew"><!-- whatsnew:start --><span class="chip">New in 0.7.0</span> Finds emails it missed before, sends each email once, and repairs itself.<!-- whatsnew:end --> <a href="changelog.html">See what changed</a></p>
+    <p class="whatsnew"><!-- whatsnew:start --><span class="chip">New in 0.8.0</span> Clean up a sender in one go, select a whole folder, and undo what you did.<!-- whatsnew:end --> <a href="changelog.html">See what changed</a></p>
     <div class="hero-shot">
       <a class="zoom" href="screenshots/full/hero-light.png" aria-label="Enlarge screenshot: Unified inbox"><picture>
         <source data-t="dark" data-m="(max-width: 600px)" media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="screenshots/hero-mobile-dark.webp" type="image/webp">
@@ -440,6 +440,7 @@
       <details><summary>Where is my mail stored?</summary><div class="ans"><p>On your PC only. Your mail also stays on your provider&rsquo;s server, as always. Removing an account in Letterdock does not delete mail on the server. Letterdock also keeps small backups on your PC of things like your accounts (without passwords), rules, contacts and draft texts. It can repair a damaged mail database.</p></div></details>
       <details><summary>Does Letterdock work without internet?</summary><div class="ans"><p>Yes, for mail you already have. New mail downloads in the background, so your mail opens at once. You can read, search and write replies with no internet. Replies wait in the outbox and go out when you are back online. Send later needs the app to be running.</p></div></details>
       <details><summary>Can Letterdock open .eml files? And .msg?</summary><div class="ans"><p>Yes for .eml. Double-click a saved message, use Open with, drag it onto Letterdock, or press Ctrl+O. Letterdock shows up in Windows Default apps for .eml, but it never makes itself the default. .msg files (from Outlook) are not supported.</p></div></details>
+      <details><summary>How do I delete all mail from one sender?</summary><div class="ans"><p>Open a message from that sender and choose &lsquo;Clean up this sender&rsquo;, or open the Senders page. Letterdock shows how many messages will go to Trash before it starts. Flagged, pinned and snoozed messages stay. You can undo it from History for 30 days, as long as the messages are still in Trash. Some mail providers empty Trash earlier.</p></div></details>
       <details><summary>Does Letterdock block email trackers?</summary><div class="ans"><p>Pictures are blocked until you allow them. When you allow them, Letterdock still keeps known tracking pictures blocked and tells you when a message had some. It cannot find every tracker, so keep pictures off for senders you do not know.</p></div></details>
       <details><summary>Why does Gmail need an app password?</summary><div class="ans"><p>Google does not allow normal passwords in desktop apps. An app password is a separate 16-letter code just for Letterdock. You can delete it any time in your Google account.</p></div></details>
       <details><summary>Can I use my Outlook or Hotmail account?</summary><div class="ans"><p>&lsquo;Sign in with Microsoft&rsquo; is coming. We will announce it on <a href="https://github.com/voydapps/letterdock/releases">GitHub releases</a>.</p></div></details>

@@ -9,7 +9,7 @@ import { verifyContrast, type RenderPlan } from '../../lib/emailTheme';
 import { QUOTE_TOGGLE_ATTR, setQuoteOpen } from '../../lib/quotes';
 import { reportActionError } from '../../store/toasts';
 import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
-import { fittingZoom } from '../../lib/frameFit';
+import { fittingZoom } from '../../lib/fittingZoom';
 import { activePreset, useApp } from '../../store/app';
 import { releaseAutoOpen } from '../../lib/autoOpen';
 

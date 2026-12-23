@@ -1,6 +1,6 @@
 // "Text size in mails" never adds sideways scrolling (0.9).
 import { describe, expect, it } from 'vitest';
-import { fittingZoom } from '../../src/renderer/src/lib/frameFit';
+import { fittingZoom } from '../../src/renderer/src/lib/fittingZoom';
 
 describe('fittingZoom', () => {
   const largest = 20 / 14;

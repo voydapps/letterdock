@@ -7,7 +7,7 @@ import { withoutLeaving } from './leaving';
 import { fillSnippets } from './snippets';
 import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
 import { fetchEach, fetchWary, isRefusal, Tries } from './badMail';
-import { noteGaps, wantMail } from './gapCheck';
+import { leftForAge, noteGaps, wantMail } from './gapCheck';
 import { dropWaits, dueWaits, MAX_WAITS, noteArrived, noteWaits, stuckFor } from './newMail';
 import { checkStoredRows, joinTwins, syncedRange } from './rowCheck';
 import {
@@ -482,7 +482,10 @@ function tellChanges(ctx: EngineContext, folder: FolderRow, { added, updated, re
   }
 }
 
-/** Fetch the next page of older messages (sync.loadOlder). */
+/**
+ * Fetch the next page of older messages (sync.loadOlder). Mostly they have lower UIDs than what is here. But mail that
+ * was copied or imported into the folder has a high UID and an old date, so the first sync left it out: it comes first.
+ */
 export async function loadOlder(
   ctx: EngineContext,
   client: ImapFlow,
@@ -495,7 +498,7 @@ export async function loadOlder(
   // No cursors yet: the first sync of this folder has not finished. Nothing is known about "older"
   // then, so do not touch the cursors and do not claim that the start of the mailbox is reached.
   if (oldest === null && !state.historyComplete) return { fetched: 0, reachedStart: false };
-  if (state.historyComplete || oldest === null || oldest <= 1) {
+  if (state.historyComplete || oldest === null) {
     ctx.folders.saveSyncState(folderId, { historyComplete: true });
     return { fetched: 0, reachedStart: true };
   }
@@ -504,7 +507,11 @@ export async function loadOlder(
     // Folder changed under us; a normal sync will purge and restart.
     return { fetched: 0, reachedStart: false };
   }
-  const older = answered(await client.search({ uid: `1:${oldest - 1}` }, { uid: true }));
+  // (Asked before the server answers: mail that is moved or deleted here meanwhile is not missing.)
+  const left = leftForAge(ctx, folder, oldest);
+  const to = left ? folder.uidnext! - 1 : oldest - 1;
+  const server = to >= 1 && mb.exists > 0 ? answered(await client.search({ uid: `1:${to}` }, { uid: true })) : [];
+  const older = [...server.filter((u) => u < oldest), ...(left?.(server) ?? [])];
   const picks = pickInitialUids(older, OLDER_PAGE);
   let fetched = 0;
   const tries = new Tries(ctx, client, folder.id, 'older');
@@ -528,7 +535,7 @@ export async function loadOlder(
   tries.clear();
   const reachedStart = picks.length >= older.length;
   ctx.folders.saveSyncState(folderId, {
-    oldestSyncedUid: picks.length > 0 ? Math.min(...picks) : 1,
+    oldestSyncedUid: picks.length > 0 ? Math.min(oldest, ...picks) : 1,
     historyComplete: reachedStart,
   });
   ctx.folders.recomputeCounts(folderId);

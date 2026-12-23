@@ -95,7 +95,7 @@ export class MessageService {
 
   canLoadOlder(scope: ListScope): boolean {
     const base =
-      'uidvalidity IS NOT NULL AND history_complete = 0 AND oldest_synced_uid > 1 AND selectable = 1';
+      'uidvalidity IS NOT NULL AND history_complete = 0 AND oldest_synced_uid IS NOT NULL AND selectable = 1';
     let sql: string;
     let arg: unknown[] = [];
     switch (scope.kind) {

@@ -261,31 +261,36 @@ function wireLog(server: HoodiecrowServer): () => string {
   const KEEP = 150;
   const start = Date.now();
   const names = new WeakMap<HoodiecrowConnection, string>();
-  const lines: string[] = [];
+  // Only kept here; made into text when a report is asked for.
+  const lines: { at: number; name: string; dir: '>' | '<'; l: { tag?: string; command?: string; attributes?: unknown } }[] = [];
   let conns = 0;
-  const note = (c: HoodiecrowConnection, text: string) => {
+  const note = (c: HoodiecrowConnection, dir: '>' | '<', l: (typeof lines)[number]['l']) => {
     let name = names.get(c);
     if (!name) names.set(c, (name = `c${++conns}`));
-    lines.push(`  ${String(Date.now() - start).padStart(6)} ${name} ${text.slice(0, 200)}`);
+    lines.push({ at: Date.now() - start, name, dir, l });
     if (lines.length > KEEP) lines.shift();
   };
   const values = (a: unknown): string =>
     Array.isArray(a) ? a.map(values).join(' ') : String((a as { value?: unknown } | null)?.value ?? (typeof a === 'object' ? '' : a)).slice(0, 60);
-  server.commandChecks.push((c, parsed) => {
+  const text = ({ at, name, dir, l }: (typeof lines)[number]) => {
     // (No arguments of a login, and no text of a mail.)
-    note(c, `> ${parsed.tag} ${parsed.command} ${/^(AUTH|LOGIN)/i.test(parsed.command ?? '') ? '' : parsed.attributes ? values(parsed.attributes) : ''}`);
+    const rest = l.attributes && !/^(AUTH|LOGIN)/i.test(l.command ?? '') ? values(l.attributes) : '';
+    return `  ${String(at).padStart(6)} ${name} ${dir} ${l.tag} ${l.command ?? ''} ${rest}`.slice(0, 220);
+  };
+  server.commandChecks.push((c, parsed) => {
+    note(c, '>', parsed);
     return undefined;
   });
   server.outputHandlers.push((c, response) => {
     const r = response as { tag?: string; command?: string; attributes?: unknown };
     if (r.tag === '*' && /^(OK|FLAGS|LIST|CAPABILITY)$/.test(r.command ?? '')) return; // the same every time
-    note(c, `< ${r.tag} ${r.command ?? ''} ${values(r.attributes)}`);
+    note(c, '<', r);
   });
   return () => {
     const boxes = Object.entries(server.folderCache)
       .filter(([, m]) => m.messages?.length)
       .map(([path, m]) => `  ${path}: ${m.messages.map((x) => `${x.uid} ${/^Message-ID:\s*(\S+)/im.exec(String(x.raw))?.[1] ?? '-'}`).join(', ')}`);
-    return ['IMAP server, mail:', ...boxes, `IMAP server, last ${lines.length} lines of ${server.connections.size} open connections:`, ...lines].join('\n');
+    return ['IMAP server, mail:', ...boxes, `IMAP server, last ${lines.length} lines of ${server.connections.size} open connections:`, ...lines.map(text)].join('\n');
   };
 }
 

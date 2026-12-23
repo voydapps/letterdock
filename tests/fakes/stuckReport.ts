@@ -1,6 +1,6 @@
 // When a test is about to run into its time limit, print what it is waiting for: the open `waitFor`s and
 // other steps by name, the state of every engine and the last lines of every IMAP connection. Vitest itself
-// only says "Test timed out". Costs nothing while tests pass (a few strings in memory).
+// only says "Test timed out". Nothing is made into text before a report is needed.
 import { clearTimeout as clearReal, setTimeout as setReal } from 'node:timers';
 
 interface Step {

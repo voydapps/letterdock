@@ -601,3 +601,256 @@ describe('stop and start in quick succession', () => {
     await waitFor('closed', () => server.connectionCount() === 0);
   });
 });
+
+/** A server that takes the connection but does not answer the login (or another command). */
+const silent = (command = 'AUTHENTICATE PLAIN') => server.holdCommands([command]);
+const LOCKED = { text: 'Too many failed login attempts, account locked' };
+
+async function lostWithSilentServer(command?: string) {
+  const acc = await upAndIdle();
+  const hold = silent(command);
+  server.dropConnections();
+  await waitFor('lost', () => status(acc.id).state === 'retrying');
+  clock.advance(1 * SEC);
+  await waitFor('asked', () => hold.held() === 1);
+  return { acc, hold };
+}
+
+describe('a server that does not answer', () => {
+  it.each(['AUTHENTICATE PLAIN', 'EXAMINE'])('%s: the attempt ends after 40 seconds and a new one starts', async (command) => {
+    await boot();
+    const { acc, hold } = await lostWithSilentServer(command);
+    clock.advance(39 * SEC);
+    await settle(50);
+    expect(inside(acc.id).attemptRunning).not.toBe(0);
+    clock.advance(1 * SEC);
+    await waitFor('given up', () => inside(acc.id).attemptRunning === 0);
+    expect(status(acc.id)).toMatchObject({ state: 'retrying', error: { code: 'TIMEOUT' } });
+    await waitFor('closed', () => server.connectionCount() === 0);
+    hold.release();
+    clock.advance(status(acc.id).nextRetryAt! - clock.now());
+    await waitFor('online', () => isUp(acc.id));
+  });
+
+  it.each([
+    ['resume', () => h.engine.handle('scheduled.recheck', { reason: 'resume' })],
+    ['network', () => h.engine.handle('system.networkChanged', { online: true })],
+    ['Retry', () => h.engine.handle('sync.all', undefined)],
+  ])('%s gives up an attempt older than 15 seconds, not a young one', async (_n, trigger) => {
+    await boot();
+    const { acc, hold } = await lostWithSilentServer();
+    const first = inside(acc.id).attemptRunning;
+    clock.advance(10 * SEC);
+    await trigger();
+    expect(inside(acc.id).attemptRunning).toBe(first);
+    clock.advance(6 * SEC);
+    await trigger();
+    expect(inside(acc.id).attemptRunning).not.toBe(first);
+    await waitFor('second login', () => hold.held() === 2);
+    await waitFor('first closed', () => server.connectionCount() === 1);
+    hold.release();
+    await settled(acc.id);
+  });
+
+  it('new mail does not wait for a dead work connection', async () => {
+    await boot();
+    const acc = await upAndIdle();
+    const idle = inside(acc.id).idleClient;
+    inside(acc.id).pool!.dropIdle();
+    const hold = silent();
+    server.deliver('INBOX', { raw: rawMessage({ subject: 'Second' }) });
+    await waitFor('login', () => {
+      if (hold.held() === 0) clock.advance(100);
+      return hold.held() === 1;
+    });
+    clock.advance(40 * SEC);
+    await waitFor('job ended', () => inside(acc.id).activeSyncs === 0);
+    expect(status(acc.id).state).toBe('online');
+    hold.release();
+    clock.advance(5 * SEC);
+    await waitFor('fetched', () => h.inboxMessages(acc.id).length === 2);
+    expect(inside(acc.id).idleClient).toBe(idle);
+  });
+
+  it('Sync now replaces a work login that hangs', async () => {
+    await boot();
+    const acc = await upAndIdle();
+    inside(acc.id).pool!.dropIdle();
+    const hold = silent();
+    server.deliver('INBOX', { raw: rawMessage({ subject: 'Second' }) });
+    await waitFor('login', () => {
+      if (hold.held() === 0) clock.advance(100);
+      return hold.held() === 1;
+    });
+    clock.advance(16 * SEC);
+    server.allowCommands();
+    await h.engine.handle('sync.account', { accountId: acc.id });
+    await waitFor('fetched', () => {
+      clock.advance(1);
+      return h.inboxMessages(acc.id).length === 2;
+    });
+  });
+
+  it('giving up attempts does not get around the limit when the password is in doubt', async () => {
+    await boot();
+    const { acc } = await parked();
+    const hold = silent();
+    for (let i = 0; i < 20; i++) {
+      await h.engine.handle('sync.all', undefined);
+      clock.advance(35 * SEC);
+      await settle(20);
+    }
+    // 11 minutes. Two refusals before, so two more places: an answer we did not wait for counts too.
+    expect(hold.held()).toBe(2);
+    expect(status(acc.id).state).toBe('auth_failed');
+  });
+
+  it('offline / online flips while the INBOX opens leave no connection behind', async () => {
+    await boot();
+    const acc = await upAndIdle();
+    const hold = silent('EXAMINE');
+    for (let i = 1; i <= 5; i++) {
+      await h.engine.sessions.setOnline(false);
+      await h.engine.sessions.setOnline(true);
+      await waitFor('opening INBOX', () => hold.held() === i);
+    }
+    await waitFor('one connection', () => server.connectionCount() === 1);
+    hold.release();
+    await settled(acc.id);
+  });
+});
+
+describe('limits for refused logins', () => {
+  it('a lock of 15 minutes is respected by unlock, resume and network events', async () => {
+    await boot();
+    const acc = await upAndIdle();
+    server.onLogin(() => LOCKED);
+    const before = server.loginCount();
+    server.dropConnections();
+    await waitFor('lost', () => status(acc.id).state === 'retrying');
+    clock.advance(1 * SEC);
+    await answered(acc.id, before + 1);
+    for (let i = 0; i < 14; i++) {
+      clock.advance(1 * MIN);
+      await h.engine.handle('scheduled.recheck', { reason: i % 2 ? 'unlock' : 'resume' });
+      await h.engine.handle('system.networkChanged', { online: false });
+      await h.engine.handle('system.networkChanged', { online: true });
+      await settle(40); // time for a login, if one was started
+    }
+    await settle();
+    expect(server.loginCount()).toBe(before + 1);
+    clock.advance(1 * MIN);
+    await answered(acc.id, before + 2);
+    // The user may try sooner, but not within seconds.
+    await h.engine.handle('sync.all', undefined);
+    clock.advance(4 * MIN);
+    await settle(50);
+    expect(server.loginCount()).toBe(before + 2);
+    server.onLogin(() => null);
+    clock.advance(1 * MIN);
+    await waitFor('online', () => isUp(acc.id));
+  });
+
+  it('a clock that is set back does not block anything for hours', async () => {
+    await boot();
+    const { acc, logins } = await parked();
+    clock.setBack(3 * 60 * MIN);
+    await h.engine.handle('sync.all', undefined);
+    clock.advance(30 * SEC);
+    await answered(acc.id, logins + 1);
+    server.onLogin(() => null);
+    clock.advance(15 * MIN);
+    await settled(acc.id);
+    // The Inbox poll goes on as well.
+    clock.setBack(3 * 60 * MIN);
+    clock.advance(30 * SEC); // the next look at the clock
+    const last = status(acc.id).lastSyncAt!;
+    clock.advance(10 * MIN);
+    await waitFor('polled', () => status(acc.id).lastSyncAt !== last);
+  });
+
+  it('parallel work logins and the second try stay below the limit', async () => {
+    await boot({ settings: { maxWorkConnectionsPerAccount: 4 } });
+    const acc = await upAndIdle();
+    inside(acc.id).pool!.dropIdle();
+    server.onLogin(() => GMAIL_NO);
+    const before = server.loginCount();
+    const session = h.engine.sessions.get(acc.id);
+    const jobs = await Promise.allSettled([1, 2, 3, 4, 5, 6].map(() => session.run('user', (c) => c.noop())));
+    expect(jobs.every((j) => j.status === 'rejected')).toBe(true);
+    expect(server.loginCount() - before).toBeLessThanOrEqual(2);
+    clock.advance(5 * SEC);
+    await waitFor('asked', () => status(acc.id).state === 'auth_failed');
+    for (let i = 0; i < 8; i++) {
+      await h.engine.handle('sync.all', undefined);
+      clock.advance(1 * MIN);
+      await settle(20);
+    }
+    expect(server.loginCount() - before).toBeLessThanOrEqual(4);
+  });
+
+  it('accounts on one server share the limit, and one that works keeps its place', async () => {
+    await boot();
+    const mails = ['a', 'b', 'c', 'd', 'e', 'f'].map((x) => `${x}@example.com`);
+    const accs: Account[] = [];
+    for (const email of mails) accs.push(await upAndIdle({ email }));
+    // Everybody is refused at once.
+    server.onLogin(() => GMAIL_NO);
+    const before = server.loginCount();
+    server.dropConnections();
+    await waitFor('lost', () => accs.every((a) => status(a.id).state === 'retrying'));
+    // Every login gets its answer before the clock moves on (it would look like a dead connection).
+    const quiet = () => waitFor('answers', () => accs.every((a) => inside(a.id).attemptRunning === 0));
+    for (let i = 0; i < 28; i++) {
+      clock.advance(30 * SEC);
+      await h.engine.handle('scheduled.recheck', { reason: 'unlock' });
+      await quiet();
+    }
+    expect(server.loginCount() - before).toBeLessThanOrEqual(4); // 14 minutes, 6 accounts
+    server.onLogin(() => null);
+    for (let i = 0; i < 8; i++) {
+      clock.advance(5 * MIN);
+      await quiet();
+    }
+    await waitFor('all online', () => accs.every((a) => isUp(a.id)));
+
+    // One account has a wrong password now: the others still reconnect at once.
+    clock.advance(20 * MIN);
+    h.secrets.set(accs[0]!.id, 'wrong');
+    server.dropConnections();
+    await waitFor('lost', () => status(accs[0]!.id).state === 'retrying');
+    for (let i = 0; i < 40; i++) {
+      clock.advance(1 * SEC);
+      await quiet();
+    }
+    await waitFor('others online', () => accs.slice(1).every((a) => isUp(a.id)));
+    expect(status(accs[0]!.id).state).toBe('auth_failed');
+  });
+});
+
+describe('closing the app', () => {
+  it('the engine shutdown ends a login without an answer, every connection and every timer', async () => {
+    await boot();
+    const ok = await upAndIdle();
+    const waits = await upAndIdle({ email: 'b@example.com' });
+    const session = inside(waits.id) as unknown as { idleClient: { close(): void } };
+    const hold = silent();
+    session.idleClient.close();
+    await waitFor('lost', () => status(waits.id).state === 'retrying');
+    clock.advance(1 * SEC);
+    await waitFor('login hangs', () => hold.held() === 1);
+    expect(isUp(ok.id)).toBe(true);
+    const t0 = Date.now();
+    await h.engine.shutdown(3000);
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(clock.waiting).toBe(0);
+    await waitFor('closed', () => server.connectionCount() === 0);
+    // An event that comes in late starts nothing.
+    await h.engine.sessions.setOnline(true);
+    h.engine.sessions.retryNow('user');
+    await settle();
+    expect(clock.waiting).toBe(0);
+    expect(server.connectionCount()).toBe(0);
+    expect(logged('closing with work in progress')).toEqual([]);
+  });
+});

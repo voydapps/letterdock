@@ -51,8 +51,18 @@ export interface ConnTimings {
    */
   authGapMs: { auto: number; user: number };
   busyGapMs: { auto: number; user: number };
-  /** At most `max` refused logins per `ms`, for all reasons together. */
-  authBudget: { max: number; ms: number };
+  /**
+   * Refused logins per `ms`, for all reasons together: per account, per server (all accounts on it
+   * share our IP address), and per server of a big provider (those count per account).
+   */
+  authBudget: { max: number; ms: number; maxPerHost: number; maxPerBigProvider: number };
+  /** When the second try after a first refusal is further away than this, the user is asked at once. */
+  confirmMaxMs: number;
+
+  /** A connection must be signed in, with the INBOX open, within this time. */
+  loginTimeoutMs: number;
+  /** Resume, network return, Retry: a connection attempt older than this is given up for a new one. */
+  staleAttemptMs: number;
 
   /** After sleep: an IDLE connection that does not answer within this time is replaced. */
   aliveTimeoutMs: number;
@@ -81,9 +91,12 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   authRetryMs: [15 * MIN, 60 * MIN],
   authGapMs: { auto: 5 * MIN, user: 30 * SEC },
   busyGapMs: { auto: 30 * SEC, user: 5 * SEC },
-  authBudget: { max: 4, ms: 15 * MIN },
+  authBudget: { max: 4, ms: 15 * MIN, maxPerHost: 4, maxPerBigProvider: 20 },
+  confirmMaxMs: MIN,
+  loginTimeoutMs: 40 * SEC,
+  staleAttemptMs: 15 * SEC,
   aliveTimeoutMs: 10 * SEC,
-  recheckMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN],
+  recheckMs: [5 * SEC, 30 * SEC, MIN, 2 * MIN, 5 * MIN],
   staggerMs: 200,
   jitterMs: 300,
 };

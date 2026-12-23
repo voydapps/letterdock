@@ -19,7 +19,7 @@ import type { Credential } from '../../shared/internal';
 import { createImapClient } from '../imap/connectionPool';
 import { pruneToWindow, setWidenPending } from '../imap/history';
 import { createSmtpTransport } from '../smtp/transport';
-import { mapNetworkError } from '../imap/errors';
+import { classifyLoginError, mapNetworkError } from '../imap/errors';
 import type { SessionManager } from '../imap/sessionManager';
 import { defaultBadge } from '../db/repos/accountRepo';
 import { discoverConfig, isValidEmail, type DiscoverDeps } from './autodiscover';
@@ -141,6 +141,8 @@ export class AccountService {
       await client.list({ listOnly: true });
       return { ok: true };
     } catch (e) {
+      const no = classifyLoginError(e);
+      if (no && (no.kind === 'refused' || no.locked)) this.sessions.noteRefusedTest(endpoint.host);
       return { ok: false, error: mapNetworkError(e, 'imap') };
     } finally {
       try {
@@ -281,7 +283,7 @@ export class AccountService {
       this.ctx.hub.changed({ folderIds: inbox ? [inbox.id] : [] });
       this.ctx.hub.touchCounts();
     }
-    if (connectionChanged) await this.sessions.applyUpdate(next);
+    if (connectionChanged) await this.sessions.applyUpdate(next, newPassword !== null);
     else if (days) {
       this.sessions.updateAccount(next);
       if (next.syncDays > cur.syncDays && this.sessions.has(next.id)) {

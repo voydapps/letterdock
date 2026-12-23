@@ -18,7 +18,6 @@ import type { AppError, FolderId, FolderRole, MessageId } from '../../shared/ipc
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
-import { isTransientRefusal } from '../imap/errors';
 import { knownUids, uidsOf } from '../imap/gapCheck';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
@@ -370,9 +369,9 @@ export class FolderOps {
       }
     } catch (e) {
       const err = toAppError(e);
-      // (imapflow throws when a folder command is refused, also for a passing reason: "[INUSE] ...".)
-      const code = /^\[(\w+)\]/.exec(err.details ?? '')?.[1];
-      const notNow = err.code === 'SERVER_REJECTED' && isTransientRefusal({ code, text: err.details });
+      // imapflow throws when a folder command is refused, also for a passing reason. Only the codes that say so count:
+      // "too many folders" does not pass, and it would hold up everything.
+      const notNow = err.code === 'SERVER_REJECTED' && /^\[(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG)\]/i.test(err.details ?? '');
       return this.failed(accountId, op, notNow ? { ...err, retryable: true } : err);
     }
   }

@@ -941,6 +941,19 @@ describe('the server says "not now" to one change', () => {
     expect([on('INBOX'), on('Fresh'), conflicts()]).toEqual([[], ['One'], []]);
   });
 
+  it.each(['LIMIT', 'CONTACTADMIN'])('a folder that the server will never make ([%s]) does not hold up the rest for good', async (code) => {
+    await boot({ inbox: [mail('Two')] });
+    server!.rejectNext(['CREATE'], { code, times: 1000, text: 'Too many folders.' });
+    await offline();
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await online();
+    await h!.engine.actions.flush(acc);
+    await waitFor('deleted', () => on('Trash').length === 1, 5000);
+    await waitFor('told', () => conflicts().length === 1);
+    expect(conflicts()).toEqual([['create', 'Fresh']]);
+  });
+
   it('a folder is not deleted while mail that has to come out of it waits', async () => {
     await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')] } });
     server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Archive') });

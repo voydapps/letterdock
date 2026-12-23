@@ -15,11 +15,13 @@ import { longTask } from '../longTask';
 import type { Logger } from '../logger';
 import { backupNow, isGoodBackup, listBackups, stamp } from './backup';
 import { openDatabase, type Db } from './connection';
-import { MissingDatabaseError } from './dbErrors';
+import { isCorrupt, MissingDatabaseError } from './dbErrors';
 import { beginCopy, copyAll, finishCopy, raiseSequence } from './essentials';
 
 export const DB_FILE = 'mail.db';
 export const DAMAGED_DIR = 'damaged';
+/** A backup this new is good enough before a database update. */
+const RECENT_BACKUP_MS = 10 * 60_000;
 export const OUTBOX_AFTER_REPAIR =
   'The mail database was repaired. Look in your Sent folder first: this message may have been sent already.';
 
@@ -93,9 +95,17 @@ function highestFile(dir: string): number {
   }
 }
 
-/** Opens a database that may be damaged. Null when nothing can be read from it. */
+/** There is a file with something in it. (A crash or a full disk can leave an empty one behind.) */
+function hasContent(file: string): boolean {
+  return existsSync(file) && statSync(file).size > 0;
+}
+
+/**
+ * Opens a database that may be damaged. Null when nothing can be read from it. Throws when it only cannot
+ * be read NOW (locked, no permission): a good database must never be put aside for that.
+ */
 function openDamaged(file: string, nativeBinding?: string): Db | null {
-  if (!existsSync(file)) return null;
+  if (!hasContent(file)) return null;
   let db: Db | null = null;
   try {
     db = new Database(file, { readonly: true, fileMustExist: true, ...(nativeBinding ? { nativeBinding } : {}) });
@@ -106,9 +116,11 @@ function openDamaged(file: string, nativeBinding?: string): Db | null {
       db.prepare('SELECT COUNT(*) FROM sqlite_master').get();
     }
     return db;
-  } catch {
+  } catch (e) {
     db?.close();
-    return null;
+    const code = String((e as { code?: string }).code ?? '');
+    if (isCorrupt(e) || code === 'SQLITE_ERROR' || code.startsWith('SQLITE_IOERR')) return null;
+    throw e;
   }
 }
 
@@ -215,13 +227,16 @@ export function openMailDatabase(o: OpenMailOptions): OpenedMail {
     renameSafely(`${file}.building`, `${file}.ready`);
     repaired = { movedTo: finishSwap(o.dataDir, now), ...kept };
     o.log.warn({ repaired }, 'the mail database was repaired');
-  } else if (!existsSync(file) && o.recovery !== 'fresh' && listBackups(o.dataDir).length > 0) {
+  } else if (!hasContent(file) && o.recovery !== 'fresh' && listBackups(o.dataDir).length > 0) {
     throw new MissingDatabaseError();
   }
 
   const db = openDatabase(file, {
     nativeBinding: o.nativeBinding,
     beforeMigrate: (d) => {
+      // "Try again" after a failed update must not push out the older backups.
+      const last = listBackups(o.dataDir)[0];
+      if (last && now - last.at >= 0 && now - last.at < RECENT_BACKUP_MS) return;
       const t = performance.now();
       try {
         const path = backupNow(d, { dataDir: o.dataDir, now, nativeBinding: o.nativeBinding });

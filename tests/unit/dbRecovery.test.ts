@@ -174,7 +174,7 @@ describe('repair', () => {
     // A newer backup that is broken itself must be passed over.
     writeFileSync(join(backupDir(dir), 'mail-20261223-110000.db'), 'junk');
     breakIt(file(dir));
-    if (name !== 'an empty file') expect(kindOf(() => mail(dir))).toBe('corrupt');
+    expect(kindOf(() => mail(dir))).toBe(name === 'an empty file' ? 'missing' : 'corrupt');
     const { db, repaired } = mail(dir, { recovery: 'repair' });
     expectEssentials(db, ids);
     expect(repaired!.backupAt).toBe(NOW - 86_400_000);
@@ -283,9 +283,12 @@ describe('opening', () => {
     other.pragma('journal_mode = DELETE');
     other.exec('BEGIN EXCLUSIVE');
     expect(kindOf(() => mail(dir))).toBe('locked');
+    // Also a repair must not put a database aside that is only locked right now.
+    expect(kindOf(() => mail(dir, { recovery: 'repair' }))).toBe('locked');
+    expect(existsSync(join(dir, DAMAGED_DIR))).toBe(false);
     other.exec('COMMIT');
     expect(mail(dir).repaired).toBeUndefined();
-  }, 20_000);
+  }, 30_000);
 
   it('a full disk during an update: reported as full, the database stays as it was and opens later', () => {
     const dir = tempDir();

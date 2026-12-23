@@ -28,23 +28,72 @@
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
+; Does the command in $R0 start this install? $R9 = "1" or "0". Accepts the exe path in quotes (with or
+; without arguments), and without quotes (alone or followed by a space). Uses $R1 to $R3.
+!macro checkStartsThisInstall
+  StrCpy $R9 "0"
+  StrCpy $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
+  StrLen $R2 $R1
+  StrCpy $R3 $R0 $R2
+  ${if} $R3 == $R1
+    StrCpy $R9 "1"
+  ${endIf}
+  StrCpy $R1 "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  ${if} $R0 == $R1
+    StrCpy $R9 "1"
+  ${endIf}
+  StrCpy $R1 "$INSTDIR\${APP_EXECUTABLE_FILENAME} "
+  StrLen $R2 $R1
+  StrCpy $R3 $R0 $R2
+  ${if} $R3 == $R1
+    StrCpy $R9 "1"
+  ${endIf}
+!macroend
+
 !macro customUnInstall
   DeleteRegKey HKCU "Software\Classes\Letterdock.Url.mailto"
-  ; The running app also registers itself for mailto: links (Electron writes Software\Classes\mailto). Remove
-  ; that command, but only when it starts THIS Letterdock: another mail app may have taken it over. Not
-  ; during an update, where the new version stays in the same place. The marker file goes too, so that a
-  ; later install of the same version registers again.
+  ; What the RUNNING app (Electron) registered with Windows, each only when it starts THIS Letterdock: another
+  ; program or another copy may own the entry. Never during an update: the installer runs this (old) uninstaller
+  ; with --updated, the new version stays in the same place, and the user's start-at-sign-in choice must stay.
+  ; When the old uninstaller cannot run at all (see customUnInstallCheck) nothing here happens either.
   ${ifNot} ${isUpdated}
+    ; 1. mailto: links. The marker file goes too, so that a later install of the same version registers again.
     ReadRegStr $R0 HKCU "Software\Classes\mailto\shell\open\command" ""
-    StrCpy $R1 '"$INSTDIR\${APP_EXECUTABLE_FILENAME}"'
-    StrLen $R2 $R1
-    StrCpy $R3 $R0 $R2
-    ${if} $R3 == $R1
+    !insertmacro checkStartsThisInstall
+    ${if} $R9 == "1"
       DeleteRegKey HKCU "Software\Classes\mailto\shell\open\command"
       DeleteRegKey /ifempty HKCU "Software\Classes\mailto\shell\open"
       DeleteRegKey /ifempty HKCU "Software\Classes\mailto\shell"
       Delete "$APPDATA\${PRODUCT_NAME}\mailto-registered.txt"
     ${endIf}
+    ; 2. Start at sign-in (value name = AppUserModelID), with the on/off mark that Task Manager keeps for it.
+    ReadRegStr $R0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
+    !insertmacro checkStartsThisInstall
+    ${if} $R9 == "1"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${APP_ID}"
+    ${endIf}
+    ; 3. Notifications: a CLSID key with a random name that starts our exe when a notification is pressed.
+    StrCpy $R5 0
+    ${do}
+      EnumRegKey $R4 HKCU "Software\Classes\CLSID" $R5
+      ${if} $R4 == ""
+        ${exitDo}
+      ${endIf}
+      IntOp $R5 $R5 + 1
+      ReadRegStr $R6 HKCU "Software\Classes\CLSID\$R4" ""
+      ReadRegStr $R0 HKCU "Software\Classes\CLSID\$R4\LocalServer32" ""
+      !insertmacro checkStartsThisInstall
+      ${if} $R6 == "Electron Notification Activator"
+      ${andIf} $R9 == "1"
+        ClearErrors
+        DeleteRegKey HKCU "Software\Classes\CLSID\$R4"
+        ${ifNot} ${errors}
+          IntOp $R5 $R5 - 1 ; the next key has this number now
+        ${endIf}
+      ${endIf}
+    ${loop}
+    ClearErrors
   ${endIf}
   DeleteRegKey HKCU "Software\Letterdock\Capabilities"
   DeleteRegValue HKCU "Software\RegisteredApplications" "Letterdock"

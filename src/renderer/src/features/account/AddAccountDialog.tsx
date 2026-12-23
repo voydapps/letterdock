@@ -341,7 +341,7 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
   // ================= render =================
   if (step === 'email') {
     return (
-      <Dialog title="Add an account" onClose={cancelAndClose} initialFocus="#acct-email">
+      <Dialog title="Add an account" onClose={cancelAndClose} focusKey={step} initialFocus="#acct-email">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -385,8 +385,9 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
 
   if (step === 'detecting') {
     return (
-      <Dialog title="Add an account" onClose={cancelAndClose} initialFocus=".foot .btn">
-        <div role="status">
+      <Dialog title="Add an account" onClose={cancelAndClose} focusKey={step} initialFocus="#acct-wait">
+        {/* Nothing to fill in: the text takes the focus, so a second Enter does not cancel. */}
+        <div id="acct-wait" tabIndex={-1} role="status">
           Looking up settings for <b>{dom}</b> ...
         </div>
         <div className="pbar" />
@@ -413,7 +414,8 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
           cancelAndClose();
         }}
         busy={busy}
-        initialFocus=".foot .btn"
+        focusKey={error ? 'oauth-error' : step}
+        initialFocus={error ? '.foot .btn.primary' : '#acct-wait'}
       >
         {error ? (
           <>
@@ -438,7 +440,7 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
         ) : (
           <>
             {hp ? <p style={{ marginBottom: 8 }}>{hp.instructions}</p> : null}
-            <div role="status" style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '8px 0' }}>
+            <div id="acct-wait" tabIndex={-1} role="status" style={{ display: 'flex', gap: 12, alignItems: 'center', margin: '8px 0' }}>
               <i className="spin big" />
               Waiting for you to finish in your browser...
             </div>
@@ -475,7 +477,7 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
   if (step === 'credentials') {
     const found = `${imap.host} / ${smtp.host}`;
     return (
-      <Dialog title={`Sign in to ${trimmed}`} onClose={cancelAndClose} leading={back('email')} busy={busy} initialFocus="#acct-pass">
+      <Dialog title={`Sign in to ${trimmed}`} onClose={cancelAndClose} leading={back('email')} busy={busy} focusKey={step} initialFocus="#acct-pass">
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -562,7 +564,11 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
       ) : null;
     const smtpFailedOnly = !!testRes && testRes.imap.ok && !testRes.smtp.ok;
     return (
-      <Dialog title="Server settings" onClose={cancelAndClose} leading={back(fromManual && config ? 'credentials' : 'email')} busy={busy} initialFocus="#imap-host">
+      <Dialog title="Server settings" onClose={cancelAndClose} leading={back(fromManual && config ? 'credentials' : 'email')} busy={busy}
+        focusKey={step}
+        // The first field that still needs input.
+        initialFocus={!imap.host ? '#imap-host' : !username ? '#imap-user' : !password ? '#imap-pass' : !smtp.host ? '#smtp-host' : '#imap-host'}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -581,13 +587,13 @@ function AddFlow({ request, onClose }: { request: AddAccountRequest; onClose: ()
             <SelectField label="Security" value={imap.security} onChange={(e) => setSec('imap', e.target.value as Security)}>
               {secOpt}
             </SelectField>
-            <TextField label="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
+            <TextField id="imap-user" label="Username" value={username} onChange={(e) => setUsername(e.target.value)} />
           </div>
-          <PasswordField label="Password" value={password} onChange={(e) => setPassword(e.target.value)} inputRef={passRef} />
+          <PasswordField id="imap-pass" label="Password" value={password} onChange={(e) => setPassword(e.target.value)} inputRef={passRef} />
           <h5 style={{ fontSize: 12, color: 'var(--t2)', margin: '2px 0 6px' }}>OUTGOING (SMTP)</h5>
           <div className="row2">
             <div style={{ flex: 3, display: 'flex' }}>
-              <TextField label="Server" mono value={smtp.host} onChange={(e) => setSmtp({ ...smtp, host: e.target.value })} />
+              <TextField id="smtp-host" label="Server" mono value={smtp.host} onChange={(e) => setSmtp({ ...smtp, host: e.target.value })} />
             </div>
             <TextField label="Port" mono inputMode="numeric" value={smtp.port} onChange={(e) => setSmtp({ ...smtp, port: e.target.value })} />
           </div>
@@ -669,9 +675,9 @@ function VerifyStep({
   };
 
   return (
-    <Dialog title="Connecting" onClose={finish} initialFocus=".foot .btn.primary, .foot .btn">
+    <Dialog title="Connecting" onClose={finish} focusKey={String(haveFolders)} initialFocus={haveFolders ? '.foot .btn.primary' : '#acct-steps'}>
       <p style={{ marginBottom: 8 }}>{email}</p>
-      <ul className="steps" aria-live="polite">
+      <ul id="acct-steps" tabIndex={-1} className="steps" aria-live="polite">
         {step(true, false, 'Signed in')}
         {step(haveFolders, !haveFolders && !failed, 'Loading folders', !haveFolders && !!failed)}
         {step(!!mailDone, haveFolders && !mailDone, 'Getting recent mail')}

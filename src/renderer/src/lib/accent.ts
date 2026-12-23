@@ -54,6 +54,9 @@ export function fromOklch([L, C, h]: Lch): string {
   return `#${rgb.map((v) => Math.round(gamma(Math.min(1, Math.max(0, v))) * 255).toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** Grey, black or white: there is no hue to keep. */
+export const isGrey = (accent: string): boolean => toOklch(accent)[1] < MIN_CHROMA;
+
 /** Below this chroma a color is grey, black or white: there is no hue to keep. */
 const MIN_CHROMA = 0.03;
 const STEP = 0.005;

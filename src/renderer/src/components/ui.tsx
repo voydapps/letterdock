@@ -392,6 +392,7 @@ export function Dialog({
   titleSize,
   busy,
   initialFocus,
+  focusKey,
   hideClose,
   leading,
   className,
@@ -405,6 +406,8 @@ export function Dialog({
   busy?: boolean;
   /** CSS selector inside the dialog to focus first. Defaults to the first focusable field. */
   initialFocus?: string;
+  /** A dialog with steps: the focus is set again when this changes. */
+  focusKey?: string;
   hideClose?: boolean;
   leading?: ReactNode;
   className?: string;
@@ -418,7 +421,13 @@ export function Dialog({
   });
 
   useEffect(() => {
+    // (Declared before the focus effect: it must see where the focus was before the dialog.)
     const prev = document.activeElement as HTMLElement | null;
+    return () => {
+      if (prev && document.contains(prev)) prev.focus();
+    };
+  }, []);
+  useEffect(() => {
     const el = ref.current;
     if (el) {
       const target =
@@ -428,11 +437,8 @@ export function Dialog({
         el.querySelector<HTMLElement>(FOCUSABLE);
       target?.focus();
     }
-    return () => {
-      if (prev && document.contains(prev)) prev.focus();
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [focusKey]);
 
   // The button that had focus can leave (Stop turns into Close): Esc must still close the dialog.
   useEffect(() => {

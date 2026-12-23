@@ -150,7 +150,7 @@ export const SHORTCUTS: Shortcut[] = [
     keys: 'Shift+F6',
     match: [k('F6', { shift: true })],
   },
-  { id: 'syncAll', group: 'Global', label: 'Check all accounts for mail', keys: 'F9', match: [k('F9')] },
+  { id: 'syncAll', group: 'Global', label: 'Sync all accounts', keys: 'F9', match: [k('F9')] },
   { id: 'goAll', group: 'Global', label: 'Go to All inboxes', keys: 'Ctrl+1', match: [k('1', { ctrl: true })] },
   {
     id: 'goAccount',

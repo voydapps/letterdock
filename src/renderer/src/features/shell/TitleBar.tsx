@@ -71,6 +71,7 @@ function SyncButton() {
   const online = useApp((s) => s.online);
   const open = useUi((s) => s.syncPopover === 'title');
   const ref = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
   const close = () => useUi.setState((s) => (s.syncPopover === 'title' ? { syncPopover: null } : s));
 
   useEffect(() => {
@@ -78,14 +79,18 @@ function SyncButton() {
     const down = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) close();
     };
+    // Before the app's own Esc (which would also leave a search), and back to the button that opened it.
     const key = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') close();
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      close();
+      button.current?.focus();
     };
     window.addEventListener('mousedown', down);
-    window.addEventListener('keydown', key);
+    window.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('mousedown', down);
-      window.removeEventListener('keydown', key);
+      window.removeEventListener('keydown', key, true);
     };
   }, [open]);
 
@@ -96,9 +101,10 @@ function SyncButton() {
   return (
     <div ref={ref} style={{ position: 'relative' }}>
       <button
+        ref={button}
         type="button"
         className="ibtn"
-        title="Sync status (F9 to check all accounts)"
+        title="Sync status (F9 to sync all accounts)"
         aria-label={syncing ? 'Sync status: syncing' : problem ? 'Sync status: problem with an account' : 'Sync status'}
         aria-haspopup="dialog"
         aria-expanded={open}

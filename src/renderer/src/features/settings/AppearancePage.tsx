@@ -2,10 +2,26 @@ import { Checkbox, Radio } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useUi } from '../../store/ui';
 import { useThemeState } from '../../lib/hooks';
-import { accentVars } from '../../lib/accent';
+import { accentVars, isGrey } from '../../lib/accent';
 import { Setting, useSetting } from './common';
 
 // ---------- Appearance ----------
+/** One line when the Windows color is not used as it is. */
+function AccentNote({ color, dark }: { color: string; dark: boolean }) {
+  const used = accentVars(color, dark)?.['--accent'];
+  if (used === color.toLowerCase()) return null;
+  const text = used
+    ? `Letterdock makes this color a little ${dark ? 'lighter' : 'darker'} so that text stays readable.`
+    : isGrey(color)
+      ? 'This color is too grey. Letterdock uses its own blue.'
+      : 'Your Windows color is hard to read in this theme, so Letterdock keeps its blue.';
+  return (
+    <p className="hint indent" role="status">
+      {text}
+    </p>
+  );
+}
+
 export function Appearance() {
   const settings = useApp((s) => s.settings);
   const density = useUi((s) => s.density);
@@ -32,11 +48,7 @@ export function Appearance() {
           label="Use Windows accent color"
           onChange={(v) => void set({ useWindowsAccent: v })}
         />
-        {settings.useWindowsAccent && settings.windowsAccent && !accentVars(settings.windowsAccent, dark) ? (
-          <p className="hint indent" role="status">
-            Your Windows color is hard to read in this theme, so Letterdock keeps its blue.
-          </p>
-        ) : null}
+        {settings.useWindowsAccent && settings.windowsAccent ? <AccentNote color={settings.windowsAccent} dark={dark} /> : null}
       </Setting>
       <h2>WINDOW</h2>
       <Setting id="status-bar">

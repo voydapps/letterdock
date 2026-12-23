@@ -21,7 +21,7 @@ const ANYWHERE_KEYS: ShortcutId[] = ['compose', 'search', 'goInbox', 'undo'];
 /** "g" then "i": how long the second key may take. */
 const SEQUENCE_MS = 1500;
 
-function focusList(): void {
+export function focusList(): void {
   const el =
     document.querySelector<HTMLElement>('#pane-list [role=listbox]') ?? document.querySelector<HTMLElement>('#pane-list');
   el?.focus();
@@ -139,7 +139,10 @@ export function useGlobalShortcuts(): void {
         case 'openEml':
           return run(pickEmlFiles);
         case 'settings':
-          return run(() => ui.openSettings());
+          return run(() => {
+            ui.openSettings();
+            ui.set({ focusSettings: true });
+          });
         case 'toggleSidebar':
           return run(toggleSidebar);
         case 'nextPane':

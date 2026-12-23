@@ -28,7 +28,7 @@ export const SETTINGS_INDEX: SettingEntry[] = [
   s('appearance', 'density', 'Density', 'compact comfortable roomy row height spacing bigger smaller list'),
   s('appearance', 'account-badge', 'Always show account badge', 'letter square color list'),
   s('appearance', 'dark-mail', 'Email content in dark mode', 'white background night colors mail body'),
-  s('reading', 'text-size', 'Text size in mails', 'font zoom bigger smaller larger letters read'),
+  s('reading', 'text-size', 'Text size of messages', 'mails font zoom bigger smaller larger letters read'),
   s('reading', 'mark-read', 'Mark a message as read', 'unread seen seconds delay'),
   s('reading', 'after-remove', 'After deleting or archiving', 'trash delete archive next message stay'),
   s('reading', 'conversations', 'Group messages into conversations', 'thread threads replies'),

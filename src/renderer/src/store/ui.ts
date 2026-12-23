@@ -144,6 +144,8 @@ interface UiState {
   /** Which sync popover is open: the title bar button's or the status bar's. They never open together. */
   syncPopover: 'title' | 'bar' | null;
   searchFocusTick: number;
+  /** Ctrl+, : Settings takes the focus into its search field. */
+  focusSettings: boolean;
   /** Message to select once the list has it (from ui:openMessage). */
   pendingOpenMessageId: number | null;
   moveDialog: MessageId[] | null;
@@ -215,6 +217,7 @@ export const useUi = create<UiState>()(
       searchHint: false,
       syncPopover: null,
       searchFocusTick: 0,
+      focusSettings: false,
       pendingOpenMessageId: null,
       moveDialog: null,
       confirmPermanent: null,

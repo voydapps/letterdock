@@ -24,11 +24,11 @@ export function Reading() {
       <h2>MESSAGES</h2>
       <Setting id="text-size">
         <SelectField
-          label="Text size in mails"
+          label="Text size of messages"
           value={String(settings.mailTextSize)}
           onChange={(e) => void set({ mailTextSize: Number(e.target.value) as MailTextSize })}
           style={{ maxWidth: 260 }}
-          help="Changes how mail looks when you read it. Wide newsletters grow only as far as they fit. Ctrl and + still makes the whole app bigger."
+          help="Changes how mail looks when you read it. Wide newsletters may grow less, or not at all. Ctrl and + still makes the whole app bigger."
         >
           {MAIL_TEXT_SIZES.map((n, i) => (
             <option key={n} value={n}>

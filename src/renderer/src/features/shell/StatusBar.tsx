@@ -181,15 +181,16 @@ export function StatusBar() {
     };
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault(); // (the app's own Esc must not also leave a search)
         close();
         leftBtn.current?.focus();
       }
     };
     window.addEventListener('mousedown', down);
-    window.addEventListener('keydown', key);
+    window.addEventListener('keydown', key, true);
     return () => {
       window.removeEventListener('mousedown', down);
-      window.removeEventListener('keydown', key);
+      window.removeEventListener('keydown', key, true);
     };
   }, [popover]);
 

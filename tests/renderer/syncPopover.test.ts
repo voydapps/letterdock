@@ -19,6 +19,9 @@ describe('sync popover', () => {
     const root = createRoot(host);
     await act(async () => root.render(createElement(SyncPopover, { placement: 'below' })));
     expect(host.textContent).toContain('4 changes waiting to sync');
+    // Never "Up to date" above waiting changes.
+    expect(host.textContent).toContain('Last checked');
+    expect(host.textContent!.split('Up to date')).toHaveLength(2); // (only the account with nothing waiting)
     const why = host.querySelectorAll('.wait-why');
     expect(why).toHaveLength(1);
     expect(why[0]!.firstChild!.textContent).toBe('The mail server is busy. Letterdock tries again by itself.');

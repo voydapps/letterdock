@@ -45,6 +45,12 @@ export function SettingsPage() {
     setJump(null);
     useUi.getState().set({ settingsQuery });
   };
+  const focusAsked = useUi((s) => s.focusSettings);
+  useEffect(() => {
+    if (!focusAsked) return;
+    field.current?.focus();
+    useUi.getState().set({ focusSettings: false });
+  }, [focusAsked]);
   // Ctrl+F goes to the search field (Settings has no Forward).
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {

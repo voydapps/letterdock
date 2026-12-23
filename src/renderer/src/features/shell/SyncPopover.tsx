@@ -5,6 +5,7 @@ import { useApp } from '../../store/app';
 import { useAccountColor } from '../../lib/hooks';
 import { call } from '../../lib/api';
 import { prefetchText, prefetchTotals } from '../../lib/statusBar';
+import { relativeTime } from '../../lib/format';
 import { waitReasonText } from '../../lib/waitReason';
 import { reportActionError, toast } from '../../store/toasts';
 
@@ -62,7 +63,7 @@ export const SyncPopover = forwardRef<HTMLDivElement, { placement: 'below' | 'ab
       <div style={{ display: 'flex', alignItems: 'center', marginBottom: 8 }}>
         <b style={{ fontWeight: 600, flex: 1 }}>Accounts</b>
         <Button size="sm" icon="sync" onClick={syncAll}>
-          Check all
+          Sync all
         </Button>
       </div>
       {accounts.length === 0 ? <div className="hint">No accounts yet.</div> : null}
@@ -75,7 +76,12 @@ export const SyncPopover = forwardRef<HTMLDivElement, { placement: 'below' | 'ab
             <AccountBadge color={colorOf(a.id)} name={a.displayName} letter={a.badge} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.displayName}</div>
-              <div className="hint">{syncText(kind === 'pending' ? 'idle' : kind, statuses[a.id])}</div>
+              <div className="hint">
+                {/* "Up to date" would be wrong while changes wait. */}
+                {(kind === 'pending' || kind === 'idle') && (statuses[a.id]?.pendingCount ?? 0) > 0
+                  ? `Last checked ${relativeTime(statuses[a.id]!.lastSyncAt)}`
+                  : syncText(kind === 'pending' ? 'idle' : kind, statuses[a.id])}
+              </div>
               {kind !== 'offline' && (statuses[a.id]?.pendingCount ?? 0) > 0 ? (
                 <Waiting count={statuses[a.id]!.pendingCount} reason={statuses[a.id]!.pendingReason} />
               ) : null}

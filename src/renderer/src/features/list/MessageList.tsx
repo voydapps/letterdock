@@ -464,7 +464,7 @@ export function MessageList({ className }: { className?: string }) {
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   return (
-    <section className={`list ${className ?? ''} ${useUiInactive() ? 'list-inactive' : ''}`} aria-label="Messages" id="pane-list">
+    <section className={`list ${className ?? ''} ${useUiInactive() ? 'list-inactive' : ''}`} aria-label="Messages" id="pane-list" tabIndex={-1}>
       {showSelectionBar ? (
         <SelectionBar count={selectedIds.length} ids={selectedIds} items={items} />
       ) : search ? (

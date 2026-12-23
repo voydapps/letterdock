@@ -262,7 +262,9 @@ describe('one growing toast', () => {
     await act(async () => root!.unmount());
     root = null;
     await act(async () => void (await t.undo.undoWithToken('w-1')));
-    await act(async () => t.undo.undoChanged({ refused: [{ undoToken: 'w-1', count: 1, maybe: 0 }] }));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'w-1', count: 1, maybe: 0 }] }),
+    );
     expect(t.toasts.getState().items).toHaveLength(1);
     expect(t.toasts.getState().items[0]!.message).toBe(
       'The message was not restored. It is still where it was moved to.',

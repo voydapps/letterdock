@@ -147,8 +147,7 @@ shot({ name: 'offline', size: [1000, 700], theme: 'light', state: async (page) =
 } });
 shot({ name: 'email-dark', size: [1000, 700], theme: 'dark', state: (page) => openMessage(page, 'Pinewood Bakery', 1800) });
 shot({ name: 'image-privacy', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Northfield Library', 1800) });
-// (A slightly larger window with a wide list, scaled down: the "Search results" heading is whole.)
-shot({ name: 'search', size: [1000, 700], theme: 'light', viewport: [1120, 784], ui: { sidebarCollapsed: true, listW: 460 }, state: async (page) => {
+shot({ name: 'search', size: [1000, 700], theme: 'light', state: async (page) => {
   const box = page.getByPlaceholder(/Search/).first();
   await box.click();
   await box.fill('invoice');

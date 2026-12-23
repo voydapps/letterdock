@@ -378,7 +378,7 @@ export async function moveMails<T extends MoveItem>(
         res.of.set(i, { is: 'moved', uid: hit.uid, was: at.get(i)! });
       }
     }
-    if (src) await openBox(c, o.from);
+    if (src) await backToSource();
     // A flag that was set since the copy was made is only on the first one: that one stays, and so does the copy.
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
@@ -443,6 +443,13 @@ export async function moveMails<T extends MoveItem>(
     return res;
   }
 
+  /** After a look in the target. The numbers in `at` must still be of the same mail: else begin again. */
+  async function backToSource(): Promise<void> {
+    const box = await openBox(c, o.from);
+    // (Object.is: a server that gives no UIDVALIDITY.)
+    if (!box || !Object.is(Number(box.uidValidity), here.uv)) throw lost();
+  }
+
   /** Mail in the source folder that must stay there because it is flagged on the server. */
   async function flaggedOf(items: readonly T[]): Promise<Set<T>> {
     const hold = items.filter((i) => i.holdFlagged);
@@ -469,7 +476,7 @@ export async function moveMails<T extends MoveItem>(
       const was = at.get(i)!;
       res.of.set(i, uid !== undefined ? { is: 'moved', uid, was } : ours || maybe.has(i) ? { is: 'moved', uid: null, was } : { is: 'gone' });
     }
-    await openBox(c, o.from);
+    await backToSource();
   }
 
   /**

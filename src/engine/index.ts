@@ -40,7 +40,9 @@ const peer: RpcPeer = new RpcPeer(
     if (channel === 'engine.shutdown') {
       const closing = engine;
       closed = true; // later requests get a clear answer instead of a closed database
-      return closing.shutdown((payload as { limitMs: number }).limitMs);
+      await closing.shutdown((payload as { limitMs: number }).limitMs);
+      await new Promise((r) => setTimeout(r, 50)); // this process is ended after the answer: the last log line goes first
+      return undefined;
     }
     return engine.handle(channel, payload);
   },

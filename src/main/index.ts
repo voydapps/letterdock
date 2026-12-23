@@ -721,10 +721,7 @@ async function boot(): Promise<void> {
     if (quitFlow.done && !exiting) {
       exiting = true;
       exitSoon({
-        exit: () => {
-          log.flush();
-          setTimeout(() => app.exit(0), 100);
-        },
+        exit: () => setTimeout(() => app.exit(0), 100), // (the log writes its last line meanwhile)
         warn: (m) => log.warn(m),
       });
     }

@@ -24,6 +24,7 @@
 - Empty Trash no longer deletes mail that came in after you pressed it, or that you had just taken out.
 - One change that the mail server refuses for a while no longer holds up all the others.
 - Folders that you create, rename or delete without a connection now end up right, also when you use a name again.
+- The preview line in the mail list no longer shows codes such as `&zwnj;` or `&rsquo;`. You see the real text of the mail, and old previews are repaired by themselves.
 - Two messages with the same ID are no longer mixed up.
 - On mail servers that cannot move mail directly, a message no longer shows up twice while it is being moved.
 - New mail is now announced on some mail servers where notifications never came.

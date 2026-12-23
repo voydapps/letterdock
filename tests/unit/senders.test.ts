@@ -281,6 +281,16 @@ describe('the History', () => {
     expect(roleOf(inInbox)).toBe('inbox');
   });
 
+  it('leaves mail where the user put it since, and does not say it was restored', async () => {
+    fresh().addAccount('a');
+    const [x, y] = [1, 2].map((i) => box.add('a', 'INBOX', news({ messageId: `<${i}@x>` })));
+    const end = await run();
+    await box.call('messages.apply', { messageIds: [x], action: { type: 'move', destFolderId: box.folder('a', 'Projects') } });
+    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 1, gone: 1, later: 0 });
+    expect(rows().find((r) => r.id === x)!.folder_id).toBe(box.folder('a', 'Projects'));
+    expect(roleOf(y!)).toBe('inbox');
+  });
+
   it('works after a restart, shows subjects, counts today, pages, and forgets after 30 days', async () => {
     fresh().addAccount('a');
     for (let i = 0; i < 60; i++) box.add('a', 'INBOX', news({ messageId: `<n${i}@x>`, subject: `S${i}`, dateMs: t - DAY + i }));

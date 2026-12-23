@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// "Text size in mails" and the Windows accent colour reach a window that is already open (0.9 H, I2).
+// "Text size of messages" and the Windows accent colour reach a window that is already open (0.9 H, I2).
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';

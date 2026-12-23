@@ -79,7 +79,9 @@ export const SyncPopover = forwardRef<HTMLDivElement, { placement: 'below' | 'ab
               <div className="hint">
                 {/* "Up to date" would be wrong while changes wait. */}
                 {(kind === 'pending' || kind === 'idle') && (statuses[a.id]?.pendingCount ?? 0) > 0
-                  ? `Last checked ${relativeTime(statuses[a.id]!.lastSyncAt)}`
+                  ? statuses[a.id]!.lastSyncAt
+                    ? `Last checked ${relativeTime(statuses[a.id]!.lastSyncAt)}`
+                    : 'Not checked yet'
                   : syncText(kind === 'pending' ? 'idle' : kind, statuses[a.id])}
               </div>
               {kind !== 'offline' && (statuses[a.id]?.pendingCount ?? 0) > 0 ? (

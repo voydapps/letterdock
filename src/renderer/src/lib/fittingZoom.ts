@@ -1,7 +1,7 @@
-// "Text size in mails" (0.9): no page types here, so it can be tested on its own.
+// "Text size of messages" (0.9): no page types here, so it can be tested on its own.
 
 /**
- * The zoom for "Text size in mails" when the mail came out wider than the pane can give (`width` > `free`) at
+ * The zoom for "Text size of messages" when the mail came out wider than the pane can give (`width` > `free`) at
  * `chosen`: as large as still fits, and never below Normal. A mail that scrolls sideways at Normal stays at Normal.
  */
 export function fittingZoom(chosen: number, width: number, free: number): number {

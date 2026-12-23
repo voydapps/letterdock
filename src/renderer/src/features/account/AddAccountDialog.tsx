@@ -658,6 +658,12 @@ function VerifyStep({
       (progress?.phase === 'initial' && progress.total !== null && progress.done >= progress.total) ||
       status?.state === 'online');
   const failed = status?.error;
+  // Done can be used once the folders are there. Focus goes to it, unless the user has moved elsewhere.
+  useEffect(() => {
+    const at = document.activeElement;
+    if (haveFolders && (at === document.body || at?.id === 'acct-steps'))
+      document.querySelector<HTMLElement>('.dlg .foot .btn.primary')?.focus();
+  }, [haveFolders]);
 
   const step = (done: boolean, running: boolean, text: string, fail?: boolean) => (
     <li className={done ? 'done' : fail ? 'fail' : ''}>
@@ -675,7 +681,7 @@ function VerifyStep({
   };
 
   return (
-    <Dialog title="Connecting" onClose={finish} focusKey={String(haveFolders)} initialFocus={haveFolders ? '.foot .btn.primary' : '#acct-steps'}>
+    <Dialog title="Connecting" onClose={finish} initialFocus={haveFolders ? '.foot .btn.primary' : '#acct-steps'}>
       <p style={{ marginBottom: 8 }}>{email}</p>
       <ul id="acct-steps" tabIndex={-1} className="steps" aria-live="polite">
         {step(true, false, 'Signed in')}

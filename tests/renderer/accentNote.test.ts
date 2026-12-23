@@ -7,5 +7,7 @@ describe('accent note', () => {
     expect(isGrey('#808080')).toBe(true);
     expect(isGrey('#ffb900')).toBe(false);
     expect(accentVars('#ffb900', false)!['--accent']).not.toBe('#ffb900');
+    // A color that is readable as it is stays exactly itself (no note then).
+    expect(accentVars('#8e24aa', false)!['--accent']).toBe('#8e24aa');
   });
 });

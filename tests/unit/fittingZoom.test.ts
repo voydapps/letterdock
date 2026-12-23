@@ -1,4 +1,4 @@
-// "Text size in mails" never adds sideways scrolling (0.9).
+// "Text size of messages" never adds sideways scrolling (0.9).
 import { describe, expect, it } from 'vitest';
 import { fittingZoom } from '../../src/renderer/src/lib/fittingZoom';
 

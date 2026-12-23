@@ -46,7 +46,7 @@ function dropColumnNeed(col: HTMLElement | null, root: HTMLElement | null, frame
 const FRAME_KEYS: ShortcutId[] = ['back', 'closeWindow', 'print', 'reply', 'replyAll', 'forward', 'delete', 'archive', 'markUnread', 'move', 'nextPane', 'prevPane'];
 
 /**
- * "Text size in mails": the whole message is zoomed, so mail with fixed pixel sizes grows too, with its pictures
+ * "Text size of messages": the whole message is zoomed, so mail with fixed pixel sizes grows too, with its pictures
  * and tables. The document is not built again. Normal leaves it untouched.
  */
 function setZoom(doc: Document, zoom: number): void {
@@ -195,7 +195,7 @@ export function HtmlFrame({
         if (growCol) growCol.style.maxWidth = '';
         if (frame.style.width) frame.style.width = '';
         frame.style.height = '0px';
-        // A zoomed body ("Text size in mails") reports its sizes before the zoom, so only the document counts then.
+        // A zoomed body ("Text size of messages") reports its sizes before the zoom, so only the document counts then.
         const contentWidth = () => Math.max(docEl.scrollWidth, doc.body?.style.zoom ? 0 : (doc.body?.scrollWidth ?? 0));
         const chosen = textSizeRef.current / 14;
         setZoom(doc, chosen);

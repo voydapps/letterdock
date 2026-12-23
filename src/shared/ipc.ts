@@ -1889,6 +1889,11 @@ export type AppEvent =
    * counted once, all accounts together). Show one quiet line; this mail raises no notification.
    */
   | { type: 'mail:found'; count: number }
+  /**
+   * An undo (of the toast or of the History) said that mail was restored, and the server did not have it any more when
+   * the change was sent: `notBack` messages are not back. Show one quiet line.
+   */
+  | { type: 'undo:changed'; notBack: number }
   /** Conversations changed (new mail, move, flag, merge). Re-fetch these rows. */
   | { type: 'conversations:changed'; accountId: AccountId; threadIds: string[] }
   /** Scheduled messages changed (added, rescheduled, sent, held, ...). Re-fetch `scheduled.list` / `scheduled.count`. */

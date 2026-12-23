@@ -95,7 +95,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   const call = <T>(ch: string, req?: unknown) => engine.handle(ch, req) as Promise<T>;
   const nameIn = (raw: unknown) => /Subject: (.*)\r?\n/.exec(String(raw))![1]!;
   const on = (path: string) => (srv.raw.getMailbox(path)?.messages ?? []).map((m) => ({ name: nameIn(m.raw), uid: m.uid, flags: m.flags }));
-  const paths = () => ['INBOX', 'Projects', 'Shopping', 'Archive', TRASH, ...(all ? [all] : ['Junk'])].filter((p) => srv.raw.getMailbox(p) !== undefined);
+  const paths = () => ['INBOX', 'Projects', 'Shopping', 'Shop', 'Archive', TRASH, ...(all ? [all] : ['Junk'])].filter((p) => srv.raw.getMailbox(p) !== undefined);
   const row = (path: string) => engine.ctx.folders.rowByPath(acc, path);
   /** Also pinned mail, which the page lists apart. */
   const rows = (path: string) =>
@@ -156,7 +156,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     if (token) steps.push({ token, from: new Map(list.map((m) => [m.id, m])) });
   };
   const clean = async () => {
-    const before = visible(['Archive']);
+    const before = visible(['Archive', 'Shop']);
     const end = await job('cleanup.run', { addresses: [NEWS], includeProtected: false });
     // What it took is in its History entry (a folder that is rebuilt in the meantime gives every row another id).
     const took = new Set(
@@ -290,13 +290,22 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
         mail.chosen = true;
         mail.at = null;
       }
-      say(`delete Shopping (${rows('Shopping').map((m) => m.subject.slice(5)).join(',')})`);
+      let name = 'Shopping';
+      if (rnd() < 0.5) {
+        name = 'Shop';
+        say('rename Shopping, and make a new folder');
+        await call('folders.rename', { folderId: f.id, newName: name }).catch(() => undefined);
+        if (row(name) && rnd() < 0.7) await clean();
+        await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null }).catch(() => undefined);
+        if (!row(name)) return;
+      }
+      say(`delete ${name} (${rows(name).map((m) => m.subject.slice(5)).join(',')})`);
       // Mail that is on its way into the folder goes back; what is in it and shown there is deleted with it.
-      const shown = new Set(rows('Shopping').map((m) => m.subject));
-      const inIt = () => on('Shopping').forEach((m) => shown.has(m.name) && (mails.get(m.name)!.mayDie = true));
+      const shown = new Set(rows(name).map((m) => m.subject));
+      const inIt = () => ['Shopping', 'Shop'].forEach((p) => on(p).forEach((m) => shown.has(m.name) && (mails.get(m.name)!.mayDie = true)));
       inIt();
       const deleted = call('folders.delete', { folderId: f.id }).catch(() => undefined);
-      for (let i = 0; i < 20 && row('Shopping')?.id === f.id; i++) await new Promise((r) => setTimeout(r, 1)).then(inIt);
+      for (let i = 0; i < 20 && row(name)?.id === f.id; i++) await new Promise((r) => setTimeout(r, 1)).then(inIt);
       await deleted;
     }],
     [2, async () => {

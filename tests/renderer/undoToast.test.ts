@@ -153,6 +153,31 @@ describe('one growing toast', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('nothing came back yet, but it still can: that is not "too late"', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    answer = async () => ({ restored: [], asked: 3, gone: 0, later: 2, unsure: 1 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe(
+      '0 of 3 restored. 2 can be restored when you are online. 1 could not be checked yet.',
+    );
+    expect(t.toasts.getState().items).toEqual([]);
+    expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 3 }]);
+    answer = async () => ({ restored: [], asked: 3, gone: 3, later: 0, unsure: 0 });
+    await act(async () => t.undo.undoLast());
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual(["It's too late to undo this."]);
+  });
+
+  it('counts what the engine was asked for: a mail that was never moved is not missing', async () => {
+    const t = await setup();
+    await t.push('a-5');
+    answer = async () => ({ restored: [1, 2, 3, 4], asked: 4, gone: 0, later: 0, unsure: 0 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('4 messages restored.');
+  });
+
   it.each([
     [1, '1 is no longer where it was moved to.'],
     [2, '2 are no longer where they were moved to.'],

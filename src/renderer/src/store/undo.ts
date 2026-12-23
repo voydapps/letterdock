@@ -207,6 +207,7 @@ function queued<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 interface Outcome {
+  asked: number;
   restored: number;
   failed: number;
   /** Of `failed`, as far as the engine said it. */
@@ -223,6 +224,7 @@ interface Outcome {
 /** Send the tokens of these steps back, newest first. Toasts of other kinds lose their Undo button. */
 async function takeBack(steps: UndoStep[]): Promise<Outcome> {
   const out: Outcome = {
+    asked: 0,
     restored: 0,
     failed: 0,
     gone: 0,
@@ -237,11 +239,16 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
     out.kinds.add(step.kind);
     let restored = 0;
     let open = 0;
+    // What the engine was asked to put back. It does not say that when it failed: then the count of the step.
+    let asked = 0;
+    let told = true;
     const tokens: string[] = [];
     for (const token of [...step.tokens].reverse()) {
       try {
         const r = await call('messages.undo', { undoToken: token });
         restored += r.restored.length;
+        asked += r.asked ?? r.restored.length;
+        if (r.asked === undefined) told = false;
         out.gone += r.gone ?? 0;
         out.later += r.later ?? 0;
         out.unsure += r.unsure ?? 0;
@@ -253,6 +260,7 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
         const err = asAppError(e);
         out.error = { code: err.code, message: err.message };
         if (err.retryable) tokens.unshift(token);
+        told = false;
       }
     }
     out.restored += restored;
@@ -260,8 +268,11 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
       out.again.push({ ...step, tokens, count: open || Math.max(1, step.count - restored) });
     }
     // Snooze, pin and mute count rows in other ways: only an error counts against them.
-    if (step.kind !== 'other') out.failed += Math.max(0, step.count - restored);
-    else if (restored === 0) out.failed += step.count;
+    if (!told) asked = Math.max(asked, step.count);
+    if (step.kind !== 'other') {
+      out.failed += asked - restored;
+      out.asked += asked;
+    } else if (restored === 0) out.failed += step.count;
   }
   return out;
 }
@@ -282,7 +293,7 @@ function keepForLater(o: Outcome): void {
 
 /** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */
 function resultOf(o: Outcome): UndoResult | null {
-  if (o.restored === 0) {
+  if (o.restored === 0 && o.later + o.unsure === 0) {
     toastError(
       o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : "It's too late to undo this.",
     );
@@ -291,7 +302,7 @@ function resultOf(o: Outcome): UndoResult | null {
   if (o.failed > 0) {
     return {
       text: restoreWords({
-        asked: o.restored + o.failed,
+        asked: o.asked,
         restored: o.restored,
         gone: o.gone,
         later: o.later,

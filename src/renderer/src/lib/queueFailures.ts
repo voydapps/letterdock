@@ -100,6 +100,12 @@ export function reportDroppedChanges(e: Dropped): void {
 export const foundMailText = (n: number): string =>
   `Letterdock found ${n} ${n === 1 ? 'message that was' : 'messages that were'} missing.`;
 
+/** After an undo that said "restored": the server did not have these where the undo took them from. */
+export const notBackText = (n: number): string =>
+  n === 1
+    ? '1 message is not back after all: it was moved or deleted on another device.'
+    : `${n.toLocaleString('en-US')} messages are not back after all: they were moved or deleted on another device.`;
+
 /** Message for the "Back online" toast. */
 export function backOnlineText(): string {
   const waiting = Object.values(useApp.getState().statuses).reduce((n, s) => n + (s.pendingCount ?? 0), 0);
@@ -125,6 +131,8 @@ export function folderConflictNotice(e: FolderConflict): { text: string; tone: '
       return e.op === 'delete'
         ? { text: `Folder ${name} was already gone from the server. It is removed from this PC too.`, tone: 'info' }
         : { text: `Folder ${name} is gone from the server, so the change was dropped and the folder is removed from this PC.`, tone: 'info' };
+    case 'notEmpty':
+      return { text: `${name} was not deleted: it still holds mail. Open it to look, then try again.`, tone: 'info' };
     default:
       return { text: `${account} refused to ${verb} the folder ${name}, so the change was undone.`, tone: 'danger' };
   }

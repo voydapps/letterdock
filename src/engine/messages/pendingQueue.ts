@@ -65,6 +65,8 @@ export interface MovePayload extends MailPayload {
   copies?: { id: number; key: string }[];
   /** The clean-up that made this move (`cleanup_log.id`): a refused move is taken out of its History entry. */
   logId?: number;
+  /** This move is an undo: the user was told "restored". */
+  undo?: true;
   /** The clean-up that this move takes back. */
   undoOf?: number;
 }

@@ -385,6 +385,35 @@ describe('undo while the server works', () => {
   });
 });
 
+describe('an undo said "restored", and the server knew better', () => {
+  it.each(['toast', 'History'])('the user is told once when that is known (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });
+    const end = await clean();
+    await sent();
+    await offline();
+    for (const s of ['Two', 'Three']) await server!.expunge('Trash', uidOn('Trash', s));
+    if (from === 'toast') expect((await undo(end.undoToken)).restored).toHaveLength(3);
+    else expect(await undoLog(end.logId)).toMatchObject({ restored: 3 });
+    expect(h!.eventsOfType('undo:changed')).toEqual([]);
+    await online();
+    await sent();
+    await waitFor('told', () => h!.eventsOfType('undo:changed').length > 0);
+    expect(h!.eventsOfType('undo:changed')).toEqual([{ type: 'undo:changed', notBack: 2 }]);
+    expect(on('INBOX')).toEqual(['One']);
+    if (from === 'History') expect((await history())[0]).toMatchObject({ restored: 1, gone: 2 });
+  });
+
+  it('an ordinary move of a mail that is gone says nothing about an undo', async () => {
+    await boot({ inbox: [mail('One')] });
+    await offline();
+    await server!.expunge('INBOX', uidOn('INBOX', 'One'));
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await online();
+    await sent();
+    expect(h!.eventsOfType('undo:changed')).toEqual([]);
+  });
+});
+
 describe('the server did the move and its answer was lost', () => {
   for (const plugins of [DEFAULT_PLUGINS, DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS')]) {
     const name = plugins === DEFAULT_PLUGINS ? '' : ' (no UIDPLUS)';

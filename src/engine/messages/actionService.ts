@@ -369,6 +369,9 @@ export class ActionService implements PendingOpsApi {
     }
     if (this.queue.count(accountId) === 0) return Promise.resolve();
     const p: Promise<void> = this.runLoop(accountId).finally(() => {
+      const notBack = this.notBack.get(accountId) ?? 0;
+      this.notBack.delete(accountId);
+      if (notBack > 0) this.ctx.hub.emit({ type: 'undo:changed', notBack });
       if (this.runners.get(accountId) === p) this.runners.delete(accountId);
       this.background.delete(p);
       if (this.rerun.delete(accountId)) void this.flush(accountId);
@@ -998,6 +1001,7 @@ export class ActionService implements PendingOpsApi {
           destFolderId: e.destFolderId,
           ...(copies ? { copies } : {}),
           ...(opts.logId !== undefined ? { logId: opts.logId } : {}),
+          ...(opts.by === 'undo' ? { undo: true } : {}),
           ...(opts.undoOf !== undefined ? { undoOf: opts.undoOf } : {}),
         });
         accounts.add(e.accountId);
@@ -1104,6 +1108,9 @@ export class ActionService implements PendingOpsApi {
   private canRun(accountId: string): boolean {
     return this.sessions.has(accountId) && this.sessions.get(accountId).isReady();
   }
+
+  /** Mail that an undo said was restored, but that is gone: told once, at the end of a pass. */
+  private notBack = new Map<string, number>();
 
   /** What the server refused for now in the pass over the queue that is running (per account). */
   private held = new Map<string, HeldOps>();
@@ -1602,7 +1609,8 @@ export class ActionService implements PendingOpsApi {
       const notBack: (MovedMail & { gone: boolean })[] = [];
       /** The mail did not get to where this move takes it. */
       const didNotHappen = (op: MoveOp, isGone: boolean) => {
-        const { key, date, size, logId, undoOf } = op.p;
+        const { key, date, size, logId, undo, undoOf } = op.p;
+        if (undo && isGone) this.notBack.set(accountId, (this.notBack.get(accountId) ?? 0) + 1);
         if (logId !== undefined) undone.push({ accountId, key, date, size, logId });
         if (undoOf !== undefined) notBack.push({ accountId, key, date, size, logId: undoOf, gone: isGone });
       };

@@ -21,6 +21,8 @@
 
 ### Fixed
 - Deleting a folder no longer deletes mail in it that you have not seen, or that could not be moved out first.
+- If the server refused to move a message out of a folder while you deleted that folder or emptied Trash or Spam, the message could be deleted for good. It now stays.
+- Pressing Delete twice quickly could delete a message for good instead of moving it to Trash.
 - Empty Trash no longer deletes mail that came in after you pressed it, or that you had just taken out.
 - One change that the mail server refuses for a while no longer holds up all the others.
 - Folders that you create, rename or delete without a connection now end up right, also when you use a name again.

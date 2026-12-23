@@ -494,6 +494,33 @@ describe('Empty Trash next to moves that are not over', () => {
     } else expect([r, saved]).toEqual([saved ? 1 : 0, r === 1]);
   });
 
+  it.each<['Trash' | 'Junk', 'delete' | 'spam', boolean]>([
+    ['Trash', 'delete', false], ['Trash', 'delete', true], ['Junk', 'spam', false],
+  ])('%s is emptied while a refused move into it still waits: the mail is shown where it is (%s, clean-up: %s)', async (path, type, cleanUp) => {
+    await boot({ inbox: [mail('One'), mail('Stays', { from: 'bob@x.example' })], folders: { [path]: [mail('Gone')] } });
+    await offline();
+    if (cleanUp) await clean();
+    else await act([idOf('INBOX', 'One')], { type });
+    await call('folders.empty', { folderId: folder(path) });
+    server!.rejectCommands(['UID MOVE']);
+    await online();
+    await sent();
+    expect([on('INBOX'), on(path)]).toEqual([['One', 'Stays'], []]);
+    expect([here('INBOX'), here(path)]).toEqual([['One', 'Stays'], []]);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['One', 'Stays']);
+    rowsAreTrue('INBOX');
+  });
+
+  it('the folder it was going to is gone from the server: the mail is shown again', async () => {
+    await boot({ inbox: [mail('One')], folders: { Junk: [] } });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'spam' });
+    await call('folders.empty', { folderId: folder('Junk') });
+    h!.engine.actions.foldersGone(acc, [h!.engine.ctx.folders.row(folder('Junk'))!]);
+    expect(here('INBOX')).toEqual(['One']);
+  });
+
   it('mail that was on its way into Trash is deleted with the rest, and an undo of that move does not bring it back by name only', async () => {
     await boot({ inbox: [mail('Back'), mail('Stays')] });
     await offline();

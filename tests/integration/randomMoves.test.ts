@@ -71,6 +71,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   }
   const { INBOX, ...folders } = boxes;
   if (all) folders[all] = [...rawOf.values()];
+  else folders['Junk'] = [];
   server = await startFakeImap({
     inbox: INBOX!,
     folders,
@@ -94,7 +95,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   const call = <T>(ch: string, req?: unknown) => engine.handle(ch, req) as Promise<T>;
   const nameIn = (raw: unknown) => /Subject: (.*)\r?\n/.exec(String(raw))![1]!;
   const on = (path: string) => (srv.raw.getMailbox(path)?.messages ?? []).map((m) => ({ name: nameIn(m.raw), uid: m.uid, flags: m.flags }));
-  const paths = () => ['INBOX', 'Projects', 'Shopping', 'Archive', TRASH, ...(all ? [all] : [])].filter((p) => srv.raw.getMailbox(p) !== undefined);
+  const paths = () => ['INBOX', 'Projects', 'Shopping', 'Archive', TRASH, ...(all ? [all] : ['Junk'])].filter((p) => srv.raw.getMailbox(p) !== undefined);
   const row = (path: string) => engine.ctx.folders.rowByPath(acc, path);
   /** Also pinned mail, which the page lists apart. */
   const rows = (path: string) =>
@@ -138,6 +139,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   const steps: Step[] = [];
   let online = true;
   let jobs = 0;
+  /** In some runs the server refuses moves for good: then it is not known where the mail must be, only that it lives. */
+  const refuses = rnd() < 0.3;
   const net = async (on_: boolean) => {
     online = on_;
     await call('system.networkChanged', { online: on_ });
@@ -167,7 +170,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   const actions: [number, () => Promise<unknown>][] = [
     [4, async () => {
       const list = some(visible(), 0.25);
-      const dest = pick(['Projects', 'Shopping', 'INBOX', TRASH, 'Archive'].filter((p) => row(p)));
+      const dest = pick(['Projects', 'Shopping', 'INBOX', TRASH, 'Archive', ...(all ? [] : ['Junk'])].filter((p) => row(p)));
       const mine = list.filter((m) => m.path !== dest);
       if (mine.length === 0) return;
       const r = await call<ApplyActionRes>('messages.apply', { messageIds: mine.map((m) => m.id), action: { type: 'move', destFolderId: row(dest)!.id } });
@@ -203,7 +206,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
         const m = [...s.from.values()].find((x) => x.name === subject);
         // Gmail puts it back in the folder it was taken from: that can be All Mail.
         const path = all ? engine.ctx.folders.row(engine.ctx.messages.row(id)?.folder_id ?? -1)?.path : m?.path;
-        if (m) mails.get(m.name)!.at = path && row(path) && path !== 'Shopping' && path !== all ? path : null;
+        if (m) Object.assign(mails.get(m.name)!, { at: path && row(path) && path !== 'Shopping' && path !== all ? path : null, mayDie: false });
       }
       if (r.restored.length > 0) for (const m of s.from.values()) if (!r.restored.some((id) => engine.ctx.messages.row(id)?.subject === m.name) && mails.get(m.name)!.at === TRASH) mails.get(m.name)!.at = null;
       say(`undo: ${r.restored.length} of ${s.from.size}${r.later || r.unsure ? `, ${r.later}+${r.unsure} later` : ''}`);
@@ -233,6 +236,37 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     [2, async () => {
       say('answers get lost');
       srv.loseAnswers(kind === 'noMove' ? ['UID COPY', 'UID EXPUNGE'] : ['UID MOVE'], 1);
+    }],
+    [2, async () => {
+      const code = refuses && rnd() < 0.7 ? undefined : 'INUSE';
+      say(`the server says ${code ? 'not now' : 'no'}`);
+      srv.rejectNext([kind === 'noMove' ? 'UID COPY' : 'UID MOVE'], { times: 1 + Math.floor(rnd() * 3), text: 'No.', ...(code ? { code } : {}) });
+    }],
+    [2, async () => {
+      const p = pick([TRASH, TRASH, ...(all ? [] : ['Junk'])]);
+      const f = row(p)!;
+      if (rnd() < 0.5) {
+        // Right behind moves into it that did not run yet.
+        if (online) await net(false);
+        const list = some(visible(), 0.3);
+        await call('messages.apply', { messageIds: list.map((m) => m.id), action: { type: p === TRASH ? 'delete' : 'spam' } });
+        moved(list, p);
+        say(`offline, ${list.map((m) => m.name.slice(5)).join(',')} to ${p}${refuses ? ', the server will say no' : ''}`);
+        if (refuses) srv.rejectNext([kind === 'noMove' ? 'UID COPY' : 'UID MOVE'], { times: 2, text: 'No.' });
+      }
+      // What the user sees in another folder is not emptied, wherever the server has it at the moment.
+      const choose = () => {
+        const out = new Set(visible(['Archive', TRASH, 'Junk'].filter((x) => x !== p)).map((m) => m.name));
+        for (const name of [...rows(p).map((m) => m.subject), ...on(p).map((m) => m.name)]) {
+          if (!out.has(name)) Object.assign(mails.get(name)!, { chosen: true, mayDie: true, at: null });
+        }
+      };
+      choose();
+      say(`empty ${p} (${rows(p).map((m) => m.subject.slice(5)).join(',')})`);
+      const before = engine.actions.queue.folderOps(acc).length;
+      const done = call('folders.empty', { folderId: f.id }).catch(() => undefined);
+      for (let i = 0; i < 20 && engine.actions.queue.folderOps(acc).length === before; i++) await new Promise((res) => setTimeout(res, 1)).then(choose);
+      await done;
     }],
     [2, async () => {
       const p = pick(paths().filter((x) => x !== all));
@@ -297,6 +331,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       await engine.actions.flush(acc);
       return engine.actions.count(acc) === 0;
     });
+    // Nothing waits any more, so nothing is hidden (a sync would not always notice).
+    expect(engine.ctx.db.prepare('SELECT subject FROM message WHERE flag_deleted = 1').pluck().all()).toEqual([]);
     const same = () =>
       (!all || !on(TRASH).some((m) => whereOnServer(m.name).length > 1)) &&
       paths().filter((p) => p !== all).every((p) => JSON.stringify(rows(p).map((m) => m.subject).sort()) === JSON.stringify(on(p).map((m) => m.name).sort()));
@@ -326,7 +362,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       if (!m.mayDie) expect([name, 'is there', anywhere > 0]).toEqual([name, 'is there', true]);
       if (!twoOfIt.has(name)) expect([name, 'once', copies.length <= 1]).toEqual([name, 'once', true]);
       if (!m.chosen) expect([name, at]).toEqual([name, [m.home]]);
-      if (m.at !== null && !m.mayDie && !twoOfIt.has(name)) expect([name, at]).toEqual([name, [m.at]]);
+      if (m.at !== null && !refuses && !m.mayDie && !twoOfIt.has(name)) expect([name, at]).toEqual([name, [m.at]]);
       if (copies[0] && !twoOfIt.has(name)) {
         const flags = [...copies[0].flags].filter((f) => f === '\\Flagged' || f === '\\Answered').sort();
         expect([name, flags]).toEqual([name, [...m.flags].sort()]);

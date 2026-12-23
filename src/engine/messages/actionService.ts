@@ -617,6 +617,7 @@ export class ActionService implements PendingOpsApi {
     this.queue.remove(op);
     if (op.p.after !== undefined) this.ctx.messages.relocate(row.id, src.id, -row.id); // the one in front goes on
     else this.placeAt(row, src, op.p.origUid, op.p.srcUv, removed);
+    this.showAgain(row);
   }
 
   /**
@@ -641,6 +642,16 @@ export class ActionService implements PendingOpsApi {
       removed.push(dup);
     }
     this.ctx.messages.relocate(row.id, folder.id, at);
+  }
+
+  /**
+   * A row is back where the mail is. It may be hidden: Empty Trash hid it on its way there. It stays hidden while it is
+   * to be deleted for good, or while Gmail takes it away with another copy.
+   */
+  private showAgain(row: MessageRow): void {
+    if (row.flag_deleted === 0 || this.queue.waiting(row.account_id, row.id, 'delete').length > 0) return;
+    for (const o of this.queue.moveOps()) if (o.p.copies?.some((c) => c.id === row.id)) return;
+    this.ctx.messages.setFlagColumn([row.id], 'flag_deleted', false);
   }
 
   /** The number of the same mail in this folder, when another row has it. */
@@ -1544,6 +1555,7 @@ export class ActionService implements PendingOpsApi {
           if (behind) this.tell(behind, here);
           else if (found?.folder_id === src.id) {
             this.placeAt(found, src, out.uid, srcUv, removed);
+            this.showAgain(found);
             updated.push(found.id);
           }
           continue;
@@ -1560,11 +1572,7 @@ export class ActionService implements PendingOpsApi {
         if (!found && src) this.fetchAgain(src, { accountId, mid: op.p.mid, key: op.p.key, date: op.p.date, size: op.p.size });
         if (!row) continue;
         // It was to be deleted for good after the move: that does not happen either.
-        const deletes = this.queue.waiting(accountId, row.id, 'delete');
-        if (deletes.length > 0) {
-          this.queue.removeMany(deletes);
-          this.ctx.messages.setFlagColumn([row.id], 'flag_deleted', false);
-        }
+        this.queue.removeMany(this.queue.waiting(accountId, row.id, 'delete'));
         if (!src) {
           // Its folder is not here now: it comes back with the folder.
           this.ctx.messages.deleteById(row.id);
@@ -1573,6 +1581,7 @@ export class ActionService implements PendingOpsApi {
         }
         if (out.why === 'flagged') this.ctx.messages.setFlagColumn([row.id], 'flag_flagged', true);
         this.placeAt(row, src, out.uid, srcUv, removed);
+        this.showAgain(row);
         updated.push(row.id);
       }
       if (undone.length > 0) this.watcher?.refused(undone);

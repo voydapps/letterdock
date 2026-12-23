@@ -10,7 +10,7 @@ import type {
 } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
-import type { ActionService, MoveEntry } from '../messages/actionService';
+import type { ActionService, MovedMail, MoveEntry } from '../messages/actionService';
 import { DAY_MS, type SenderMail } from './senderMail';
 
 const KEEP_MS = 30 * DAY_MS;
@@ -40,6 +40,7 @@ interface ItemRow {
   key: string;
   message_id: string | null;
   date_ms: number;
+  size: number | null;
   message_pk: number;
   folder_id: number | null;
   folder_path: string;
@@ -108,13 +109,13 @@ export class CleanupLog {
   add(logId: number, moved: MoveEntry[]): void {
     if (moved.length === 0) return;
     const ins = this.ctx.db.prepare(
-      `INSERT INTO cleanup_item (log_id, account_id, key, message_id, date_ms, message_pk, folder_id, folder_path, subject)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO cleanup_item (log_id, account_id, key, message_id, date_ms, size, message_pk, folder_id, folder_path, subject)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
     );
     for (const m of moved) {
       const folder = this.ctx.folders.row(m.srcFolderId);
       const row = this.ctx.messages.row(m.id)!;
-      ins.run(logId, m.accountId, m.key!, m.messageIdHeader, m.dateMs ?? row.date_ms, m.id, folder?.id ?? null, folder?.path ?? '', row.subject.slice(0, 200));
+      ins.run(logId, m.accountId, m.key!, m.messageIdHeader, row.date_ms, row.size, m.id, folder?.id ?? null, folder?.path ?? '', row.subject.slice(0, 200));
     }
     this.ctx.db.prepare('UPDATE cleanup_log SET count = count + ?, ts = ? WHERE id = ?').run(moved.length, this.ctx.now(), logId);
   }
@@ -130,14 +131,14 @@ export class CleanupLog {
   }
 
   /** The server refused these moves: they never happened. Returns the entries that changed. */
-  refused(entries: { key: string; logId?: number }[]): { logId: number; address: string; kind: string; n: number }[] {
+  refused(entries: MovedMail[]): { logId: number; address: string; kind: string; n: number }[] {
     const out = new Map<number, number>();
     const del = this.ctx.db.prepare(
-      'DELETE FROM cleanup_item WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND log_id = ? AND state = 0 LIMIT 1)',
+      'DELETE FROM cleanup_item WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND date_ms = ? AND size IS ? AND log_id = ? AND state = 0 LIMIT 1)',
     );
     for (const e of entries) {
       if (e.logId === undefined) continue;
-      const n = del.run(e.key, e.logId).changes;
+      const n = del.run(e.key, e.date, e.size ?? null, e.logId).changes;
       if (n > 0) out.set(e.logId, (out.get(e.logId) ?? 0) + n);
     }
     const res: { logId: number; address: string; kind: string; n: number }[] = [];
@@ -152,14 +153,14 @@ export class CleanupLog {
   }
 
   /** Undo queued the way back, but the server did not do it: in Trash again, or gone from there. */
-  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void {
+  notRestored(entries: (MovedMail & { gone: boolean })[]): void {
     const mark = this.ctx.db.prepare(
-      'UPDATE cleanup_item SET state = ?, tried = 1 WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND log_id = ? AND state = 1 LIMIT 1)',
+      'UPDATE cleanup_item SET state = ?, tried = 1 WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND date_ms = ? AND size IS ? AND log_id = ? AND state = 1 LIMIT 1)',
     );
     const count = this.ctx.db.prepare('UPDATE cleanup_log SET restored = restored - 1, gone = gone + ? WHERE id = ?');
     let n = 0;
     for (const e of entries) {
-      if (mark.run(e.gone ? 2 : 0, e.key, e.logId).changes === 0) continue;
+      if (mark.run(e.gone ? 2 : 0, e.key, e.date, e.size ?? null, e.logId).changes === 0) continue;
       count.run(e.gone ? 1 : 0, e.logId);
       n++;
     }
@@ -284,6 +285,7 @@ export class CleanupLog {
           messageIdHeader: i.message_id,
           key: i.key,
           dateMs: i.date_ms,
+          size: i.size,
         };
         left.push(e);
         itemOf.set(e, i.id);

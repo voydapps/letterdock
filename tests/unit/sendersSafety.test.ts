@@ -403,7 +403,7 @@ describe('the History while a job still runs', () => {
       return (await box.engine.actions.applyPart([one], { type: 'move', destFolderId: trash }, { by: 'app', logId: id, inTx: (m) => log.add(id, m) })).moved;
     };
     const [m] = await move();
-    log.refused([{ key: m!.key!, logId: id }]);
+    log.refused([{ accountId: 'a', key: m!.key, date: m!.dateMs, size: m!.size, logId: id }]);
     t += 40 * DAY;
     inbox('New', { dateMs: t, internalMs: t });
     log.prune();

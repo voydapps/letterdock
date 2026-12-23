@@ -110,13 +110,23 @@ export async function openBox(c: ImapFlow, path: string, readOnly = false) {
   }
 }
 
+/** A mail that was found by what it looks like. */
+export interface Hit {
+  uid: number;
+  sameSize: boolean;
+  /** Both sizes are known and not the same: another mail with this Message-ID, or a server that counts anew. */
+  otherSize: boolean;
+  /** There are no more mails like this one in the folder than were asked for. */
+  alone: boolean;
+}
+
 /**
  * Look for mails in the open mailbox. With a Message-ID the date must be the same too (some senders use one id for
  * every mail); of several, the one with the same size is taken. Without one: date, sender and subject.
  * Two mails never get the same number.
  */
-export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly T[], from = 1): Promise<Map<T, { uid: number; sameSize: boolean }>> {
-  const out = new Map<T, { uid: number; sameSize: boolean }>();
+export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly T[], from = 1): Promise<Map<T, Hit>> {
+  const out = new Map<T, Hit>();
   const box = c.mailbox;
   if (!box) throw lost();
   if (wanted.length === 0 || box.exists === 0 || box.uidNext <= from) return out;
@@ -138,13 +148,13 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
   }
   const list = (await c.fetchAll(range, { uid: true, envelope: true, internalDate: true, size: true }, { uid: true })) as unknown as FetchedLike[];
   if (!c.usable || !c.mailbox) throw lost();
-  interface Hit {
+  interface Found {
     uid: number;
     date: number;
     size: number | null;
   }
-  const byKey = new Map<string, Hit[]>();
-  const keyOf = (accountId: string, m: FetchedLike): { key: string; hit: Hit } => {
+  const byKey = new Map<string, Found[]>();
+  const keyOf = (accountId: string, m: FetchedLike): { key: string; hit: Found } => {
     const r = fetchedToHeader(accountId, 0, m);
     return {
       key: messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject }),
@@ -159,16 +169,20 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
     else byKey.set(key, [hit]);
   }
   const taken = new Set<number>();
+  const keyFor = (w: T) => w.key ?? messageKey({ accountId: w.accountId, messageId: w.mid, dateMs: 0, from: null, subject: '' });
+  const looksLike = (w: T, h: Found, exact: boolean) =>
+    (w.mid === null || w.date === undefined || h.date === w.date) && (!exact || (w.size != null && h.size === w.size));
+  const asked = new Map<string, number>();
+  const kind = (w: T) => `${keyFor(w)}|${w.date}|${w.size}`;
+  for (const w of wanted) asked.set(kind(w), (asked.get(kind(w)) ?? 0) + 1);
   const pass = (exact: boolean) => {
     for (const w of wanted) {
       if (out.has(w)) continue;
-      const key = w.key ?? messageKey({ accountId: w.accountId, messageId: w.mid, dateMs: 0, from: null, subject: '' });
-      const hit = byKey.get(key)?.find(
-        (h) => !taken.has(h.uid) && (w.mid === null || w.date === undefined || h.date === w.date) && (!exact || (w.size != null && h.size === w.size)),
-      );
+      const like = (byKey.get(keyFor(w)) ?? []).filter((h) => looksLike(w, h, exact));
+      const hit = like.find((h) => !taken.has(h.uid));
       if (!hit) continue;
       taken.add(hit.uid);
-      out.set(w, { uid: hit.uid, sameSize: exact });
+      out.set(w, { uid: hit.uid, sameSize: exact, otherSize: !exact && w.size != null && hit.size !== null, alone: like.length <= asked.get(kind(w))! });
     }
   };
   pass(true);
@@ -179,23 +193,31 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
 /**
  * Open a folder and find where these mails are in it now. `expectedUv`: the UIDVALIDITY that the uids belong to; when
  * the folder has another one, or a uid is not known, the mail is looked for. `uv` null: there is no such folder.
+ * `forGood`: for a permanent delete a mail that is looked for must be known exactly, and there must be no second one like
+ * it. `unclear`: these were not taken because of that.
  */
 export async function locate<T extends MailId & { uid: number | null }>(
   c: ImapFlow,
   path: string,
   expectedUv: number | null,
   items: readonly T[],
-): Promise<{ uv: number | null; rebuilt: boolean; at: Map<T, number> }> {
+  forGood = false,
+): Promise<{ uv: number | null; rebuilt: boolean; at: Map<T, number>; unclear: T[] }> {
   const at = new Map<T, number>();
+  const unclear: T[] = [];
   const box = await openBox(c, path);
-  if (!box) return { uv: null, rebuilt: false, at };
+  if (!box) return { uv: null, rebuilt: false, at, unclear };
   const uv = Number(box.uidValidity);
   const rebuilt = expectedUv !== null && uv !== expectedUv;
   const known = rebuilt ? [] : items.filter((i) => i.uid !== null);
   const there = await present(c, known.map((i) => i.uid!));
   for (const i of known) if (there.has(i.uid!)) at.set(i, i.uid!);
-  for (const [i, hit] of await findMails(c, items.filter((i) => rebuilt || i.uid === null))) at.set(i, hit.uid);
-  return { uv, rebuilt, at };
+  for (const [i, hit] of await findMails(c, items.filter((i) => rebuilt || i.uid === null))) {
+    if (hit.otherSize) continue;
+    if (forGood && !(hit.sameSize && hit.alone && i.date !== undefined)) unclear.push(i);
+    else at.set(i, hit.uid);
+  }
+  return { uv, rebuilt, at, unclear };
 }
 
 /**
@@ -333,15 +355,17 @@ export async function moveMails<T extends MoveItem>(
   }
 
   /** Look in the target folder: first in what came after the mark, then in all of it. */
-  async function inTarget<I extends MoveItem>(items: readonly I[]): Promise<Map<I, { uid: number; sameSize: boolean }>> {
-    const out = new Map<I, { uid: number; sameSize: boolean }>();
+  async function inTarget<I extends MoveItem>(items: readonly I[]): Promise<Map<I, Hit>> {
+    const out = new Map<I, Hit>();
     const dest = await openBox(c, o.to, true);
     if (!dest) return out;
     res.destUv = Number(dest.uidValidity);
     const next = items.reduce<number | null>((n, i) => (i.sent?.next != null && i.sent.uv === res.destUv ? Math.min(n ?? i.sent.next, i.sent.next) : n), null);
     if (next !== null && next > 1) for (const [i, hit] of await findMails(c, items.filter((i) => i.sent), next)) out.set(i, hit);
     const used = new Set([...out.values()].map((v) => v.uid));
-    for (const [i, hit] of await findMails(c, items.filter((i) => !out.has(i)))) if (!used.has(hit.uid)) out.set(i, hit);
+    for (const [i, hit] of await findMails(c, items.filter((i) => !out.has(i)))) {
+      if (!used.has(hit.uid) && !hit.otherSize) out.set(i, hit);
+    }
     return out;
   }
 

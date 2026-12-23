@@ -23,7 +23,8 @@ const open = (o: Partial<OpenMailOptions> = {}) => {
   const { db } = openMailDatabase({ dataDir: dir, log: nullLogger(), now: () => t, ...o });
   return (box = offlineMailbox({ now: () => t, db }));
 };
-const mail = (n: string) => ({ messageId: `<${n}@x>`, subject: n, from: { name: 'News', address: NEWS }, dateMs: t - DAY, internalMs: t - DAY });
+const OLD = t - DAY;
+const mail = (n: string) => ({ messageId: `<${n}@x>`, subject: n, from: { name: 'News', address: NEWS }, dateMs: OLD, internalMs: OLD });
 const inFolder = (path: string) =>
   box!.db.prepare('SELECT subject FROM message WHERE folder_id = ? ORDER BY subject').pluck().all(box!.folder('a', path)) as string[];
 

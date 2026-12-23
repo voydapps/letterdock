@@ -111,6 +111,7 @@ CREATE TABLE cleanup_item (
   key         TEXT NOT NULL,                                        -- fingerprint, checked before anything is moved back
   message_id  TEXT,
   date_ms     INTEGER NOT NULL,
+  size        INTEGER,                                              -- with the date: tells two mails with one Message-ID apart
   message_pk  INTEGER NOT NULL,
   folder_id   INTEGER REFERENCES folder(id) ON DELETE SET NULL,     -- where it was; empty when that folder was deleted
   folder_path TEXT NOT NULL,

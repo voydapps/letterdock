@@ -440,6 +440,148 @@ describe('nothing is deleted for good by surprise', () => {
   });
 });
 
+describe('two mails with one Message-ID (a direct copy and the copy of a mailing list)', () => {
+  const at = new Date(Date.now() - 7_200_000);
+  const twin = (subject: string, more = '') => ({
+    raw: rawMessage({ subject, messageId: '<twin@x>', from: `News <${NEWS}>`, date: at, ...(more ? { text: more } : {}) }),
+    flags: [] as string[],
+  });
+  const direct = twin('Direct');
+  const list = twin('List', 'The same text with the footer of the list.');
+  const orders: ['first' | 'last'][] = [['first'], ['last']];
+  const order = (o: 'first' | 'last') => (o === 'first' ? [direct, list] : [list, direct]);
+  const twoOrders = orders.flatMap(([a]) => orders.map(([b]) => [a, b] as const));
+  /** The folder gets new numbers while the server does nothing else for us, and this PC reads it again. */
+  const rebuild = async (path: string, mails: { raw: string; flags: string[] }[]) => {
+    server!.resetMailbox(path, mails);
+    await sync(path);
+  };
+  const forGood = (id: number) => call('messages.apply', { messageIds: [id], action: { type: 'deletePermanent' }, confirm: true });
+
+  it.each(twoOrders)('a permanent delete that waits hits the right one after the folder was rebuilt (%s, %s)', async (o, then) => {
+    await boot({ inbox: [mail('Old'), ...order(o)] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await forGood(idOf('INBOX', 'Direct'));
+    await rebuild('INBOX', order(then));
+    server!.allowCommands();
+    await sent();
+    expect(on('INBOX')).toEqual(['List']);
+    await waitFor('here too', () => here('INBOX').join() === 'List');
+  });
+
+  it.each([false, true])('a permanent delete does nothing when its mail is gone and only the other one is left (read again: %s)', async (read) => {
+    await boot({ inbox: [direct, list] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    if (!read) await offline();
+    await forGood(idOf('INBOX', 'Direct'));
+    server!.resetMailbox('INBOX', [mail('Fresh'), list]);
+    if (read) await sync('INBOX');
+    server!.allowCommands();
+    if (!read) await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['Fresh', 'List']);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['Fresh', 'List']);
+  });
+
+  it.each([false, true])('two that are the same in everything: a permanent delete that lost its place deletes neither (read again: %s)', async (read) => {
+    await boot({ inbox: [direct, mail('Old')] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    if (!read) await offline();
+    await forGood(idOf('INBOX', 'Direct'));
+    server!.resetMailbox('INBOX', [direct, direct]);
+    if (read) await sync('INBOX');
+    server!.allowCommands();
+    if (!read) await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['Direct', 'Direct']);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['Direct', 'Direct']);
+  });
+
+  it('a permanent delete of an older version, which does not know date and size: only in a folder that was not rebuilt', async () => {
+    await boot({ inbox: [mail('Old'), direct, list] });
+    const old = () => {
+      const { db } = h!.engine.ctx;
+      const op = db.prepare("SELECT id, payload_json FROM pending_op WHERE kind = 'delete'").get() as { id: number; payload_json: string };
+      const { date: _d, size: _s, ...p } = JSON.parse(op.payload_json) as Record<string, unknown>;
+      h!.engine.actions.queue.forAccount(acc)[0]!.p = p as never;
+      db.prepare('UPDATE pending_op SET payload_json = ? WHERE id = ?').run(JSON.stringify(p), op.id);
+    };
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await forGood(idOf('INBOX', 'Old'));
+    await waitFor('not running', () => !h!.engine.actions.queue.hasInFlight(acc, h!.engine.actions.queue.forAccount(acc).map((x) => (x.p as { msgId: number }).msgId)));
+    old();
+    server!.allowCommands();
+    await sent();
+    expect(on('INBOX')).toEqual(['Direct', 'List']);
+
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await forGood(idOf('INBOX', 'Direct'));
+    await waitFor('not running', () => !h!.engine.actions.queue.hasInFlight(acc, h!.engine.actions.queue.forAccount(acc).map((x) => (x.p as { msgId: number }).msgId)));
+    old();
+    await rebuild('INBOX', [list, direct]);
+    server!.allowCommands();
+    await sent();
+    expect(on('INBOX')).toEqual(['Direct', 'List']);
+    expect(here('INBOX')).toEqual(['Direct', 'List']);
+  });
+
+  it.each(twoOrders)('a flag that waits goes to the right one after the folder was rebuilt (%s, %s)', async (o, then) => {
+    await boot({ inbox: [mail('Old'), ...order(o)] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await act([idOf('INBOX', 'Direct')], { type: 'flag', flagged: true });
+    await rebuild('INBOX', order(then));
+    server!.allowCommands();
+    await sent();
+    expect(flagsOn('INBOX', 'Direct')).toContain('\\Flagged');
+    expect(flagsOn('INBOX', 'List')).not.toContain('\\Flagged');
+  });
+
+  it('a flag for a mail that is gone does not go to the other one', async () => {
+    await boot({ inbox: [direct, list] });
+    await offline();
+    await act([idOf('INBOX', 'Direct')], { type: 'flag', flagged: true });
+    server!.resetMailbox('INBOX', [list]);
+    await online();
+    await sent();
+    expect(flagsOn('INBOX', 'List')).not.toContain('\\Flagged');
+  });
+
+  it('a clean-up that waits does not take the other one', async () => {
+    await boot({ inbox: [direct], folders: { Projects: [list] } });
+    await offline();
+    await act([idOf('INBOX', 'Direct')], { type: 'delete' });
+    server!.resetMailbox('INBOX', [list]);
+    await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['List']);
+  });
+
+  it.each(orders.flatMap(([o]) => [['toast', o], ['History', o]] as const))('undo brings the right one back when Trash was rebuilt (%s, %s)', async (from, o) => {
+    await boot({ inbox: [direct], folders: { Trash: [list] } });
+    const end = await clean();
+    await sent();
+    await rebuild('Trash', order(o));
+    const r = from === 'toast' ? (await undo(end.undoToken)).restored.length : (await undoLog(end.logId)).restored;
+    expect(r).toBe(1);
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Direct'], ['List']]);
+  });
+
+  it.each(['toast', 'History'])('undo says "gone" when only the other one is left in Trash (%s)', async (from) => {
+    await boot({ inbox: [direct, mail('Other')], folders: { Trash: [list] } });
+    const end = await clean();
+    await sent();
+    const other = server!.mailbox('Trash').messages.filter((m) => subjectOf(m.raw) === 'Other').map((m) => ({ raw: String(m.raw), flags: [] }));
+    await rebuild('Trash', [list, ...other]);
+    const r = from === 'toast' ? await undo(end.undoToken) : await undoLog(end.logId);
+    expect(r).toMatchObject({ asked: 2, gone: 1, unsure: 0 });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Other'], ['List']]);
+  });
+});
+
 describe('Empty Trash next to moves that are not over', () => {
   const empty = () => call('folders.empty', { folderId: folder('Trash') });
   const restoredTo = (path: string) => waitFor(`here in ${path}`, () => here(path).includes('Back'));

@@ -21,7 +21,7 @@ import type { EngineContext, SendersApi } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
-import { breathe, inParts, pacer, PartSize, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove } from '../messages/actionService';
+import { breathe, inParts, pacer, PartSize, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove, type MovedMail } from '../messages/actionService';
 import type { JobControl, JobEnd, Jobs } from '../messages/jobs';
 import type { UnsubscribeService } from '../messages/unsubscribeService';
 import { SenderChoices } from './choices';
@@ -213,12 +213,12 @@ export class SendersService implements SendersApi, ChangeWatcher {
     this.tell();
   }
 
-  refused(entries: { accountId: string; key: string; logId?: number }[]): void {
+  refused(entries: MovedMail[]): void {
     for (const r of this.log.refused(entries)) if (r.kind === 'auto') this.choices.notMoved(r.address, r.n);
     this.tell();
   }
 
-  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void {
+  notRestored(entries: (MovedMail & { gone: boolean })[]): void {
     this.log.notRestored(entries);
   }
 

@@ -10,16 +10,20 @@ import type { AppError } from '../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/connection';
 import type { Mark } from '../imap/moveMails';
+import { sameMail, type Remembered } from './identity';
 
 export type FlagColumn = 'flag_seen' | 'flag_flagged';
 
-/** Set a flag on one message. The message is found again by id when the op runs. */
-export interface FlagPayload {
+/**
+ * The message a change is about: its row id, and what tells it from another mail, because SQLite uses the ids of
+ * deleted rows again. (Ops of older versions have no date and size, or only the Message-ID.)
+ */
+export interface MailPayload extends Remembered {
   msgId: number;
-  /** RFC Message-ID header, used to find the row again if its id is gone. */
-  mid: string | null;
-  /** Fingerprint of the message (shared/messageKey.ts): SQLite uses the ids of deleted rows again. */
-  key?: string;
+}
+
+/** Set a flag on one message. The message is found again by id when the op runs. */
+export interface FlagPayload extends MailPayload {
   folderId: number;
   col: FlagColumn;
   value: boolean;
@@ -36,10 +40,7 @@ export interface FlagPayload {
  *             (`after`), and the first one, when its result is known, tells the second where the mail is.
  * It ends only with what the server says: moved, still there, or gone (imap/moveMails.ts).
  */
-export interface MovePayload {
-  msgId: number;
-  mid: string | null;
-  key?: string;
+export interface MovePayload extends MailPayload {
   srcFolderId: number;
   destFolderId: number;
   /** Uid in the source folder on the SERVER. Null: not known (see `after`), the mail is looked for. */
@@ -50,9 +51,6 @@ export interface MovePayload {
   after?: number;
   /** The numbers of the target folder right before the command went out. */
   sent?: Mark;
-  /** Date and size: with the Message-ID they tell this mail from another one on the server. */
-  date?: number;
-  size?: number | null;
   /**
    * Set when the folder is not on this PC any more: its path on the server. From then on the ids above mean
    * nothing (SQLite gives them to new folders).
@@ -71,10 +69,7 @@ export interface MovePayload {
 }
 
 /** Delete one message for good. */
-export interface DeletePayload {
-  msgId: number;
-  mid: string | null;
-  key?: string;
+export interface DeletePayload extends MailPayload {
   folderId: number;
   uv: number | null;
 }
@@ -117,10 +112,7 @@ export interface FolderEmptyPayload {
 }
 
 /** Set the Answered or Forwarded flag on the source of a reply or forward. Best effort. */
-export interface RepliedPayload {
-  msgId: number;
-  mid: string | null;
-  key?: string;
+export interface RepliedPayload extends MailPayload {
   folderId: number;
   flag: '\\Answered' | '$Forwarded';
 }
@@ -177,14 +169,6 @@ function msgIdOf(o: PendingOp): number | null {
     default:
       return null;
   }
-}
-
-/**
- * Can two remembered messages with the same row id be the same mail? Only a difference that is known
- * for certain says no (ops queued by an older version have no fingerprint, only the Message-ID).
- */
-function sameMail(a: { mid: string | null; key?: string }, b: { mid: string | null; key?: string }): boolean {
-  return a.key !== undefined && b.key !== undefined ? a.key === b.key : a.mid === b.mid;
 }
 
 const MAX_BATCH = 500;
@@ -352,17 +336,17 @@ export class PendingQueue {
     return s;
   }
 
-  private moves(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp[] {
+  private moves(accountId: string, msgId: number, who?: Remembered): MoveOp[] {
     return this.about(accountId, msgId).filter((o): o is MoveOp => o.kind === 'move' && (!who || sameMail(o.p, who)));
   }
 
   /** The first move of this message: where the mail is on the server until that one ran. */
-  firstMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
+  firstMove(accountId: string, msgId: number, who?: Remembered): MoveOp | undefined {
     return this.moves(accountId, msgId, who)[0];
   }
 
   /** The last one: what the user wants. */
-  lastMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
+  lastMove(accountId: string, msgId: number, who?: Remembered): MoveOp | undefined {
     return this.moves(accountId, msgId, who).at(-1);
   }
 

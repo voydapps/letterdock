@@ -11,6 +11,7 @@ import { ScheduledDialogsHost } from './features/scheduled/ScheduledPane';
 import { RuleEditorHost } from './features/rules/RuleEditorDialog';
 import { RunRuleHost } from './features/rules/RunRuleDialog';
 import { LightHosts } from './features/light/LightHosts';
+import { CleanupHost } from './features/senders/CleanupHost';
 import { EmlDropOverlay } from './features/shell/EmlDropOverlay';
 import { useGlobalShortcuts } from './features/shell/useGlobalShortcuts';
 import { Banner, Button, MenuHost } from './components/ui';
@@ -84,6 +85,7 @@ export function App() {
       <RuleEditorHost />
       <RunRuleHost />
       <LightHosts />
+      <CleanupHost />
       <MenuHost />
       <ContactPopoverHost />
       <ToastStack />

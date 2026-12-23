@@ -38,6 +38,7 @@ import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
 import { activePreset } from '../../store/app';
 import { ConversationPane, ConversationView } from './ConversationView';
 import { DeleteButton, toolbarFolded, toolbarKeys } from './toolbarBits';
+import { cleanUpSender, senderOfRow } from '../../store/cleanup';
 import { isHeld, releaseAutoOpen, releaseOnInput, useCountOpenOnRelease } from '../../lib/autoOpen';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { AddressButton, AddressLinks } from '../../components/ContactPopover';
@@ -110,6 +111,12 @@ export function ReadingPane() {
       {content}
     </main>
   );
+}
+
+/** "Clean up this sender..." in a "..." menu. */
+export function cleanUpEntry(m: ListItem): MenuEntry[] {
+  const s = senderOfRow(m);
+  return s ? [{ label: 'Clean up this sender...', icon: 'broom', onSelect: () => cleanUpSender(s.address, s.name) }] : [];
 }
 
 /** A search result with "Show conversation (N)" under the subject (DESIGN-SPEC 3.10.5). */
@@ -505,6 +512,7 @@ function Toolbar({
             ...(colorToggle ? [{ label: colorToggle.label, icon: colorToggle.icon, onSelect: colorToggle.run }] : []),
             { label: 'View source', onSelect: onSource },
             { label: 'Save as .eml...', icon: 'download', onSelect: () => void saveAsEml(header.id) },
+            ...cleanUpEntry(header),
             ...(header.from && canMakeRuleFrom(header)
               ? [{ label: 'Create rule from this sender...', icon: 'rules' as const, onSelect: () => createRuleFromSender(header.accountId, header.from) }]
               : []),

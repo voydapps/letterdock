@@ -46,7 +46,19 @@ export interface BulkQuestion {
   flaggedPinned: number;
   title: (count: number) => string;
   button: string;
+  /** Of them: messages of an account without a Trash folder, so they are deleted for good. */
+  forGood: number;
   onYes: (keepFlaggedPinned: boolean) => void;
+}
+
+/** "Select all" delete: how many of the messages have no Trash folder to go to. */
+export function forGoodCount(ids: MessageId[]): number {
+  const all = allOf(ids);
+  if (!all) return 0;
+  const folders = useApp.getState().folders;
+  return all.snap.perAccount
+    .filter((a) => !folders.some((f) => f.accountId === a.accountId && f.role === 'trash'))
+    .reduce((n, a) => n + a.messages, 0);
 }
 
 interface BulkState {
@@ -59,8 +71,14 @@ interface BulkState {
   event: (e: JobProgress) => void;
 }
 
-// The "Select all" job that is running: how its end reaches the code that started it.
-let waiting: { jobId: string; done: (e: JobProgress) => void } | null = null;
+// Jobs that are waited for, by id: several can run at once (a server search beside a clean-up).
+const listeners = new Map<string, (e: JobProgress) => void>();
+
+/** Hear every `job:progress` of one job. Returns the way to stop listening. */
+export function watchJob(jobId: string, on: (e: JobProgress) => void): () => void {
+  listeners.set(jobId, on);
+  return () => void listeners.delete(jobId);
+}
 
 export const useBulk = create<BulkState>((set, get) => ({
   question: null,
@@ -71,15 +89,14 @@ export const useBulk = create<BulkState>((set, get) => ({
     const p = get().progress;
     if (!p || get().stopping) return;
     set({ stopping: true });
-    if (waiting?.jobId === p.jobId) {
+    if (listeners.has(p.jobId)) {
       call('job.cancel', { jobId: p.jobId }).catch((e) => toastError(asAppError(e).message));
     }
   },
   event: (e) => {
     const p = get().progress;
-    if (!p || p.jobId !== e.jobId) return;
-    if (!e.finished) set({ progress: { ...p, done: e.done, total: e.total } });
-    else if (waiting?.jobId === e.jobId) waiting.done(e);
+    if (p?.jobId === e.jobId && !e.finished) set({ progress: { ...p, done: e.done, total: e.total } });
+    listeners.get(e.jobId)?.(e);
   },
 }));
 
@@ -154,6 +171,7 @@ export function askFirst(
   dest: string,
   run: (ids: MessageId[], keepFlaggedPinned: boolean) => void,
 ): void {
+  const forGood = action.type === 'delete' ? forGoodCount(ids) : 0;
   const all = allOf(ids);
   const accounts = useApp.getState().accounts;
   const name = (id: string) => accounts.find((a) => a.id === id)?.displayName ?? 'Account';
@@ -179,6 +197,7 @@ export function askFirst(
         : [...counts].map(([id, count]) => ({ name: name(id), count })),
     total,
     flaggedPinned: Math.min(flaggedPinned, total),
+    forGood,
     ...questionWords(action, dest),
     onYes: (keep) => {
       const kept = keep && !all ? new Set(rows.filter(isFlaggedOrPinned).map((m) => m.id)) : null;
@@ -217,9 +236,8 @@ function busy(): boolean {
   return true;
 }
 
-function begin(jobId: string, action: MessageAction, permanent: boolean, total: number): void {
-  if (total <= PROGRESS_OVER && !waiting) return;
-  const verb = verbOf(action, permanent);
+function begin(jobId: string, verb: string, total: number): void {
+  if (total <= PROGRESS_OVER) return;
   useBulk.setState({ progress: { jobId, verb, done: 0, total }, stopping: false });
   useUndo.setState({ announce: `${verb}, ${countMessages(total)}` });
 }
@@ -310,7 +328,7 @@ export async function runInParts(
   };
   const again: MessageId[] = [];
 
-  begin(jobId, action, opts.permanent, total);
+  begin(jobId, verbOf(action, opts.permanent), total);
   if (leaving) {
     const gone = new Set(ids);
     hideRows((id) => gone.has(id));
@@ -371,6 +389,34 @@ export async function runInParts(
   return out.done > 0;
 }
 
+/** True when another big action runs; says so. */
+export function jobBusy(): boolean {
+  return busy();
+}
+
+/**
+ * Start an engine job and wait for its end, with the progress toast (and Stop) when it is big.
+ * An Error: the job never started.
+ */
+export async function waitForJob(
+  jobId: string,
+  verb: string,
+  total: number,
+  start: () => Promise<unknown>,
+): Promise<JobProgress | Error> {
+  let settle: (e: JobProgress | Error) => void = () => undefined;
+  const ended = new Promise<JobProgress | Error>((resolve) => (settle = resolve));
+  const stopListening = watchJob(jobId, (e) => e.finished && settle(e));
+  begin(jobId, verb, total);
+  start().catch((e) => settle(new Error(asAppError(e).message)));
+  try {
+    return await ended;
+  } finally {
+    stopListening();
+    if (useBulk.getState().progress?.jobId === jobId) end();
+  }
+}
+
 /** "Select all" past the loaded rows: one job in the engine, followed by `job:progress` events. */
 export async function runSelection(
   all: AllSelected,
@@ -393,10 +439,6 @@ export async function runSelection(
 
   const run = async (): Promise<boolean> => {
     if (busy()) return false;
-    let settle: (e: JobProgress | Error) => void = () => undefined;
-    const ended = new Promise<JobProgress | Error>((resolve) => (settle = resolve));
-    waiting = { jobId, done: settle };
-    begin(jobId, action, opts.permanent, total);
     const list = useList.getState();
     const ticked = list.selectedIds;
     if (leaving) {
@@ -405,14 +447,11 @@ export async function runSelection(
       takeAway(ticked);
     } else if (action.type === 'markRead') list.patch(ticked, { seen: action.read });
     else if (action.type === 'flag') list.patch(ticked, { flagged: action.flagged });
-    call('selection.apply', req).catch((e) => settle(new Error(asAppError(e).message)));
     let end_: JobProgress | Error;
     try {
-      end_ = await ended;
+      end_ = await waitForJob(jobId, verbOf(action, opts.permanent), total, () => call('selection.apply', req));
     } finally {
-      waiting = null;
       hideRows(null);
-      end();
     }
     await useList.getState().refresh();
     if (end_ instanceof Error) {

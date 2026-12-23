@@ -189,6 +189,19 @@ export function Sidebar({ variant }: { variant: 'full' | 'rail' | 'drawer' }) {
           <Icon name="flag" />
           <span className="nm">Flagged</span>
         </div>
+        <div
+          role="treeitem"
+          aria-level={2}
+          aria-selected={view.kind === 'senders' || view.kind === 'sender'}
+          tabIndex={0}
+          data-nav
+          className={`srow sub inset-focus ${view.kind === 'senders' || view.kind === 'sender' ? 'sel' : ''}`}
+          onClick={() => go({ kind: 'senders' })}
+          onKeyDown={(e) => e.key === 'Enter' || e.key === ' ' ? (e.preventDefault(), go({ kind: 'senders' })) : undefined}
+        >
+          <Icon name="people" />
+          <span className="nm">Senders</span>
+        </div>
         <div className="sec">
           ACCOUNTS
           <IconButton icon="plus" label="Add account (Ctrl+Shift+A)" size="sm" onClick={addAccount} />
@@ -321,6 +334,17 @@ function Rail({
         {...roving('flagged')}
       >
         <Icon name="flag" size={20} />
+      </button>
+      <button
+        type="button"
+        className={`rail-tile ${view.kind === 'senders' || view.kind === 'sender' ? 'sel' : ''}`}
+        title="Senders"
+        aria-label="Senders"
+        aria-current={view.kind === 'senders' || view.kind === 'sender' ? 'page' : undefined}
+        onClick={() => go({ kind: 'senders' })}
+        {...roving('senders')}
+      >
+        <Icon name="people" size={20} />
       </button>
       <div className="rail-sep" role="separator" />
       <div className="rail-accts scroll">

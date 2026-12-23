@@ -1,0 +1,624 @@
+/* Clean-up dialogs (DESIGN-SPEC 0.8 C1, C2). 16px between parts, 4px inside one. */
+.dlg.cl-dlg {
+  width: 520px;
+  max-width: 92vw;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dlg.cl-dlg h3,
+.dlg.cl-dlg .foot,
+.cl-also {
+  flex: none;
+}
+.cl-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  margin: 0 -24px;
+  padding: 0 24px 2px;
+}
+.cl-name {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.cl-addr {
+  font-size: 12px;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+.dlg p.cl-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--t1);
+}
+.cl-counts {
+  margin-top: 16px;
+  /* Room for the number and three places, so nothing below jumps when the count arrives. */
+  min-height: 92px;
+}
+.cl-total {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+.cl-places {
+  list-style: none;
+  padding: 0;
+  margin: 4px 0 0;
+}
+.cl-places li {
+  display: flex;
+  gap: 8px;
+  line-height: 20px;
+}
+.cl-place {
+  width: 120px;
+  padding-left: 12px;
+  color: var(--t2);
+  flex: none;
+}
+.cl-num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  min-width: 40px;
+  flex: none;
+}
+.cl-detail {
+  color: var(--t2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.dlg p.cl-zero,
+.cl-zero {
+  margin-top: 4px;
+}
+.cl-skel {
+  height: 12px;
+  margin: 8px 12px 0;
+  width: 40%;
+  border-radius: 4px;
+  background: var(--hover);
+}
+.cl-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 16px;
+  margin-top: 8px;
+}
+.cl-from {
+  color: var(--t2);
+}
+.cl-acc {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ac);
+}
+.cl-notes {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+.cl-server .link {
+  font-size: 12px;
+}
+.cl-server .spin {
+  margin-right: 6px;
+}
+.cl-options {
+  margin-top: 16px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.dlg p.cl-help,
+.cl-help {
+  font-size: 12px;
+  line-height: 18px;
+  margin: 0 0 4px;
+  color: var(--t2);
+}
+.cl-options > .cl-help {
+  padding-left: 28px;
+}
+.dlg p.cl-line {
+  margin: 4px 0;
+}
+.cl-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 12px 0 4px;
+}
+.cl-choice + .cl-help,
+.cl-choice + .cl-help + .cl-help {
+  padding-left: 0;
+}
+.dlg p.cl-also {
+  font-size: 12px;
+  line-height: 18px;
+  margin-top: 12px;
+}
+.dlg p.cl-also:empty {
+  margin-top: 0;
+}
+.dlg.cl-dlg .foot {
+  margin-top: 12px;
+}
+.cl-go {
+  min-width: 168px;
+}
+.cl-error {
+  color: var(--t1);
+}
+.cl-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+  max-height: 172px;
+  overflow: auto;
+}
+.cl-list li,
+.cl-pageline {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 28px;
+}
+.cl-list li > span:first-child,
+.cl-pageline > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.cl-groups {
+  max-height: min(320px, 40vh);
+  overflow: auto;
+  margin: 12px 0;
+}
+.cl-group {
+  font-weight: 600;
+  margin: 8px 0 4px;
+}
+/* Narrow window: the full width, buttons under each other with the main one first. */
+@media (max-width: 559px) {
+  .dlg.cl-dlg,
+  .dlg.cl-bulk {
+    width: 100%;
+    max-width: 100%;
+  }
+  .dlg.cl-dlg .foot,
+  .dlg.cl-bulk .foot {
+    flex-direction: column-reverse;
+    align-items: stretch;
+  }
+}
+
+/* ---------- the Senders page ---------- */
+.snd-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  background: var(--bg-surface);
+}
+.snd-wrap {
+  width: 100%;
+  max-width: 1148px;
+  padding: 16px 24px 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  container-type: inline-size;
+}
+.snd-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.snd-head h1 {
+  font-size: 20px;
+  line-height: 28px;
+  font-weight: 600;
+  margin-right: auto;
+}
+.snd-head .rtabs {
+  margin: 0;
+}
+.snd-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.snd-intro {
+  color: var(--t2);
+  margin: 8px 0 12px;
+}
+.snd-filters {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.snd-filters .inp {
+  width: auto;
+}
+.snd-filters .snd-find {
+  width: 240px;
+  max-width: 100%;
+}
+.snd-chips {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+.snd-note {
+  min-height: 24px;
+  line-height: 24px;
+  font-size: 12px;
+  color: var(--t2);
+}
+.snd-note .spin {
+  margin-right: 6px;
+}
+.snd-grid {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.snd-table {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+.snd-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.snd-row {
+  display: grid;
+  grid-template-columns: 44px minmax(240px, 1fr) 72px 112px 80px 80px 132px 32px;
+  align-items: center;
+  column-gap: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.snd-scroll .snd-row {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+.snd-scroll .snd-row:hover {
+  background: var(--hover);
+}
+.snd-scroll .snd-row.sel {
+  background: var(--sel);
+}
+.snd-table:focus-visible .snd-row.focus {
+  box-shadow:
+    inset 0 0 0 2px var(--ring-o),
+    inset 0 0 0 3px var(--ring-i);
+}
+.snd-hrow {
+  height: 32px;
+  flex: none;
+  background: var(--bg-alt);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t2);
+  /* The rows have a scroll bar beside them. */
+  scrollbar-gutter: stable;
+  overflow: hidden;
+}
+.snd-row .c-mail,
+.snd-row .c-never {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+/* Numbers and the date next to them need more than the 8px of the grid. */
+.snd-row .c-last {
+  padding-left: 16px;
+}
+.snd-row .c-tick {
+  display: grid;
+  place-items: center;
+  height: 100%;
+}
+.snd-tick {
+  width: 44px;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+.snd-tick .box {
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--ctrl);
+  border-radius: 3px;
+  display: grid;
+  place-items: center;
+  color: var(--on-accent);
+  background: var(--bg-surface);
+}
+.snd-tick.checked .box {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.snd-tick:hover .box {
+  border-color: var(--accent);
+}
+.snd-tick svg.i {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+.c-name {
+  min-width: 0;
+}
+.snd-open {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+  padding: 0;
+}
+.snd-l1,
+.snd-l2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.snd-nm {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.snd-open:hover .snd-nm {
+  text-decoration: underline;
+}
+.snd-l2 {
+  display: block;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  color: var(--t2);
+}
+.snd-hint {
+  font-size: 12px;
+  color: var(--t2);
+  flex: none;
+}
+.snd-badges {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+.snd-more {
+  font-size: 11px;
+  color: var(--t2);
+}
+.snd-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.snd-choice:hover {
+  background: var(--pressed);
+}
+.snd-choice.unset {
+  color: var(--t2);
+  opacity: 0;
+}
+.snd-row .c-act .ibtn {
+  opacity: 0;
+}
+.snd-row:hover .snd-choice.unset,
+.snd-row.focus .snd-choice.unset,
+.snd-row:hover .c-act .ibtn,
+.snd-row.focus .c-act .ibtn,
+.snd-row .c-act .ibtn:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .snd-choice.unset,
+  .snd-row .c-act .ibtn {
+    opacity: 1;
+  }
+}
+.snd-skel {
+  height: 48px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  padding-left: 52px;
+  border-bottom: 1px solid var(--border);
+}
+.snd-skel i {
+  height: 10px;
+  width: 220px;
+  max-width: 60%;
+  border-radius: 4px;
+  background: var(--hover);
+}
+.snd-skel i + i {
+  width: 320px;
+  max-width: 80%;
+}
+.snd-bar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin: 0 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  box-shadow: var(--e2);
+}
+.snd-count {
+  font-weight: 600;
+  margin-right: 8px;
+}
+/* The undo toast is bottom right: keep it off the bar and the last rows. */
+.app.has-toast .snd-wrap {
+  padding-bottom: 72px;
+}
+@container (max-width: 899px) {
+  .snd-row {
+    grid-template-columns: 44px minmax(0, 1fr) 56px 112px 64px 120px 32px;
+  }
+  .snd-row .c-acc {
+    display: none;
+  }
+}
+/* Two lines per row: name, then the numbers. */
+.snd-grid.two .snd-hrow > :not(.c-tick) {
+  display: none;
+}
+.snd-grid.two .snd-hrow {
+  grid-template-columns: 44px minmax(0, 1fr);
+  background: none;
+}
+.snd-grid.two .snd-scroll .snd-row {
+  grid-template-columns: 44px minmax(0, 1fr) 32px;
+}
+.snd-grid.two .snd-row .c-mail,
+.snd-grid.two .snd-row .c-never,
+.snd-grid.two .snd-row .c-last,
+.snd-grid.two .snd-row .c-acc,
+.snd-grid.two .snd-row .c-new {
+  display: none;
+}
+.snd-grid.two .snd-row .c-act .ibtn {
+  opacity: 1;
+}
+
+/* Automatic and History: one line per entry, wrapping in a narrow window. */
+.snd-scroll-page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 16px;
+}
+.snd-items {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+.snd-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 0;
+  min-height: 56px;
+  border-bottom: 1px solid var(--border);
+}
+.snd-item .inp {
+  width: 240px;
+  max-width: 100%;
+}
+.snd-who {
+  flex: 1 1 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.snd-who b {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.snd-who span {
+  font-size: 12px;
+  color: var(--t2);
+}
+.snd-item-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  align-items: center;
+  /* Room for "Turn on anyway" too, so the boxes beside it line up. */
+  min-width: 200px;
+}
+.snd-log .snd-item-actions {
+  min-width: 72px;
+}
+.snd-log {
+  gap: 8px;
+}
+.snd-when {
+  width: 96px;
+  font-size: 12px;
+  color: var(--t2);
+}
+.snd-said,
+.snd-subjects {
+  flex-basis: 100%;
+  margin: 0;
+  padding-left: 40px;
+  font-size: 12px;
+  color: var(--t2);
+}
+.snd-subjects {
+  list-style: none;
+}
+.snd-subjects li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (forced-colors: active) {
+  .snd-tick.checked .box {
+    forced-color-adjust: none;
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  .snd-scroll .snd-row.sel {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}

@@ -5,6 +5,7 @@ import { useList } from '../../store/list';
 import { useOutbox } from '../../store/outbox';
 import { openScheduledView, scheduledTarget, useScheduled } from '../../store/scheduled';
 import { useUi } from '../../store/ui';
+import { useCleanup } from '../../store/cleanup';
 import { useUpdates } from '../../store/updates';
 import { toast, reportActionError } from '../../store/toasts';
 import { call } from '../../lib/api';
@@ -107,6 +108,7 @@ export function StatusBar() {
   const update = useUpdates((s) => s.status);
   const tier = useTier();
   const [busy, setBusy] = useState(false);
+  const cleaned = useCleanup((s) => s.today);
   const [now, refreshNow] = useNow(30_000);
   const left = leftModel({ accounts, statuses, authRequired, online, progress, now });
   const middle = middleText({
@@ -197,6 +199,7 @@ export function StatusBar() {
   };
 
   const short = tier === 4;
+  // "12 cleaned today": the quiet sign of automatic choices (DESIGN-SPEC 0.8 C3). Lowest priority.
   const fullLeft = [left.text, left.progress, left.checked && `· ${left.checked}`].filter(Boolean).join(' ');
   const showExtras = tier === 0;
 
@@ -228,8 +231,23 @@ export function StatusBar() {
       ) : (
         <div className="sb-fill" />
       )}
-      {right.length > 0 ? (
+      {right.length > 0 || cleaned > 0 ? (
         <div className="sb-right">
+          {cleaned > 0 && tier === 0 ? (
+            <>
+              <button
+                type="button"
+                className="sb-btn sb-mute"
+                onClick={() => {
+                  useCleanup.setState({ tab: 'history' });
+                  useUi.getState().setView({ kind: 'senders' });
+                }}
+              >
+                {cleaned.toLocaleString('en-US')} cleaned today
+              </button>
+              {right.length > 0 ? <span className="sb-div" aria-hidden="true" /> : null}
+            </>
+          ) : null}
           {right.map((r, i) => (
             <RightView
               key={r.id}

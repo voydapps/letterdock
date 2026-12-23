@@ -4,6 +4,7 @@ import { Icon } from '../../components/Icon';
 import { AccountBadge, Button, EmptyState, IconButton, Switch, useMenu, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useRules } from '../../store/rules';
+import { useCleanup } from '../../store/cleanup';
 import { useUi } from '../../store/ui';
 import { useAccountColor, useAccountMap } from '../../lib/hooks';
 import { asAppError, call } from '../../lib/api';
@@ -51,6 +52,19 @@ export function RulesPage() {
       </div>
       <p className="lead">
         Rules sort new mail for you, for example move mail from a shop into a folder. They run on this PC while Letterdock is running. They don&apos;t change filters on Gmail or your email provider.
+      </p>
+      <p className="hint">
+        Choices for single senders are on the Senders page.{' '}
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            useCleanup.setState({ tab: 'auto' });
+            useUi.getState().setView({ kind: 'senders' });
+          }}
+        >
+          Open
+        </button>
       </p>
       <div className="rtabs" role="tablist" aria-label="Rules" onKeyDown={onTabKey}>
         {TABS.map(([id, label]) => (

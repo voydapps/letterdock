@@ -173,9 +173,14 @@ function BulkQuestionDialog({ q }: { q: BulkQuestion }) {
       {q.perAccount.length > 1 ? (
         <p className="dlg-p">{q.perAccount.map((a) => `${a.name} ${a.count.toLocaleString('en-US')}`).join(', ')}.</p>
       ) : null}
+      {q.forGood > 0 ? (
+        <p className="dlg-p">
+          <b>{countMessages(q.forGood)}</b> in an account without a Trash folder will be deleted for good.
+        </p>
+      ) : null}
       {takesLong(count) ? <p className="dlg-p">This can take a few minutes. You can undo it.</p> : null}
       {q.flaggedPinned > 0 ? (
-        <Checkbox checked={keep} onChange={setKeep} label={`Keep the ${q.flaggedPinned.toLocaleString('en-US')} flagged or pinned`} />
+        <Checkbox checked={keep} onChange={setKeep} label={`Keep ${countMessages(q.flaggedPinned)} that ${q.flaggedPinned === 1 ? 'is' : 'are'} flagged or pinned`} />
       ) : null}
       <div className="foot">
         <Button onClick={close}>Cancel</Button>

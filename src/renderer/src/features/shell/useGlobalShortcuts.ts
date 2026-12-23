@@ -39,6 +39,8 @@ function focusPane(dir: 1 | -1): void {
       sel: '#pane-reading',
       get: () => document.querySelector<HTMLElement>('#pane-reading .rtool button') ?? document.querySelector<HTMLElement>('#pane-reading'),
     },
+    // The quiet offer to clean up a sender (DESIGN-SPEC 0.8 C4).
+    { sel: '.toast.offer', get: () => document.querySelector<HTMLElement>('.toast.offer') },
     { sel: '.statusbar', get: () => document.querySelector<HTMLElement>('.statusbar button:not([disabled])') },
   ];
   const current = stops.findIndex((p) => document.activeElement?.closest(p.sel));
@@ -80,6 +82,14 @@ export function useGlobalShortcuts(): void {
         return;
       }
       if (useMenu.getState().menu) return;
+      if (e.altKey && e.key === 'ArrowLeft' && !e.ctrlKey && !e.shiftKey) {
+        const u = useUi.getState();
+        if (u.page === 'mail' && (u.view.kind === 'sender' || u.view.kind === 'senders')) {
+          e.preventDefault();
+          u.setView(u.view.kind === 'sender' ? { kind: 'senders' } : u.sendersBack);
+          return;
+        }
+      }
       const target = e.target as HTMLElement | null;
       const inMail = !target || target === document.body || !!target.closest('#pane-list, #pane-reading');
       if (PLAIN_KEYS.includes(sc.id) && !inMail) return;
@@ -106,7 +116,7 @@ export function useGlobalShortcuts(): void {
       }
       const first = list.items.find((m) => m.id === ids[0]);
       // The outbox and Scheduled views have no message list on screen (Scheduled has its own keys): message keys must not touch rows that are hidden.
-      const messageLevel = ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled';
+      const messageLevel = ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled' && ui.view.kind !== 'senders';
 
       const cardAttr = target?.closest('.ccard[data-mid]')?.getAttribute('data-mid');
       // While rows are ticked, the keys act on them, also with focus inside the open conversation.
@@ -169,6 +179,9 @@ export function useGlobalShortcuts(): void {
           if (ui.mode === 'narrow' && ui.readerOpen) return run(() => ui.set({ readerOpen: false }));
           if (list.selectMode) return run(() => list.setSelectMode(false));
           if (list.boxMode) return run(() => list.clearSelection());
+          // Back from the Senders page, or from one sender's mail to the page.
+          if (ui.view.kind === 'sender') return run(() => ui.setView({ kind: 'senders' }));
+          if (ui.view.kind === 'senders') return run(() => ui.setView(ui.sendersBack));
           return;
         }
         default:

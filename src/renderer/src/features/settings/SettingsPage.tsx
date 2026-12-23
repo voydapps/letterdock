@@ -823,6 +823,17 @@ function MailSettings() {
       <p className="hint rad-hint" id="conv-help">
         Shows replies to the same subject as one row. Messages you sent are included. Turn it off to see every message by itself.
       </p>
+      <div style={{ margin: '4px 0 2px' }}>
+        <Switch
+          checked={settings.offerCleanup}
+          onChange={(v) => void set({ offerCleanup: v })}
+          label="Offer to clean up a sender"
+          describedBy="offer-help"
+        />
+      </div>
+      <p className="hint rad-hint" id="offer-help">
+        Asks once after you delete 3 messages you did not open.
+      </p>
       <h2>SENDING</h2>
       <SelectField
         label="Time to undo a sent message"

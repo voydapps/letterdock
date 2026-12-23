@@ -2,13 +2,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { SelectionSnapshot } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
-import { call, isUnsupported } from '../../lib/api';
+import { call } from '../../lib/api';
 import { allLoadedTicked, useList } from '../../store/list';
 
 /** The snapshot behind the banner's "Select all N" link, once the engine has counted. */
 let offer: SelectionSnapshot | null = null;
-/** The engine answered that it cannot count: do not ask again in this session. */
-let cannotCount = false;
 
 /** Ctrl+A in the list: the loaded rows first, then (pressed again) everything the banner offers. */
 export function selectAllStep(): void {
@@ -137,17 +135,13 @@ function OfferBanner() {
 
   useEffect(() => {
     let alive = true;
-    if (cannotCount) return;
     call('selection.create', req)
       .then((snap) => {
         if (!alive) return;
         offer = snap;
         setAnswer({ req, snap });
       })
-      .catch((e) => {
-        if (isUnsupported(e)) cannotCount = true;
-        if (alive) setAnswer({ req, snap: null });
-      });
+      .catch(() => alive && setAnswer({ req, snap: null }));
     return () => {
       alive = false;
       offer = null;
@@ -160,7 +154,7 @@ function OfferBanner() {
   return (
     <div className="sel-banner" role="status">
       All {n(shownRows)} shown {noun} are selected.{' '}
-      {cannotCount ? null : !counted ? (
+      {!counted ? (
         <span className="counting">
           <i className="spin" />
           Counting...

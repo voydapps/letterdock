@@ -44,6 +44,7 @@ import { SearchEmpty, SearchHeader, SearchNotes } from './SearchBits';
 import { HeaderCheck, SelectAllBanner } from './SelectAll';
 import { strip, useStripPaint } from './useStripPaint';
 import { countMessages } from '../../store/undo';
+import { cleanUpRows, cleanUpSender, senderOfRow, sendersOfRows } from '../../store/cleanup';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { ConversationParticipants, participantText } from './ConversationBits';
 import { copyText } from '../../lib/clipboard';
@@ -83,6 +84,10 @@ export function viewTitle(view: View, accounts: Account[], folders: Folder[]): s
     }
     case 'search':
       return `Results for "${view.query}"`;
+    case 'senders':
+      return 'Senders';
+    case 'sender':
+      return view.name ?? view.address;
   }
 }
 
@@ -434,8 +439,14 @@ export function MessageList({ className }: { className?: string }) {
       ) : (
         <div className="lhead">
           {mode === 'narrow' ? <SidebarToggle className="lhead-toggle" /> : null}
+          {view.kind === 'sender' ? (
+            <IconButton icon="back" label="Back to Senders" size="sm" onClick={() => useUi.getState().setView({ kind: 'senders' })} />
+          ) : null}
           <HeaderCheck />
-          <h2>{headerTitle}</h2>
+          <h2 title={view.kind === 'sender' ? view.address : undefined}>{headerTitle}</h2>
+          {view.kind === 'sender' ? (
+            <IconButton icon="broom" label="Clean up..." size="sm" onClick={() => cleanUpSender(view.address, view.name)} />
+          ) : null}
           <SortButton />
           <FilterButton />
           <IconButton
@@ -575,6 +586,7 @@ export function MessageList({ className }: { className?: string }) {
                       openOnly={boxMode && heldId === f.msg.id && !selectedSet.has(f.msg.id)}
                       focused={focusId === f.msg.id}
                       showBadge={showBadge}
+                      showFolder={view.kind === 'sender'}
                       density={density}
                       terms={terms}
                       snoozedView={view.kind === 'snoozed'}
@@ -633,6 +645,15 @@ function FilterButton() {
         openMenuAt(e.currentTarget, [
           { label: `${!unreadOnly ? '✓  ' : '    '}All messages`, onSelect: () => useUi.setState({ unreadOnly: false }) },
           { label: `${unreadOnly ? '✓  ' : '    '}Unread only`, onSelect: () => useUi.setState({ unreadOnly: true }) },
+          ...(view.kind === 'sender'
+            ? ([
+                'sep',
+                {
+                  label: `${view.includeTrash ? '✓  ' : '    '}Show Trash too`,
+                  onSelect: () => useUi.setState({ view: { ...view, includeTrash: !view.includeTrash } }),
+                },
+              ] as MenuEntry[])
+            : []),
         ])
       }
     >
@@ -815,6 +836,15 @@ function ListEmpty({
       />
     );
   switch (view.kind) {
+    case 'sender':
+      return (
+        <EmptyState
+          icon="mail"
+          title="No mail from this sender"
+          text={view.includeTrash ? undefined : 'Mail in Trash is hidden. Use Filter to show it.'}
+          action={<Button size="sm" onClick={() => useUi.getState().setView({ kind: 'senders' })}>Back to Senders</Button>}
+        />
+      );
     case 'all':
       return <EmptyState icon="mail" title="All inboxes are empty" text="Nothing new in any account." />;
     case 'unread':
@@ -933,6 +963,8 @@ interface RowProps {
   openOnly?: boolean;
   focused: boolean;
   showBadge: boolean;
+  /** "Mail from this sender": rows come from many folders. */
+  showFolder?: boolean;
   density: Density;
   terms: string[];
   snoozedView: boolean;
@@ -955,6 +987,7 @@ export const MessageRow = memo(function MessageRow({
   openOnly = false,
   focused,
   showBadge,
+  showFolder = false,
   density,
   terms,
   snoozedView,
@@ -1102,6 +1135,7 @@ export const MessageRow = memo(function MessageRow({
       {density !== 'compact' ? (
         <div className="snp">
           <SnoozedChip at={m.snoozeReturnedAt} />
+          {showFolder && folder ? <span className="fchip">{folderLabel(folder)}</span> : null}
           <span className="t">
             {youPrefix ? <span className="you">{youPrefix}</span> : null}
             <Highlight text={m.snippet} terms={terms} />
@@ -1288,6 +1322,20 @@ function snoozedMenu(m: ListItem, ids: number[]): MenuEntry[] {
   ];
 }
 
+/** "Clean up this sender..." (ticked rows of 2 or more senders: "these senders"). Not for your own mail. */
+function cleanEntries(m: ListItem, ids: number[]): MenuEntry[] {
+  const many = ids.length > 1;
+  const found = many ? sendersOfRows(ids) : [senderOfRow(m)].filter((s) => !!s);
+  if (found.length === 0) return [];
+  return [
+    {
+      label: found.length > 1 ? 'Clean up these senders...' : 'Clean up this sender...',
+      icon: 'broom',
+      onSelect: () => (many ? cleanUpRows(ids) : cleanUpSender(found[0]!.address, found[0]!.name)),
+    },
+  ];
+}
+
 function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
   const multi = ids.length > 1;
   const st = useList.getState();
@@ -1381,6 +1429,7 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
         if (m.from) useUi.getState().startSearch(`from:${m.from.address}`, null);
       },
     },
+    ...cleanEntries(m, ids),
     // Not for Sent, Drafts, Outbox or Scheduled mail, and not with several rows selected (DESIGN-SPEC 3.12.3).
     ...(!multi && !isDraft && canMakeRuleFrom(m) && ruleSender(m)
       ? ([

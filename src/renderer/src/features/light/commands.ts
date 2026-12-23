@@ -4,6 +4,7 @@ import type { Account, Folder, MessageHeader } from '../../../../shared/ipc';
 import type { IconName } from '../../components/Icon';
 import { useApp, accountInbox } from '../../store/app';
 import { selectAllStep } from '../list/SelectAll';
+import { cleanUpRows, sendersOfRows } from '../../store/cleanup';
 import { targetIds, useList, type ListItem } from '../../store/list';
 import { useUi, type SettingsSection, type View } from '../../store/ui';
 import { useThemeState } from '../../lib/hooks';
@@ -154,6 +155,10 @@ function messageCommands(): Command[] {
       },
     });
   }
+  if (sendersOfRows(ids).length > 0) {
+    const many = sendersOfRows(ids).length > 1;
+    add({ id: 'cleanUp', label: many ? 'Clean up these senders...' : 'Clean up this sender...', icon: 'broom', run: () => cleanUpRows(ids) });
+  }
   if (one && !drafts) {
     add({
       id: 'unsubscribe',
@@ -196,6 +201,7 @@ function goCommands(): Command[] {
   if (ui.page === 'mail' && ui.view.kind !== 'outbox' && ui.view.kind !== 'scheduled' && useList.getState().items.length > 0) {
     out.push({ id: 'selectAll', label: 'Select all', icon: 'check-sq', hint: 'Ctrl+A', run: selectAllStep });
   }
+  out.push({ id: 'go:senders', label: 'Go to Senders', icon: 'people', run: () => useUi.getState().setView({ kind: 'senders' }) });
   out.push({ id: 'go:all', label: 'Go to All inboxes', icon: 'stack', run: go({ kind: 'all' }) });
   role('inbox', 'Inbox');
   role('drafts', 'Drafts');

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../list/MessageList';
 import { ReadingPane } from '../reading/ReadingPane';
@@ -9,6 +9,9 @@ import { ResizeHandle } from '../../components/ui';
 import { LIMITS, useUi } from '../../store/ui';
 import { openIdOf, useList } from '../../store/list';
 
+// Loaded the first time the Senders page is opened.
+const SendersPage = lazy(() => import('../senders/SendersPage'));
+
 export function MailPanes() {
   const mode = useUi((s) => s.mode);
   const collapsed = useUi((s) => s.sidebarCollapsed);
@@ -18,6 +21,7 @@ export function MailPanes() {
   const readerOpen = useUi((s) => s.readerOpen);
   const hasMail = useList((s) => openIdOf(s) !== null || (!s.boxMode && s.selectedIds.length >= 2));
   const outbox = useUi((s) => s.view.kind === 'outbox');
+  const senders = useUi((s) => s.view.kind === 'senders');
   const scheduled = useUi((s) => s.view.kind === 'scheduled');
   const scheduledSelected = useScheduled((s) => s.selectedId !== null);
   const ref = useRef<HTMLDivElement>(null);
@@ -84,7 +88,11 @@ export function MailPanes() {
           <div className="handle" style={{ cursor: 'default' }} aria-hidden="true" />
         </>
       ) : null}
-      {outbox ? (
+      {senders ? (
+        <Suspense fallback={<div className="wel" aria-busy="true"><i className="spin big" /></div>}>
+          <SendersPage />
+        </Suspense>
+      ) : outbox ? (
         <OutboxPane />
       ) : mode === 'narrow' ? (
         showReader ? (

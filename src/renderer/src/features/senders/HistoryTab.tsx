@@ -1,0 +1,143 @@
+// "History": what clean-ups and choices moved, newest first, with Undo (DESIGN-SPEC 0.8 C3).
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { CleanupLogEntry } from '../../../../shared/ipc';
+import { Button, EmptyState, IconButton } from '../../components/ui';
+import { call } from '../../lib/api';
+import { countMessages, useUndo } from '../../store/undo';
+import { toastError } from '../../store/toasts';
+import { wordsOf } from './cleanupRun';
+import { day, num, senders } from './words';
+
+const PAGE = 50;
+
+export function HistoryTab() {
+  const [items, setItems] = useState<CleanupLogEntry[] | null>(null);
+  const [next, setNext] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState<Record<number, { subjects: string[]; more: number } | null>>({});
+  const [said, setSaid] = useState<Record<number, string>>({});
+  const count = useRef(PAGE);
+
+  const load = useCallback(() => {
+    call('cleanupLog.list', { limit: count.current }).then(
+      (r) => {
+        setItems(r.items);
+        setNext(r.nextCursor);
+        setError(null);
+      },
+      (e) => setError(wordsOf(e)),
+    );
+  }, []);
+  useEffect(() => {
+    load();
+    return window.api.on((e) => e.type === 'cleanup:logChanged' && load());
+  }, [load]);
+
+  const toggle = (id: number) => {
+    if (id in open) {
+      setOpen(({ [id]: _gone, ...rest }) => rest);
+      return;
+    }
+    setOpen((o) => ({ ...o, [id]: null }));
+    call('cleanupLog.items', { id }).then(
+      (r) => setOpen((o) => (id in o ? { ...o, [id]: r } : o)),
+      (e) => toastError(wordsOf(e)),
+    );
+  };
+
+  const undo = async (e: CleanupLogEntry) => {
+    try {
+      const r = await call('cleanupLog.undo', { id: e.id });
+      // The same step must not be undone again by Ctrl+Z or the toast.
+      useUndo.getState().drop(`cleanup:${e.id}`);
+      const parts = [`${countMessages(r.restored)} restored.`];
+      if (r.gone > 0) parts.push(`${num(r.gone)} could not be restored. They are no longer in Trash.`);
+      if (r.later > 0) parts.push(`${num(r.later)} can be restored when you are online.`);
+      setSaid((s) => ({ ...s, [e.id]: parts.join(' ') }));
+      load();
+    } catch (err) {
+      toastError(wordsOf(err));
+    }
+  };
+
+  if (error && !items) {
+    return <EmptyState icon="warn" title="Couldn't load History" text={error} action={<Button size="sm" onClick={load}>Try again</Button>} />;
+  }
+  if (!items) return <p className="snd-intro" aria-busy="true">Loading...</p>;
+  return (
+    <>
+      <p className="snd-intro">What was moved to Trash by Clean up and by your choices. Keeps 30 days.</p>
+      <div className="snd-scroll-page scroll">
+        {items.length === 0 ? (
+          <EmptyState icon="clock" title="Nothing cleaned yet" text="Clean up a sender and it shows here." />
+        ) : (
+          <ul className="snd-items">
+            {items.map((e) => {
+              const who = e.senders > 1 ? `Clean up: ${senders(e.senders)}` : (e.name ?? e.address);
+              const how =
+                e.kind === 'auto' ? `automatic${e.mode === 'age' ? ` (after ${e.days} days)` : e.mode === 'newest' ? ' (keep newest)' : ''}` : '';
+              const left = e.count - e.restored - e.gone;
+              const shown = open[e.id];
+              return (
+                <li key={e.id} className="snd-item snd-log">
+                  <IconButton
+                    icon={e.id in open ? 'chev-d' : 'chev-r'}
+                    label={`${e.id in open ? 'Hide' : 'Show'} subjects, ${who}`}
+                    size="sm"
+                    aria-expanded={e.id in open}
+                    onClick={() => toggle(e.id)}
+                  />
+                  <span className="snd-when">{when(e.ts)}</span>
+                  <div className="snd-who">
+                    <b>{who}</b>
+                    <span>{[countMessages(e.count), how].filter(Boolean).join(' · ')}</span>
+                  </div>
+                  <div className="snd-item-actions">
+                    {e.undone || left <= 0 ? (
+                      <span className="snd-hint">Undone</span>
+                    ) : (
+                      <Button size="sm" aria-label={`Undo, ${countMessages(left)}, ${who}`} onClick={() => void undo(e)}>
+                        Undo
+                      </Button>
+                    )}
+                  </div>
+                  {said[e.id] ? (
+                    <p className="snd-said" role="status">
+                      {said[e.id]}
+                    </p>
+                  ) : null}
+                  {e.id in open ? (
+                    <ul className="snd-subjects">
+                      {!shown ? <li>Loading...</li> : null}
+                      {shown?.subjects.map((s, i) => <li key={i}>{s || '(no subject)'}</li>)}
+                      {shown && shown.more > 0 ? <li>and {num(shown.more)} more</li> : null}
+                    </ul>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {next !== null ? (
+          <Button
+            size="sm"
+            onClick={() => {
+              count.current += PAGE;
+              load();
+            }}
+          >
+            Show older
+          </Button>
+        ) : null}
+      </div>
+    </>
+  );
+}
+
+/** "Today 09:12", "Yesterday", "3 Oct". */
+function when(ms: number): string {
+  const start = new Date().setHours(0, 0, 0, 0);
+  if (ms >= start) return `Today ${new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+  if (ms >= start - 86_400_000) return 'Yesterday';
+  return day(ms, false);
+}

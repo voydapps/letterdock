@@ -1,18 +1,16 @@
 // The Unsubscribe dialogs and steps (DESIGN-SPEC 3.13.1). This file loads the first time the user
 // presses Unsubscribe (dynamic import), so it costs nothing at start-up.
-import { useEffect, useState } from 'react';
 import type { MessageHeader, UnsubscribeInfo, UnsubscribeMethodKind } from '../../../../shared/ipc';
 import { Button, Dialog, TextField } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 import { useApp } from '../../store/app';
 import { useUi, type UnsubscribeRequest } from '../../store/ui';
-import { useList } from '../../store/list';
-import { useUndo } from '../../store/undo';
 import { toast, toastError } from '../../store/toasts';
-import { asAppError, call } from '../../lib/api';
+import { call } from '../../lib/api';
 import { applyToMessages } from '../../lib/actions';
 import { senderName } from '../../lib/format';
 import { openRuleEditor } from '../rules/ruleActions';
+import { cleanUpSender } from '../../store/cleanup';
 
 type Ctx = Pick<UnsubscribeRequest, 'header' | 'info' | 'onDone' | 'onBusy'>;
 
@@ -38,11 +36,10 @@ function proceed(r: Ctx & { method: UnsubscribeMethodKind }): void {
   else useUi.getState().set({ unsubscribe: { ...r, step: r.method === 'mailto' ? 'mailto' : 'page' } });
 }
 
-/** "Move all from this sender to Trash" (from the toast or the remembered line). */
-export function askTrashFromSender(h: MessageHeader, info: UnsubscribeInfo): void {
-  useUi.getState().set({
-    unsubscribe: { header: h, info, method: info.methods[0]?.kind ?? 'page', step: 'trash', onDone: () => undefined, onBusy: () => undefined },
-  });
+/** "Clean up..." (from the toast or the remembered line): the dialog for this sender. */
+export function cleanUpAfter(h: MessageHeader, info: UnsubscribeInfo): void {
+  const address = info.sender ?? h.from?.address;
+  if (address) cleanUpSender(address, h.from?.name ?? null);
 }
 
 /** "Create rule": From contains the address, move to Trash. Nothing is saved until the user saves. */
@@ -74,8 +71,8 @@ async function run(r: Ctx & { method: UnsubscribeMethodKind }, method: Unsubscri
           ? `Unsubscribed from ${listLabel(r.header, r.info)}`
           : `Unsubscribe request sent to ${name}. It can take a few days.`,
         {
-          actionLabel: 'Move all from this sender to Trash',
-          onAction: () => askTrashFromSender(r.header, r.info),
+          actionLabel: 'Clean up...',
+          onAction: () => cleanUpAfter(r.header, r.info),
           secondaryLabel: 'Create rule',
           onSecondary: () => createUnsubscribeRule(r.header, r.info),
           duration: 10000,
@@ -108,8 +105,6 @@ export default function UnsubscribeHost() {
       return <MailtoDialog req={req} />;
     case 'page':
       return <PageDialog req={req} />;
-    case 'trash':
-      return <TrashDialog req={req} />;
   }
 }
 
@@ -202,53 +197,3 @@ function PageDialog({ req }: { req: UnsubscribeRequest }) {
   );
 }
 
-function TrashDialog({ req }: { req: UnsubscribeRequest }) {
-  const accounts = useApp((s) => s.accounts);
-  const address = req.info.sender ?? req.header.from?.address ?? '';
-  const accountName = accounts.find((a) => a.id === req.header.accountId)?.displayName ?? '';
-  const [count, setCount] = useState<number | null>(null);
-  const [busy, setBusy] = useState(false);
-  // The number comes from a count query run only now.
-  useEffect(() => {
-    let alive = true;
-    call('messages.countFromSender', { accountId: req.header.accountId, address })
-      .then((r) => alive && setCount(r.count))
-      .catch(() => alive && setCount(0));
-    return () => {
-      alive = false;
-    };
-  }, [req.header.accountId, address]);
-  return (
-    <Dialog title="Move to Trash?" size="sm" onClose={close} busy={busy} initialFocus=".foot .btn:not(.primary)">
-      <p className="dlg-p" aria-live="polite">
-        {count === null
-          ? 'Counting...'
-          : `Move ${count} ${count === 1 ? 'message' : 'messages'} from ${address} in ${accountName} to Trash?`}
-      </p>
-      <div className="foot">
-        <Button onClick={close} disabled={busy}>Cancel</Button>
-        <Button
-          variant="primary"
-          loading={busy}
-          disabled={!count}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              const res = await call('messages.trashFromSender', { accountId: req.header.accountId, address });
-              close();
-              const token = res.undoToken;
-              if (token) useUndo.getState().push({ tokens: [token], count: res.undoCount ?? res.succeeded.length, kind: 'delete' });
-              else toast(`${res.succeeded.length} ${res.succeeded.length === 1 ? 'message' : 'messages'} moved to Trash`);
-              void useList.getState().refresh();
-            } catch (e) {
-              close();
-              toastError(asAppError(e).message);
-            }
-          }}
-        >
-          Move to Trash
-        </Button>
-      </div>
-    </Dialog>
-  );
-}

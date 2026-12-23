@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { IconButton, ToastHost } from '../../components/ui';
 import { useBulk } from '../../lib/bulk';
+import { OfferCard, useOfferOpen } from '../senders/OfferCard';
 import { useUi } from '../../store/ui';
 import { countMessages, registerUndoHost, summarize, undoShown, useUndo } from '../../store/undo';
 
@@ -15,7 +16,8 @@ const ANNOUNCE_AFTER_MS = 1000;
 export function useUndoToastOpen(): boolean {
   const undo = useUndo((s) => s.shown.length > 0 || s.result !== null);
   const bulk = useBulk((s) => s.progress !== null);
-  return undo || bulk;
+  const offer = useOfferOpen();
+  return undo || bulk || offer;
 }
 
 /** A big action that is running: how far it is, and Stop. */
@@ -160,6 +162,7 @@ export function ToastStack() {
       <ToastHost corner aboveDock={narrow && open} ref={ref}>
         {narrow ? null : (
           <>
+            <OfferCard />
             <BulkToast />
             <UndoToast />
           </>
@@ -177,6 +180,7 @@ export function UndoDock() {
   if (!narrow || !open) return null;
   return (
     <div className="undo-dock">
+      <OfferCard />
       <BulkToast />
       <UndoToast />
     </div>

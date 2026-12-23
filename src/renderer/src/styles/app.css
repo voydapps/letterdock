@@ -2186,6 +2186,42 @@ select.inp {
   width: clamp(280px, calc(var(--reader-w, 452px) - 32px), 420px);
   max-width: calc(100vw - 32px);
 }
+/* The quiet offer: above the undo toast. */
+.toast.offer {
+  display: block;
+  max-width: 400px;
+  align-self: flex-end;
+  width: 100%;
+}
+.offer-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.offer-top .tx {
+  overflow-wrap: anywhere;
+}
+.offer-top .tx b {
+  font-weight: 600;
+}
+.offer-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.undo-dock .toast.offer {
+  max-width: none;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  box-shadow: none;
+  padding: 8px 16px;
+}
+.toast.undo .tx {
+  white-space: pre-line;
+}
 .toast.undo {
   min-width: min(320px, 100%);
   gap: 12px;

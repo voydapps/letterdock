@@ -11,6 +11,7 @@ import { openCompose } from '../lib/actions';
 import { useAccountColor } from '../lib/hooks';
 import { initials } from '../lib/format';
 import { createRuleFromSender } from '../features/rules/ruleActions';
+import { cleanUpSender } from '../store/cleanup';
 import { showsForget } from '../lib/contactPopoverRules';
 import { copyText } from '../lib/clipboard';
 
@@ -231,6 +232,16 @@ function Popover({ target }: { target: Target }) {
             label: 'Search from this sender',
             icon: 'search' as const,
             on: run(() => useUi.getState().startSearch(`from:${target.address}`, null)),
+          },
+        ]
+      : []),
+    ...(!win && !own
+      ? [
+          {
+            key: 'clean',
+            label: 'Clean up this sender...',
+            icon: 'broom' as const,
+            on: run(() => cleanUpSender(target.address, name || null)),
           },
         ]
       : []),

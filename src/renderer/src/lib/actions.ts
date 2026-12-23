@@ -26,6 +26,7 @@ import {
   allCount,
   allOf,
   askFirst,
+  forGoodCount,
   messageCountOf,
   needsQuestion,
   runInParts,
@@ -256,10 +257,12 @@ export async function applyToMessages(ids: MessageId[], action: MessageAction, o
   if (action.type === 'deletePermanent' && !opts.confirm) return askPermanent(ids, conversationRows(ids));
   const all = allOf(ids);
   const permanent = action.type === 'deletePermanent' || (action.type === 'delete' && ids.length > 0 && allInTrash(ids));
-  if (!permanent && !opts.agreed && LEAVING.includes(action.type) && needsQuestion(action, messageCountOf(ids))) {
+  if (!permanent && !opts.agreed && LEAVING.includes(action.type) && (needsQuestion(action, messageCountOf(ids)) || (action.type === 'delete' && forGoodCount(ids) > 0))) {
     const dest = action.type === 'move' ? folderTitle(folderById(action.destFolderId)) : '';
+    const forGood = action.type === 'delete' && forGoodCount(ids) > 0;
     askFirst(ids, action, dest, (rest, keepFlaggedPinned) => {
-      void applyToMessages(rest, action, { agreed: true, keepFlaggedPinned });
+      // The question named the mail that is deleted for good: that yes is the engine's `confirm`.
+      void applyToMessages(rest, action, { agreed: true, keepFlaggedPinned, ...(forGood ? { confirm: true } : {}) });
     });
     return false;
   }

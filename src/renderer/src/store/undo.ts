@@ -17,6 +17,8 @@ export interface UndoStep {
   count: number;
   kind: StepKind;
   at: number;
+  /** Said instead of "32 messages restored." when this step is undone. */
+  after?: string;
 }
 
 /** What the toast says after an undo. It replaces the counts until the next action. */
@@ -43,7 +45,9 @@ interface UndoState {
   announce: string;
   /** Changes with every new action: the toast restarts its 10 seconds. */
   stamp: number;
-  push: (step: { tokens: string[]; count: number; kind: StepKind; note?: string }) => void;
+  push: (step: { tokens: string[]; count: number; kind: StepKind; note?: string; after?: string }) => void;
+  /** The token was used elsewhere (History): its step goes away. */
+  drop: (token: string) => void;
   /** The "x" of the toast, or its time ran out. Nothing is undone. */
   hide: () => void;
 }
@@ -56,11 +60,11 @@ export const useUndo = create<UndoState>((set) => ({
   note: null,
   announce: '',
   stamp: 0,
-  push: ({ tokens, count, kind, note }) => {
+  push: ({ tokens, count, kind, note, after }) => {
     if (tokens.length === 0 || count <= 0) return;
     set((s) => {
       const seq = s.seq + 1;
-      const step: UndoStep = { seq, tokens, count, kind, at: Date.now() };
+      const step: UndoStep = { seq, tokens, count, kind, at: Date.now(), ...(after ? { after } : {}) };
       const steps = [...s.steps, step].slice(-UNDO_MAX_STEPS);
       if (kind === 'other') return { steps, seq };
       // A toast that shows the outcome of an undo starts over with the new action.
@@ -76,6 +80,13 @@ export const useUndo = create<UndoState>((set) => ({
       };
     });
   },
+  drop: (token) =>
+    set((s) => {
+      const gone = new Set(s.steps.filter((x) => x.tokens.includes(token)).map((x) => x.seq));
+      if (gone.size === 0) return {};
+      const shown = s.shown.filter((x) => !gone.has(x));
+      return { steps: s.steps.filter((x) => !gone.has(x.seq)), shown, note: null };
+    }),
   hide: () => set({ shown: [], result: null, announce: '' }),
 }));
 
@@ -203,6 +214,11 @@ function resultOf(o: Outcome): UndoResult | null {
   return { text: `${countMessages(o.restored)} restored.`, partial: false };
 }
 
+function ownWords(result: UndoResult | null, steps: UndoStep[]): UndoResult | null {
+  const after = steps.find((s) => s.after)?.after;
+  return result && !result.partial && after ? { ...result, text: `${result.text} ${after}` } : result;
+}
+
 /** "Undo" / "Undo all" of the growing toast: every step it covers. */
 export function undoShown(): Promise<void> {
   const s = useUndo.getState();
@@ -217,7 +233,7 @@ export function undoShown(): Promise<void> {
     announce: '',
   });
   return queued(async () => {
-    const result = resultOf(await takeBack(steps));
+    const result = ownWords(resultOf(await takeBack(steps)), steps);
     // A new action in the meantime owns the toast again.
     if (result && useUndo.getState().shown.length === 0) showResult(result);
     void useList.getState().refresh();
@@ -243,7 +259,7 @@ function undoStep(step: UndoStep): Promise<void> {
   const shown = before.shown.filter((x) => x !== step.seq);
   useUndo.setState({ steps: before.steps.filter((x) => x.seq !== step.seq), shown, note: null });
   return queued(async () => {
-    const result = resultOf(await takeBack([step]));
+    const result = ownWords(resultOf(await takeBack([step])), [step]);
     if (result) {
       const cur = useUndo.getState();
       const rest = summarize(cur.steps, cur.shown);

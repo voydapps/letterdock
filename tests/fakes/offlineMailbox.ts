@@ -39,6 +39,8 @@ export interface OfflineMailbox {
   addAccount(id: string, o?: { gmail?: boolean; noTrash?: boolean }): void;
   folder(accountId: string, path: string): number;
   add(accountId: string, path: string, h: Partial<HeaderInput>): number;
+  /** Many at once: thousands of single ones take long. */
+  addAll(accountId: string, list: { path: string; h: Partial<HeaderInput> }[]): void;
   /** Everything that matters about every message, by id. */
   state(): Map<number, string>;
   /** Start a job and wait for its last event. */
@@ -101,6 +103,10 @@ export function offlineMailbox(o: { now?: () => number; db?: Db; settings?: Part
       const n = ++uid;
       const res = ctx.messages.upsertHeaders([header({ uid: n, folderId: box.folder(accountId, path), accountId, ...h })]);
       return res.added[0]!;
+    },
+    addAll(accountId, list) {
+      const at = new Map([...new Set(list.map((x) => x.path))].map((p) => [p, box.folder(accountId, p)]));
+      ctx.messages.upsertHeaders(list.map(({ path, h }) => header({ uid: ++uid, folderId: at.get(path)!, accountId, ...h })));
     },
     state() {
       const rows = db

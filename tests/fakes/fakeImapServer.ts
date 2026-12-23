@@ -236,12 +236,16 @@ export interface FakeImapServer {
   /**
    * Answer the next `times` uses of these commands with NO (Gmail-like: with an optional response
    * code such as UNAVAILABLE or TRYCREATE), then behave normally again. `before` runs first, e.g. to
-   * remove a message "behind the client's back".
+   * remove a message "behind the client's back". `when` limits it to some uses (e.g. one target folder).
    */
   rejectNext(
     commands: string[],
-    o?: { times?: number; text?: string; code?: string; before?: () => void },
+    o?: { times?: number; text?: string; code?: string; before?: () => void; when?: (parsed: { attributes?: { value?: unknown }[] }) => boolean },
   ): void;
+  /** Answer every FETCH of headers that covers this UID (in any mailbox) with NO, until `allowCommands()`. */
+  refuseMail(uid: number, o?: { code?: string; text?: string }): void;
+  /** Leave this answer to SELECT out from now on ('UIDVALIDITY', 'UIDNEXT'). */
+  leaveOut(code: string): void;
   /**
    * Hold these commands: the server does the work (it keeps the message) only when the returned
    * function is called, and only then answers. For tests that need a command "in flight".
@@ -363,7 +367,7 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     }
   };
 
-  return {
+  const fake: FakeImapServer = {
     host: '127.0.0.1',
     port,
     ca: CA_PEM,
@@ -433,7 +437,8 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
         if (!originals.has(key)) originals.set(key, server.getCommandHandler(key));
         const original = originals.get(key);
         server.setCommandHandler(key, (conn, parsed, data, callback) => {
-          if (left <= 0 && original) return original(conn, parsed, data, callback);
+          const other = o.when && !o.when(parsed as { attributes?: { value?: unknown }[] });
+          if ((left <= 0 || other) && original) return original(conn, parsed, data, callback);
           left--;
           o.before?.();
           conn.send(
@@ -454,6 +459,23 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
           callback();
         });
       }
+    },
+    refuseMail(uid, o) {
+      const covers = (p: string) => {
+        const [a, b] = p.split(':').map((x) => (x === '*' ? Infinity : Number(x)));
+        return uid >= a! && uid <= (b ?? a!);
+      };
+      fake.rejectNext(['UID FETCH'], {
+        ...o,
+        times: Infinity,
+        when: (c) => JSON.stringify(c.attributes).includes('ENVELOPE') && String(c.attributes?.[0]?.value).split(',').some(covers),
+      });
+    },
+    leaveOut(code) {
+      server.outputHandlers.unshift((_, response) => {
+        const a = (response as { attributes?: { section?: { value?: string }[] }[] }).attributes?.[0]?.section?.[0];
+        if (a?.value === code) a.value = 'X-NOTHING';
+      });
     },
     holdCommands(commands, when) {
       const waiting: (() => void)[] = [];
@@ -535,4 +557,5 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
       return step('IMAP server: close', new Promise<void>((res) => server.close(() => res())));
     },
   };
+  return fake;
 }

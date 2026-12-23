@@ -3,7 +3,8 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Resting } from '../../src/engine/messages/heldOps';
 import type { AppEvent, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
@@ -202,6 +203,115 @@ describe('a folder that is deleted while moves out of it wait', () => {
   });
 });
 
+describe('a folder that is renamed or made offline, cleaned up and deleted', () => {
+  const rename = (path: string, newName: string) => call('folders.rename', { folderId: folder(path), newName });
+  const create = (name: string, parentPath: string | null = null) => call('folders.create', { accountId: acc, name, parentPath });
+  const remove = (path: string) => call('folders.delete', { folderId: folder(path) });
+  const three = () => boot({ inbox: [mail('In')], folders: { Projects: [mail('One'), mail('Two'), mail('Person', { from: 'bob@x.example' })] } });
+
+  it.each(['Fresh', 'Projects'])('renamed, cleaned up, another one made (%s), deleted: it is gone, the mail is in Trash', async (made) => {
+    await three();
+    await offline();
+    await rename('Projects', 'Moved');
+    await clean();
+    await create(made);
+    await remove('Moved');
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['In', 'One', 'Two']);
+    expect([exists('Moved'), exists('Projects'), exists(made)]).toEqual([false, made === 'Projects', true]);
+    expect(on(made)).toEqual([]);
+    expect(conflicts()).toEqual([]);
+  });
+
+  it('a move out of it that waited since before the rename still finds it', async () => {
+    await three();
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1 });
+    await offline();
+    await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await rename('Projects', 'Moved');
+    await act([idOf('Moved', 'Two')], { type: 'move', destFolderId: folder('INBOX') });
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect([on('Archive'), on('INBOX'), exists('Moved'), exists('Projects')]).toEqual([['One'], ['In', 'Two'], false, false]);
+  });
+
+  it('the server does not rename it: it is deleted under its old name', async () => {
+    await three();
+    server!.rejectCommands(['RENAME']);
+    await offline();
+    await rename('Projects', 'Moved');
+    await clean();
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect([on('Trash'), exists('Projects'), exists('Moved'), exists('Fresh')]).toEqual([['In', 'One', 'Two'], false, false, true]);
+  });
+
+  it('the answer to the rename is lost: nothing is lost with the folder', async () => {
+    await three();
+    server!.loseAnswers(['RENAME']);
+    await offline();
+    await rename('Projects', 'Moved');
+    await clean();
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect([on('Trash'), exists('Projects'), exists('Moved')]).toEqual([['In', 'One', 'Two'], false, false]);
+  });
+
+  // "Projects" was made since: the rename has to go first. "Fresh" has nothing to do with it: no rename is sent.
+  it.each([['Projects', 'Moved'], ['Fresh', 'Projects']])('a mail that could not come out of it keeps it, also when the rename comes after that move (then: %s)', async (made, name) => {
+    await three();
+    server!.rejectNext(['UID MOVE'], { times: 1, text: 'No.' });
+    await offline();
+    await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await rename('Projects', 'Moved');
+    await create(made);
+    await remove('Moved');
+    await online();
+    await sent();
+    expect(on(name)).toEqual(['One', 'Person', 'Two']);
+    expect(conflicts()).toEqual([['delete', name]]);
+    await waitFor('it is back', () => h!.engine.ctx.folders.rowByPath(acc, name) !== null && here(name).length === 3);
+  });
+
+  it('made, filled, cleaned up and deleted: the server never sees it', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    await offline();
+    await create('Fresh');
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    const end = await clean();
+    expect(end).toMatchObject({ done: 2 });
+    await remove('Fresh');
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash'), exists('Fresh')]).toEqual([[], ['One', 'Two'], false]);
+    expect((await history())[0]).toMatchObject({ count: 2 });
+    expect((await undoLog(end.logId)).restored).toBe(2);
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('mail from Trash goes into a new folder, is cleaned up, and the folder is deleted: it stays in Trash', async () => {
+    await boot({ folders: { Trash: [mail('One')] } });
+    await offline();
+    await create('Fresh');
+    await act([idOf('Trash', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    await clean();
+    await remove('Fresh');
+    expect(here('Trash')).toEqual(['One']);
+    await online();
+    await sent();
+    expect([on('Trash'), exists('Fresh')]).toEqual([['One'], false]);
+    rowsAreTrue('Trash');
+  });
+});
+
 describe('a folder that was rebuilt while a move waits', () => {
   const later = () => server!.rejectNext(['UID MOVE'], { times: 1000, code: 'UNAVAILABLE', text: 'try again later' });
   async function waitingMove(o: { reject?: boolean } = {}) {
@@ -247,6 +357,281 @@ describe('a folder that was rebuilt while a move waits', () => {
   });
 });
 
+describe('mail is looked for, and the server does not give out one of the mails there', () => {
+  const failed = () => h!.eventsOfType('action:failed');
+  /** The folder has other numbers now, and this mail cannot be read any more. */
+  const rebuiltWithBad = (path: string, bad: string) => {
+    const box = server!.mailbox(path).messages.map((m) => ({ raw: String(m.raw) }));
+    server!.resetMailbox(path, [mail('First'), ...box.reverse()]);
+    server!.refuseMail(uidOn(path, bad));
+  };
+
+  it('a few: the others are moved, and so is the bad one, because its Message-ID is enough', async () => {
+    await boot({ inbox: [mail('One'), mail('Bad'), mail('Three')] });
+    await offline();
+    await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    rebuiltWithBad('INBOX', 'Bad');
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['First'], ['Bad', 'One', 'Three']]);
+  });
+
+  it.each([true, false])('a clean-up of 25 (the bad one has a Message-ID: %s)', async (withId) => {
+    const many = Array.from({ length: 24 }, (_, i) => mail(`M${i}`));
+    await boot({ inbox: [...many, mail('Bad', withId ? {} : { id: null })] });
+    await offline();
+    expect(await clean()).toMatchObject({ done: 25 });
+    rebuiltWithBad('INBOX', 'Bad');
+    await online();
+    await sent();
+    expect(on('INBOX')).toEqual(withId ? ['First'] : ['Bad', 'First']);
+    expect(on('Trash')).toHaveLength(withId ? 25 : 24);
+    expect(failed()).toHaveLength(withId ? 0 : 1);
+    expect(h!.eventsOfType('pending:dropped')).toEqual([]);
+    expect((await history())[0]).toMatchObject({ count: withId ? 25 : 24 });
+  });
+
+  it('it cannot be said which mail is the bad one: its folder is not deleted behind the move', async () => {
+    await boot({ folders: { Projects: [mail('One'), mail('Bad', { id: null })] } });
+    await offline();
+    await act(rows('Projects').map((m) => m.id), { type: 'delete' });
+    await call('folders.delete', { folderId: folder('Projects') });
+    rebuiltWithBad('Projects', 'Bad');
+    await online();
+    await sent();
+    expect([on('Projects'), on('Trash')]).toEqual([['Bad', 'First'], ['One']]);
+  });
+
+  it.each(['flag', 'delete for good'])('a waiting change (%s) of that mail is taken back, and the user is told', async (what) => {
+    await boot({ inbox: [mail('One'), mail('Bad', { id: null })] });
+    await offline();
+    const ids = rows('INBOX').map((m) => m.id);
+    if (what === 'flag') await act(ids, { type: 'flag', flagged: true });
+    else await call('messages.apply', { messageIds: ids, action: { type: 'deletePermanent' }, confirm: true });
+    rebuiltWithBad('INBOX', 'Bad');
+    // (No sync before the queue: it is asked with the old numbers.)
+    await online();
+    await sent();
+    if (what === 'flag') expect(flagsOn('INBOX', 'One')).toContain('\\Flagged');
+    expect(on('INBOX')).toEqual(what === 'flag' ? ['Bad', 'First', 'One'] : ['Bad', 'First']);
+    expect(failed()).toHaveLength(1);
+  });
+
+  it('the server says that it passes: the change waits', async () => {
+    await boot({ inbox: [mail('Bad', { id: null })] });
+    await offline();
+    await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    const box = server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw) }));
+    server!.resetMailbox('INBOX', box);
+    server!.refuseMail(1, { code: 'UNAVAILABLE' });
+    await online();
+    await h!.engine.actions.flush(acc);
+    expect([count(), on('INBOX'), failed()]).toEqual([1, ['Bad'], []]);
+    server!.allowCommands();
+    await sent();
+    expect(on('Trash')).toEqual(['Bad']);
+  });
+
+  it.each(['delete', 'flag'])('another mail with the same Message-ID (%s): it is not taken for the wanted one', async (what) => {
+    const same = (subject: string, daysAgo: number) => ({
+      raw: rawMessage({ subject, messageId: '<same@x>', from: `News <${NEWS}>`, date: new Date(Date.now() - daysAgo * 86_400_000) }),
+    });
+    await boot({ inbox: [same('Mine', 1), same('Not mine', 9), mail('Two')] });
+    await offline();
+    await act(['Mine', 'Two'].map((s) => idOf('INBOX', s)), what === 'flag' ? { type: 'flag', flagged: true } : { type: 'delete' });
+    // The wanted one is gone, and the other one cannot be read.
+    server!.resetMailbox('INBOX', [mail('First'), same('Not mine', 9), mail('Two')]);
+    server!.refuseMail(2);
+    await online();
+    await sent();
+    expect(on('INBOX')).toContain('Not mine');
+    expect(on('Trash')).not.toContain('Not mine');
+    expect(flagsOn('INBOX', 'Not mine')).not.toContain('\\Flagged');
+    expect(failed().length).toBeGreaterThan(0);
+  });
+
+  it('undo does not say that it is gone', async () => {
+    await boot({ inbox: [mail('One'), mail('Bad')] });
+    const end = await clean();
+    await sent();
+    await sync('Trash');
+    for (const s of ['One', 'Bad']) h!.engine.ctx.messages.deleteById(idOf('Trash', s));
+    server!.refuseMail(uidOn('Trash', 'Bad'));
+    expect(await undoLog(end.logId)).toEqual({ asked: 2, restored: 1, gone: 0, later: 0, unsure: 1 });
+    server!.allowCommands();
+    expect(await undoLog(end.logId)).toEqual({ asked: 1, restored: 1, gone: 0, later: 0, unsure: 0 });
+  });
+});
+
+describe('a move that waits with a number, but without the UIDVALIDITY it belongs to', () => {
+  const waiting = () => [...h!.engine.actions.queue.moveOps()];
+  async function unchecked(forget: string[]) {
+    await boot({ inbox: [mail('One', { id: forget.length > 0 ? null : undefined }), mail('Two')] });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    const p = waiting()[0]!.p as unknown as Record<string, unknown>;
+    p.srcUv = null;
+    for (const k of forget) delete p[k];
+  }
+  it('the folder has other numbers now: the right mail is moved', async () => {
+    await unchecked([]);
+    const box = server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw) }));
+    server!.resetMailbox('INBOX', [mail('New'), ...box]);
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['New', 'Two'], ['One']]);
+  });
+  it('the number is right: it is moved', async () => {
+    await unchecked([]);
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Two'], ['One']]);
+  });
+  it('nothing is known to look for: it is put back, and the user is told', async () => {
+    await unchecked(['key', 'date', 'size']);
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], []]);
+    await waitFor('read again', () => here('INBOX').join() === 'One,Two'); // (its old number is not taken for its place)
+    rowsAreTrue('INBOX');
+    expect(h!.eventsOfType('action:failed')).toHaveLength(1);
+  });
+});
+
+describe('Trash was rebuilt, and the server counts the sizes in another way now', () => {
+  /** The same mails, one line longer. */
+  const longer = () => {
+    const box = server!.mailbox('Trash').messages.map((m) => ({ raw: `${String(m.raw)}\r\n--\r\n` }));
+    server!.resetMailbox('Trash', [mail('First'), ...box.reverse()]);
+  };
+
+  it.each(['toast', 'History'])('undo says that it is not certain, and where to look (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const end = await clean();
+    await sent();
+    longer();
+    await sync('Trash');
+    if (from === 'toast') {
+      await expect(undo(end.undoToken)).rejects.toMatchObject({
+        appError: { retryable: false, message: 'Letterdock could not tell for sure which messages to put back. They may still be in Trash. Please look there.' },
+      });
+    } else expect(await undoLog(end.logId)).toEqual({ asked: 2, restored: 0, gone: 0, later: 0, unsure: 2, maybe: 2 });
+    expect((await history())[0]).toMatchObject({ restored: 0, gone: 0, unsure: 2 });
+    expect([here('INBOX'), here('Trash')]).toEqual([[], ['First', 'One', 'Two']]);
+  });
+
+  it.each(['toast', 'History'])('an undo that was sent before this was known is taken back, and the user is told (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const end = await clean();
+    await sent();
+    await offline();
+    longer();
+    if (from === 'toast') await undo(end.undoToken);
+    else await undoLog(end.logId);
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['First', 'One', 'Two']]);
+    await waitFor('they are shown where they are', () => here('INBOX').length === 0 && here('Trash').length === 3);
+    expect(h!.eventsOfType('action:failed').flatMap((e) => e.messageIds)).toHaveLength(2);
+    const { undoToken } = end;
+    expect(h!.eventsOfType('undo:changed')).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 2 }] }]);
+    expect((await history())[0]).toMatchObject({ restored: 0, gone: 0, unsure: 2 });
+  });
+
+  it('undo before the next sync: what it said is corrected, and a second one says where to look', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const { undoToken } = await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    await sent();
+    longer();
+    await undo(undoToken);
+    await waitFor('told', () => h!.eventsOfType('undo:changed').length > 0);
+    expect(h!.eventsOfType('undo:changed')).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 2 }] }]);
+    await waitFor('they are shown where they are', () => here('INBOX').length === 0 && here('Trash').length === 3);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { message: expect.stringContaining('may still be in Trash') } });
+  });
+});
+
+describe('without the MOVE command: the copy is made, and the server does not let us delete the first one now', () => {
+  const noMove = DEFAULT_PLUGINS.filter((p) => p !== 'MOVE');
+  async function half() {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Trash: [mail('One', { id: '<other@x>' })] }, plugins: noMove });
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'INUSE', times: 1e6 });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await h!.engine.actions.drain();
+    expect([count(), on('INBOX'), on('Trash')]).toEqual([1, ['One', 'Two'], ['One', 'One']]);
+  }
+
+  it('the mail is shown once, in the target', async () => {
+    await half();
+    await sync('INBOX');
+    await sync('Trash');
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    server!.allowCommands();
+    await sent();
+    await sync('Trash');
+    await sync('INBOX');
+    expect([on('INBOX'), on('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    rowsAreTrue('Trash');
+  });
+
+  it('the user takes it back in the meantime: it is shown once, in the Inbox', async () => {
+    await half();
+    await sync('Trash');
+    await act([(h!.engine.actions.queue.forAccount(acc)[0]!.p as { msgId: number }).msgId], { type: 'move', destFolderId: folder('INBOX') });
+    await sync('Trash');
+    await sync('INBOX');
+    expect([here('INBOX'), here('Trash')]).toEqual([['One', 'Two'], ['One']]);
+    server!.allowCommands();
+    await sent();
+    await sync('Trash');
+    await sync('INBOX');
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], ['One']]);
+    expect([here('INBOX'), here('Trash')]).toEqual([['One', 'Two'], ['One']]);
+  });
+
+  it('it stays in the end: then both are shown', async () => {
+    await half();
+    await sync('Trash');
+    server!.allowCommands();
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'NOPERM', times: 1e6 });
+    await h!.engine.actions.flush(acc);
+    server!.allowCommands();
+    await waitFor('both are shown', () => here('INBOX').length === 2 && here('Trash').length === 2);
+    rowsAreTrue('Trash');
+    rowsAreTrue('INBOX');
+  });
+
+  it('a mail that looks the same was in the target before: both are shown', async () => {
+    const twin = mail('One');
+    await boot({ inbox: [twin, mail('Two')], folders: { Trash: [twin] }, plugins: noMove });
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'INUSE', times: 1e6 });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await h!.engine.actions.drain();
+    await sync('Trash');
+    expect(here('Trash')).toEqual(['One', 'One']);
+    // Not known in the end what became of it.
+    server!.allowCommands();
+    const op = h!.engine.actions.queue.forAccount(acc)[0]!;
+    const { actions } = h!.engine as unknown as { actions: { settleMoves(...a: unknown[]): void } };
+    const f = (p: string) => h!.engine.ctx.folders.row(folder(p));
+    actions.settleMoves(acc, { src: f('INBOX'), dest: f('Trash') }, [{ op, out: { is: 'moved', uid: null, was: null } }], null, null);
+    await waitFor('both', () => here('Trash').length === 2, 8000);
+    rowsAreTrue('Trash');
+  });
+
+  it('the user deletes the first one on another device: the copy is the mail', async () => {
+    await half();
+    await sync('Trash');
+    server!.allowCommands();
+    await server!.expunge('INBOX', uidOn('INBOX', 'One'));
+    await sent();
+    await sync('Trash');
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One', 'One']]);
+    rowsAreTrue('Trash');
+  });
+});
+
 describe('undo while the server works', () => {
   it('a server without UIDPLUS: undo in the middle of a move brings the mail back', async () => {
     await boot({ plugins: DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS'), inbox: [mail('One'), mail('Two'), mail('NoId', { id: null })] });
@@ -274,6 +659,170 @@ describe('undo while the server works', () => {
     expect((await undo(undoToken)).restored).toHaveLength(1);
     await sent();
     expect(on('INBOX')).toEqual(['One']);
+  });
+});
+
+describe('an undo says "gone" only when that is known', () => {
+  const NOTHING = { restored: [], asked: 0, gone: 0, later: 0, unsure: 0 };
+
+  it('the server refused the move: the mail is where it was, so there is nothing to restore', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    server!.rejectCommands(['UID MOVE']);
+    const { undoToken } = await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    await sent();
+    server!.allowCommands();
+    expect(here('INBOX')).toEqual(['One', 'Two']);
+    expect(await undo(undoToken)).toEqual(NOTHING);
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('the same when its row is a new one by now', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    server!.rejectCommands(['UID MOVE']);
+    const old = Math.min(...rows('INBOX').map((m) => m.id)); // (the highest id would be given out again)
+    const { undoToken } = await act([old], { type: 'delete' });
+    await sent();
+    server!.allowCommands();
+    const { messages, folders } = h!.engine.ctx;
+    messages.deleteById(old);
+    folders.saveSyncState(folder('INBOX'), { uidvalidity: null, uidnext: null, highestmodseq: null });
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['One', 'Two']);
+    expect(rows('INBOX').map((m) => m.id)).not.toContain(old);
+    expect(await undo(undoToken)).toEqual(NOTHING);
+  });
+
+  it('the user took one of them back: only the other one counts', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const { undoToken } = await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    await sent();
+    await act([idOf('Trash', 'Two')], { type: 'move', destFolderId: folder('INBOX') }); // (the user took it back)
+    await sent();
+    expect(await undo(undoToken)).toMatchObject({ asked: 1, gone: 0, unsure: 0 });
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('a clean-up that the server refused: nothing to restore; undone twice: it is over', async () => {
+    await boot({ inbox: [mail('One')] });
+    server!.rejectCommands(['UID MOVE']);
+    const end = await clean();
+    await sent();
+    server!.allowCommands();
+    expect(await history()).toEqual([]);
+    expect(await undo(end.undoToken)).toEqual(NOTHING);
+    const second = await clean();
+    await sent();
+    expect(await undo(second.undoToken)).toMatchObject({ asked: 1 });
+    await sent();
+    await expect(undo(second.undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+  });
+
+  it.each(['toast', 'History'])('it could not be moved back now: it is said that it is still in Trash (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });
+    const ids = rows('INBOX').map((m) => m.id);
+    const token = from === 'toast' ? (await act(ids, { type: 'delete' })).undoToken : undefined;
+    const logId = from === 'History' ? (await clean()).logId : undefined;
+    await sent();
+    const stuck = idOf('Trash', 'Two');
+    const { actions } = h!.engine as unknown as { actions: { targetOf(e: { id: number }): unknown } };
+    const real = actions.targetOf.bind(actions);
+    actions.targetOf = (e) => (e.id === stuck ? null : real(e));
+    const again = () => (from === 'toast' ? undo(token) : undoLog(logId));
+    expect(await again()).toMatchObject({ asked: 3, gone: 0, later: 0, unsure: 1, still: 1 });
+    if (from === 'toast') {
+      await expect(again()).rejects.toMatchObject({ appError: { retryable: true, message: 'The messages could not be moved back now. They are still in Trash.' } });
+    }
+    actions.targetOf = real;
+    expect(await again()).not.toHaveProperty('still');
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Three', 'Two']);
+  });
+});
+
+describe('Resting', () => {
+  afterEach(() => void vi.useRealTimers());
+
+  it('a clock that was set back does not make a change wait for hours', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const op = { kind: 'delete', id: 1 } as never;
+    const r = new Resting(() => 5000, 5000);
+    r.start(false);
+    r.add([op]);
+    r.addKind('k', 1);
+    expect([r.has(op, '', true), r.anyDue, r.next()]).toEqual([true, false, 5000]);
+    vi.setSystemTime(Date.now() - 3 * 3_600_000);
+    expect(r.next()).toBeLessThanOrEqual(5 * 60_000);
+    r.start(false);
+    expect([r.has(op, '', true), r.has(op, '', false), r.has({ kind: 'delete', id: 1 } as never, 'k', false)]).toEqual([false, true, false]);
+    r.finish([op]); // (it waits behind another one)
+    expect(r.next()).toBe(5000);
+    r.finish([]);
+    expect(r.any).toBe(false);
+  });
+});
+
+describe('a change that was refused many times before the restart', () => {
+  it('is sent once in a pass', async () => {
+    await boot({ inbox: [mail('One')] });
+    let sentTimes = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1e6, before: () => sentTimes++ });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    h!.engine.actions.queue.forAccount(acc)[0]!.attempts = 7;
+    await online();
+    await h!.engine.actions.drain();
+    expect([sentTimes, count()]).toEqual([1, 1]);
+  });
+});
+
+describe('an undo said "restored", and the server refused the way back', () => {
+  const told = () => h!.eventsOfType('undo:changed');
+  it.each(['delete', 'clean-up'])('the user is told, and the same undo works again (%s)', async (what) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const undoToken = (what === 'delete' ? await act(rows('INBOX').map((m) => m.id), { type: 'delete' }) : await clean()).undoToken!;
+    await sent();
+    await sync('Trash');
+    server!.rejectNext(['UID MOVE'], { code: 'NOPERM', times: 1 });
+    expect((await undo(undoToken)).restored).toHaveLength(2);
+    await waitFor('told', () => told().length > 0);
+    expect(told()).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 0 }] }]);
+    expect([here('INBOX'), here('Trash')]).toEqual([[], ['One', 'Two']]);
+    expect(await undo(undoToken)).toMatchObject({ asked: 2, unsure: 0 });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], []]);
+    expect(told()).toHaveLength(1);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+  });
+});
+
+describe('an undo said "restored", and the server knew better', () => {
+  it.each(['toast', 'History'])('the user is told once when that is known (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });
+    const end = await clean();
+    await sent();
+    await offline();
+    for (const s of ['Two', 'Three']) await server!.expunge('Trash', uidOn('Trash', s));
+    if (from === 'toast') expect((await undo(end.undoToken)).restored).toHaveLength(3);
+    else expect(await undoLog(end.logId)).toMatchObject({ restored: 3 });
+    expect(h!.eventsOfType('undo:changed')).toEqual([]);
+    await online();
+    await sent();
+    await waitFor('told', () => h!.eventsOfType('undo:changed').length > 0);
+    expect(h!.eventsOfType('undo:changed')).toEqual([{ type: 'undo:changed', notBack: 2 }]);
+    expect(on('INBOX')).toEqual(['One']);
+    if (from === 'History') expect((await history())[0]).toMatchObject({ restored: 1, gone: 2 });
+  });
+
+  it('an ordinary move of a mail that is gone says nothing about an undo', async () => {
+    await boot({ inbox: [mail('One')] });
+    await offline();
+    await server!.expunge('INBOX', uidOn('INBOX', 'One'));
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await online();
+    await sent();
+    expect(h!.eventsOfType('undo:changed')).toEqual([]);
   });
 });
 
@@ -425,6 +974,19 @@ describe('nothing is deleted for good by surprise', () => {
     expect(here('Trash')).toEqual(['Later']);
   });
 
+  it('a server that can only copy: an older mail in Trash that is the same is not taken for the copy', async () => {
+    const same = mail('Same');
+    await boot({ inbox: [same], folders: { Trash: [same] }, plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.dropOnCommands(['UID COPY']);
+    await act([idOf('INBOX', 'Same')], { type: 'delete' });
+    await waitFor('the command went out', () => h!.engine.ctx.db.prepare("SELECT 1 FROM pending_op WHERE payload_json LIKE '%\"sent\"%' AND attempts > 0").get() !== undefined);
+    server!.allowCommands();
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['Same', 'Same']]);
+    await waitFor('here too', () => here('Trash').length === 2);
+  });
+
   it('a permanent delete behind a move that is refused does not happen, and the mail is shown again', async () => {
     await boot({ inbox: [mail('One')] });
     await offline();
@@ -437,6 +999,148 @@ describe('nothing is deleted for good by surprise', () => {
     expect(on('INBOX')).toEqual(['One']);
     expect(here('INBOX')).toEqual(['One']);
     expect(h!.eventsOfType('action:failed')).toMatchObject([{ kind: 'delete' }]);
+  });
+});
+
+describe('two mails with one Message-ID (a direct copy and the copy of a mailing list)', () => {
+  const at = new Date(Date.now() - 7_200_000);
+  const twin = (subject: string, more = '') => ({
+    raw: rawMessage({ subject, messageId: '<twin@x>', from: `News <${NEWS}>`, date: at, ...(more ? { text: more } : {}) }),
+    flags: [] as string[],
+  });
+  const direct = twin('Direct');
+  const list = twin('List', 'The same text with the footer of the list.');
+  const orders: ['first' | 'last'][] = [['first'], ['last']];
+  const order = (o: 'first' | 'last') => (o === 'first' ? [direct, list] : [list, direct]);
+  const twoOrders = orders.flatMap(([a]) => orders.map(([b]) => [a, b] as const));
+  /** The folder gets new numbers while the server does nothing else for us, and this PC reads it again. */
+  const rebuild = async (path: string, mails: { raw: string; flags: string[] }[]) => {
+    server!.resetMailbox(path, mails);
+    await sync(path);
+  };
+  const forGood = (id: number) => call('messages.apply', { messageIds: [id], action: { type: 'deletePermanent' }, confirm: true });
+
+  it.each(twoOrders)('a permanent delete that waits hits the right one after the folder was rebuilt (%s, %s)', async (o, then) => {
+    await boot({ inbox: [mail('Old'), ...order(o)] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await forGood(idOf('INBOX', 'Direct'));
+    await rebuild('INBOX', order(then));
+    server!.allowCommands();
+    await sent();
+    expect(on('INBOX')).toEqual(['List']);
+    await waitFor('here too', () => here('INBOX').join() === 'List');
+  });
+
+  it.each([false, true])('a permanent delete does nothing when its mail is gone and only the other one is left (read again: %s)', async (read) => {
+    await boot({ inbox: [direct, list] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    if (!read) await offline();
+    await forGood(idOf('INBOX', 'Direct'));
+    server!.resetMailbox('INBOX', [mail('Fresh'), list]);
+    if (read) await sync('INBOX');
+    server!.allowCommands();
+    if (!read) await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['Fresh', 'List']);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['Fresh', 'List']);
+  });
+
+  it.each([false, true])('two that are the same in everything: a permanent delete that lost its place deletes neither (read again: %s)', async (read) => {
+    await boot({ inbox: [direct, mail('Old')] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    if (!read) await offline();
+    await forGood(idOf('INBOX', 'Direct'));
+    server!.resetMailbox('INBOX', [direct, direct]);
+    if (read) await sync('INBOX');
+    server!.allowCommands();
+    if (!read) await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['Direct', 'Direct']);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['Direct', 'Direct']);
+  });
+
+  it('a permanent delete of an older version, which does not know date and size: only in a folder that was not rebuilt', async () => {
+    await boot({ inbox: [mail('Old'), direct, list] });
+    const old = () => {
+      const { db } = h!.engine.ctx;
+      const op = db.prepare("SELECT id, payload_json FROM pending_op WHERE kind = 'delete'").get() as { id: number; payload_json: string };
+      const { date: _d, size: _s, ...p } = JSON.parse(op.payload_json) as Record<string, unknown>;
+      h!.engine.actions.queue.forAccount(acc)[0]!.p = p as never;
+      db.prepare('UPDATE pending_op SET payload_json = ? WHERE id = ?').run(JSON.stringify(p), op.id);
+    };
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await forGood(idOf('INBOX', 'Old'));
+    await waitFor('not running', () => !h!.engine.actions.queue.hasInFlight(acc, h!.engine.actions.queue.forAccount(acc).map((x) => (x.p as { msgId: number }).msgId)));
+    old();
+    server!.allowCommands();
+    await sent();
+    expect(on('INBOX')).toEqual(['Direct', 'List']);
+
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await forGood(idOf('INBOX', 'Direct'));
+    await waitFor('not running', () => !h!.engine.actions.queue.hasInFlight(acc, h!.engine.actions.queue.forAccount(acc).map((x) => (x.p as { msgId: number }).msgId)));
+    old();
+    await rebuild('INBOX', [list, direct]);
+    server!.allowCommands();
+    await sent();
+    expect(on('INBOX')).toEqual(['Direct', 'List']);
+    expect(here('INBOX')).toEqual(['Direct', 'List']);
+  });
+
+  it.each(twoOrders)('a flag that waits goes to the right one after the folder was rebuilt (%s, %s)', async (o, then) => {
+    await boot({ inbox: [mail('Old'), ...order(o)] });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await act([idOf('INBOX', 'Direct')], { type: 'flag', flagged: true });
+    await rebuild('INBOX', order(then));
+    server!.allowCommands();
+    await sent();
+    expect(flagsOn('INBOX', 'Direct')).toContain('\\Flagged');
+    expect(flagsOn('INBOX', 'List')).not.toContain('\\Flagged');
+  });
+
+  it('a flag for a mail that is gone does not go to the other one', async () => {
+    await boot({ inbox: [direct, list] });
+    await offline();
+    await act([idOf('INBOX', 'Direct')], { type: 'flag', flagged: true });
+    server!.resetMailbox('INBOX', [list]);
+    await online();
+    await sent();
+    expect(flagsOn('INBOX', 'List')).not.toContain('\\Flagged');
+  });
+
+  it('a clean-up that waits does not take the other one', async () => {
+    await boot({ inbox: [direct], folders: { Projects: [list] } });
+    await offline();
+    await act([idOf('INBOX', 'Direct')], { type: 'delete' });
+    server!.resetMailbox('INBOX', [list]);
+    await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['List']);
+  });
+
+  it.each(orders.flatMap(([o]) => [['toast', o], ['History', o]] as const))('undo brings the right one back when Trash was rebuilt (%s, %s)', async (from, o) => {
+    await boot({ inbox: [direct], folders: { Trash: [list] } });
+    const end = await clean();
+    await sent();
+    await rebuild('Trash', order(o));
+    const r = from === 'toast' ? (await undo(end.undoToken)).restored.length : (await undoLog(end.logId)).restored;
+    expect(r).toBe(1);
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Direct'], ['List']]);
+  });
+
+  it.each(['toast', 'History'])('undo says "gone" when only the other one is left in Trash (%s)', async (from) => {
+    await boot({ inbox: [direct, mail('Other')], folders: { Trash: [list] } });
+    const end = await clean();
+    await sent();
+    const other = server!.mailbox('Trash').messages.filter((m) => subjectOf(m.raw) === 'Other').map((m) => ({ raw: String(m.raw), flags: [] }));
+    await rebuild('Trash', [list, ...other]);
+    const r = from === 'toast' ? await undo(end.undoToken) : await undoLog(end.logId);
+    expect(r).toMatchObject({ asked: 2, gone: 1, unsure: 0 });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Other'], ['List']]);
   });
 });
 
@@ -494,6 +1198,84 @@ describe('Empty Trash next to moves that are not over', () => {
     } else expect([r, saved]).toEqual([saved ? 1 : 0, r === 1]);
   });
 
+  it.each<['Trash' | 'Junk', 'delete' | 'spam', boolean]>([
+    ['Trash', 'delete', false], ['Trash', 'delete', true], ['Junk', 'spam', false],
+  ])('%s is emptied while a refused move into it still waits: the mail is shown where it is (%s, clean-up: %s)', async (path, type, cleanUp) => {
+    await boot({ inbox: [mail('One'), mail('Stays', { from: 'bob@x.example' })], folders: { [path]: [mail('Gone')] } });
+    await offline();
+    if (cleanUp) await clean();
+    else await act([idOf('INBOX', 'One')], { type });
+    await call('folders.empty', { folderId: folder(path) });
+    server!.rejectCommands(['UID MOVE']);
+    await online();
+    await sent();
+    expect([on('INBOX'), on(path)]).toEqual([['One', 'Stays'], []]);
+    expect([here('INBOX'), here(path)]).toEqual([['One', 'Stays'], []]);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['One', 'Stays']);
+    rowsAreTrue('INBOX');
+  });
+
+  it.each<[string, (p: Record<string, unknown>) => object]>([
+    ['queued by 0.6.20', ({ folderId, ids }) => ({ folderId, ids })],
+    ['of a folder whose numbers were not known yet', (p) => ({ ...p, next: null })],
+  ])('an Empty Trash %s deletes only what was hidden here', async (_, change) => {
+    await boot({ folders: { Trash: [mail('Gone')] } });
+    await offline();
+    await empty();
+    server!.deliver('Trash', mail('Unseen'));
+    const { db } = h!.engine.ctx;
+    const op = h!.engine.actions.queue.folderOps(acc)[0]!;
+    op.p = change(op.p as never) as never;
+    db.prepare('UPDATE pending_op SET payload_json = ? WHERE id = ?').run(JSON.stringify(op.p), op.id);
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['Unseen']);
+    await sync('Trash');
+    expect(here('Trash')).toEqual(['Unseen']);
+  });
+
+  it('an old Empty Trash does nothing in a folder that was rebuilt since', async () => {
+    await boot({ folders: { Trash: [mail('One')] } });
+    await offline();
+    await empty();
+    const op = h!.engine.actions.queue.folderOps(acc)[0]!;
+    const { folderId, ids } = op.p as { folderId: number; ids: number[] };
+    op.p = { folderId, ids } as never;
+    server!.resetMailbox('Trash', [mail('Other')]);
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['Other']);
+  });
+
+  it.each([true, false])('the row number of a hidden mail was given to a new one: that one is not deleted (CONDSTORE: %s)', async (condstore) => {
+    await boot({ folders: { Trash: [mail('Gone')] }, plugins: DEFAULT_PLUGINS.filter((p) => condstore || p !== 'CONDSTORE') });
+    const id = idOf('Trash', 'Gone');
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await empty();
+    await sync('Trash');
+    expect(here('Trash')).toEqual([]); // still hidden, although the server has it
+    const box = server!.mailbox('Trash');
+    [...server!.raw.connections][0]!.expungeSpecificMessages(box, () => true);
+    await sync('Trash');
+    server!.deliver('Trash', mail('New'));
+    await sync('Trash');
+    expect(idOf('Trash', 'New')).toBe(id);
+    server!.allowCommands();
+    await sent();
+    expect(on('Trash')).toEqual(['New']);
+    expect(here('Trash')).toEqual(['New']);
+  });
+
+  it('the folder it was going to is gone from the server: the mail is shown again', async () => {
+    await boot({ inbox: [mail('One')], folders: { Junk: [] } });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'spam' });
+    await call('folders.empty', { folderId: folder('Junk') });
+    h!.engine.actions.foldersGone(acc, [h!.engine.ctx.folders.row(folder('Junk'))!]);
+    expect(here('INBOX')).toEqual(['One']);
+  });
+
   it('mail that was on its way into Trash is deleted with the rest, and an undo of that move does not bring it back by name only', async () => {
     await boot({ inbox: [mail('Back'), mail('Stays')] });
     await offline();
@@ -504,6 +1286,363 @@ describe('Empty Trash next to moves that are not over', () => {
     await sent();
     expect(on('INBOX')).toEqual(r === 1 ? ['Back', 'Stays'] : ['Stays']);
     expect(on('Trash')).toEqual([]);
+  });
+});
+
+describe('the server says "not now" to one change', () => {
+  const to = (path: string) => (p: { attributes?: { value?: unknown }[] }) => p.attributes?.[1]?.value === path;
+  const flag = (path: string, subject: string) => act([idOf(path, subject)], { type: 'flag', flagged: true });
+  const tried = () =>
+    waitFor('nothing is on its way', async () => {
+      await h!.engine.actions.flush(acc);
+      return h!.engine.actions.queue.forAccount(acc).every((o) => !o.inFlight) && h!.engine.actions.queue.forAccount(acc).some((o) => o.attempts > 0);
+    });
+
+  it('changes of other mails and folders go on; later changes of the same mail wait, in their order', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Projects: [mail('Three')], Trash: [mail('Old')] } });
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Trash') });
+    await offline();
+    const one = idOf('INBOX', 'One');
+    await act([one], { type: 'delete' });
+    await flag('Trash', 'One');
+    await act([idOf('INBOX', 'Two')], { type: 'move', destFolderId: folder('Archive') });
+    await flag('Projects', 'Three');
+    await call('folders.empty', { folderId: folder('Trash') });
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await online();
+    await tried();
+    expect(on('Archive')).toEqual(['Two']);
+    expect(flagsOn('Projects', 'Three')).toContain('\\Flagged');
+    expect(flagsOn('INBOX', 'One')).not.toContain('\\Flagged');
+    expect(on('Trash')).toEqual(['Old']);
+    expect(exists('Fresh')).toBe(false); // changes of folders keep their order
+    expect(h!.engine.actions.queue.forAccount(acc).map((o) => o.kind)).toEqual(['move', 'flag', 'folderEmpty', 'folderCreate']);
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Trash'), exists('Fresh')]).toEqual([[], [], true]);
+  });
+
+  it('a folder that cannot be emptied now: mail for it and folder changes wait, the rest goes on', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Trash: [mail('Old')] } });
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1000 });
+    await offline();
+    await call('folders.empty', { folderId: folder('Trash') });
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    await act([idOf('INBOX', 'Two')], { type: 'move', destFolderId: folder('Archive') });
+    await online();
+    await tried();
+    expect([on('INBOX'), on('Archive'), on('Trash'), exists('Fresh')]).toEqual([['One'], ['Two'], ['Old'], false]);
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Trash'), on('Fresh')]).toEqual([[], [], ['One']]);
+  });
+
+  it('a folder that cannot be made now is not given up: mail for it waits, the rest goes on', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    server!.rejectNext(['CREATE'], { code: 'INUSE', times: 1000 });
+    await offline();
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await online();
+    await tried();
+    expect([on('INBOX'), on('Trash'), exists('Fresh')]).toEqual([['One'], ['Two'], false]);
+    server!.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Fresh'), conflicts()]).toEqual([[], ['One'], []]);
+  });
+
+  it.each(['LIMIT', 'CONTACTADMIN'])('a folder that the server will never make ([%s]) does not hold up the rest for good', async (code) => {
+    await boot({ inbox: [mail('Two')] });
+    server!.rejectNext(['CREATE'], { code, times: 1000, text: 'Too many folders.' });
+    await offline();
+    await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await online();
+    await h!.engine.actions.flush(acc);
+    await waitFor('deleted', () => on('Trash').length === 1, 5000);
+    await waitFor('told', () => conflicts().length === 1);
+    expect(conflicts()).toEqual([['create', 'Fresh']]);
+  });
+
+  it.each<['create' | 'rename' | 'delete', string]>([
+    ['create', 'Too many requests.'], ['rename', 'Please try again later.'], ['delete', 'Rate limit hit, slow down.'], ['create', 'The mailbox is temporarily unavailable'],
+  ])('a folder change (%s) that is refused only in words ("%s") waits', async (what, text) => {
+    await boot({ folders: { Projects: [] } });
+    server!.rejectNext(['CREATE', 'RENAME', 'DELETE'], { times: 1000, text });
+    await offline();
+    if (what === 'create') await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
+    else if (what === 'rename') await call('folders.rename', { folderId: folder('Projects'), newName: 'Fresh' });
+    else await call('folders.delete', { folderId: folder('Projects') });
+    await online();
+    await tried();
+    expect([count(), conflicts()]).toEqual([1, []]);
+    server!.allowCommands();
+    await sent();
+    expect([exists('Fresh'), exists('Projects'), conflicts()]).toEqual([what !== 'delete', what === 'create', []]);
+  });
+
+  it.each(['A', 'Un', 'e'])('the new name of the folder (%s) does not change what the server said', async (newName) => {
+    await boot({ folders: { Projects: [] } });
+    server!.rejectNext(['RENAME'], { times: 1000, ...(newName === 'e' ? { text: 'Please try again later.' } : { code: 'UNAVAILABLE', text: 'No' }) });
+    await offline();
+    await call('folders.rename', { folderId: folder('Projects'), newName });
+    await online();
+    await tried();
+    expect([count(), conflicts()]).toEqual([1, []]);
+  });
+
+  it.each(['Temporary failure, try again later', 'too many requests'])('a folder change waits about ten minutes ("%s"), then it is taken back, and the reason was there', async (text) => {
+    const SCALE = 0.002; // (1.2 seconds)
+    await boot({ folders: { Projects: [] } }, { actionPauseScale: SCALE });
+    server!.rejectNext(['RENAME'], { times: 1e6, text });
+    const t = performance.now();
+    await offline();
+    await call('folders.rename', { folderId: folder('Projects'), newName: 'Fresh' });
+    await online();
+    await waitFor('tried', () => h!.engine.sessions.statuses()[0]?.pendingReason !== undefined);
+    expect(h!.eventsOfType('account:status').at(-1)!.status.pendingReason).toBeTruthy();
+    await waitFor('told', () => conflicts().length === 1, 10_000);
+    const minutes = (performance.now() - t) / SCALE / 60_000;
+    expect(minutes).toBeGreaterThan(9);
+    expect(count()).toBe(0);
+    expect(h!.engine.sessions.statuses()[0]!.pendingReason).toBeUndefined();
+    await waitFor('the old name is back', () => h!.engine.ctx.folders.rowByPath(acc, 'Projects') !== null);
+  });
+
+  it.each(['renamed back', 'deleted'])('a folder change that waits holds up another one until the folder is %s', async (how) => {
+    await boot({ folders: { Projects: [], 'Projects/Sub': [] } });
+    server!.rejectNext(['RENAME'], { times: 1e6, text: 'Temporary failure, try again later' });
+    await offline();
+    const id = folder('Projects');
+    await call('folders.rename', { folderId: id, newName: 'Fresh' });
+    await call('folders.create', { accountId: acc, name: 'Other', parentPath: null });
+    await online();
+    await tried();
+    expect([count(), exists('Other')]).toEqual([2, false]);
+    if (how === 'deleted') await call('folders.delete', { folderId: id });
+    else await call('folders.rename', { folderId: id, newName: 'Projects' });
+    await waitFor('all of it is done', () => count() === 0, 5000);
+    expect([exists('Projects'), exists('Fresh'), exists('Other'), conflicts()]).toEqual([how !== 'deleted', false, true, []]);
+    // The folder in it stays, under its old name.
+    expect(exists('Projects/Sub')).toBe(true);
+    const paths = h!.engine.ctx.folders.rowsForAccount(acc).map((f) => f.path);
+    expect(paths.filter((p) => /^(Projects|Fresh)/.test(p)).sort()).toEqual([...(how === 'deleted' ? [] : ['Projects']), 'Projects/Sub']);
+  });
+
+  it('a folder that was made since is about the old name: the rename stays in front', async () => {
+    await boot({ folders: { Projects: [mail('One')] } });
+    await offline();
+    const id = folder('Projects');
+    await call('folders.rename', { folderId: id, newName: 'Fresh' });
+    await call('folders.create', { accountId: acc, name: 'Projects', parentPath: null });
+    await call('folders.create', { accountId: acc, name: 'Other', parentPath: null });
+    await call('folders.delete', { folderId: id });
+    await online();
+    await sent();
+    expect([exists('Projects'), exists('Fresh'), exists('Other'), on('Projects')]).toEqual([true, false, true, []]);
+  });
+
+  it.each(['Too many folders.', 'Cannot create "Temporary, Busy" here', 'Folder Rate limits not allowed', 'Mailbox name not allowed, try again with another one'])('a folder change does not wait for ever ("%s")', async (text) => {
+    await boot({});
+    server!.rejectNext(['CREATE'], { times: 1000, text });
+    await offline();
+    await call('folders.create', { accountId: acc, name: text.includes('Rate limits') ? 'Rate limits' : 'Fresh', parentPath: null });
+    await online();
+    await waitFor('told', () => conflicts().length === 1, 5000);
+    expect(count()).toBe(0);
+  });
+
+  it('a folder is not deleted while mail that has to come out of it waits', async () => {
+    await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')] } });
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: to('Archive') });
+    await offline();
+    await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await call('folders.delete', { folderId: folder('Projects') });
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await online();
+    await tried();
+    expect([on('Projects'), on('Trash')]).toEqual([['One'], ['Two']]);
+    server!.allowCommands();
+    await sent();
+    expect([on('Archive'), exists('Projects')]).toEqual([['One'], false]);
+  });
+
+  it('a second mail that is the same in everything waits too', async () => {
+    const twin = mail('Twin');
+    await boot({ inbox: [twin, twin], plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.rejectNext(['UID COPY'], { code: 'INUSE', times: 1 });
+    await offline();
+    for (const m of rows('INBOX')) await act([m.id], { type: 'move', destFolderId: folder('Projects') });
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Projects')]).toEqual([[], ['Twin', 'Twin']]);
+  });
+
+  it('too many requests: nothing else is sent for a while', async () => {
+    await boot({ inbox: [mail('One')], folders: { Projects: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'THROTTLED', times: 1000, before: () => asked++ });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await flag('Projects', 'Three');
+    await online();
+    await tried();
+    expect(flagsOn('Projects', 'Three')).not.toContain('\\Flagged');
+    // Nor when the user does something else.
+    const before = asked;
+    await act([idOf('Projects', 'Three')], { type: 'markRead', read: true });
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([before, 3]);
+  });
+
+  it('many of the same kind: after two refusals the rest of them is not tried now', async () => {
+    await boot({ inbox: Array.from({ length: 5 }, (_, i) => mail(`M${i}`)), folders: { Projects: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, before: () => asked++ });
+    await offline();
+    // (A flag in between, so every move is a batch of its own.)
+    for (let i = 0; i < 5; i++) {
+      await act([idOf('INBOX', `M${i}`)], { type: 'delete' });
+      await act([idOf('Projects', 'Three')], { type: 'flag', flagged: i % 2 === 0 });
+      if (i < 4) h!.engine.actions.queue.addRaw(acc, 'replied', { msgId: idOf('Projects', 'Three'), mid: '<Three@x>', folderId: folder('Projects'), flag: '\\Answered' });
+    }
+    (h!.engine.actions as unknown as { flush(a: string): Promise<void> }).flush = () => Promise.resolve();
+    await online();
+    delete (h!.engine.actions as unknown as { flush?: unknown }).flush;
+    asked = 0;
+    await h!.engine.actions.flush(acc);
+    expect(asked).toBe(2);
+    expect(flagsOn('Projects', 'Three')).toContain('\\Answered');
+
+    // A new change goes at once, and nothing of the old ones is tried because of it.
+    await act([idOf('Projects', 'Three')], { type: 'markRead', read: true });
+    await waitFor('sent', () => flagsOn('Projects', 'Three').includes('\\Seen'));
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([2, 5]);
+  });
+
+  it('a new change of the user is sent at once; what was refused is not tried again because of it', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Projects: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, before: () => asked++, when: to('Archive') });
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([1, 1]);
+    await flag('Projects', 'Three');
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await waitFor('sent', () => on('Trash').length === 1 && flagsOn('Projects', 'Three').includes('\\Flagged'));
+    await h!.engine.actions.drain();
+    expect([asked, count()]).toEqual([1, 1]);
+    // "Sync now", or a new connection, tries everything.
+    await h!.engine.actions.flush(acc);
+    expect(asked).toBe(2);
+    server!.allowCommands();
+    await sent();
+    expect(on('Archive')).toEqual(['One']);
+  });
+
+  it('what depends on a change that rests waits too, also in a pass that does not try it', async () => {
+    await boot({ inbox: [mail('Two')], folders: { Projects: [mail('One')], Other: [mail('Three')] } });
+    let asked = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, before: () => asked++, when: to('Archive') });
+    const one = idOf('Projects', 'One');
+    await act([one], { type: 'move', destFolderId: folder('Archive') });
+    await h!.engine.actions.drain();
+    await act([one], { type: 'flag', flagged: true });
+    await call('folders.delete', { folderId: folder('Projects') }).catch(() => undefined);
+    await act([idOf('INBOX', 'Two')], { type: 'delete' });
+    await waitFor('sent', () => on('Trash').length === 1);
+    await h!.engine.actions.drain();
+    expect([asked, on('Projects'), flagsOn('Projects', 'One')]).toEqual([1, ['One'], []]);
+    expect(h!.engine.actions.queue.forAccount(acc).map((o) => o.kind)).toEqual(['move', 'flag', 'folderDelete']);
+    server!.allowCommands();
+    await sent();
+    expect([on('Archive'), exists('Projects')]).toEqual([['One'], false]);
+    expect(flagsOn('Archive', 'One')).toContain('\\Flagged');
+  });
+
+  it('after some refusals the pass ends; the next one goes on behind them', async () => {
+    const names = Array.from({ length: 9 }, (_, i) => `F${i}`);
+    await boot({ inbox: names.map((n) => mail(`to ${n}`)), folders: { ...Object.fromEntries(names.map((n) => [n, []])), Projects: [mail('Three')] } });
+    const asked: string[] = [];
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1000, when: (p) => (asked.push(String(p.attributes![1]!.value)), true) });
+    await offline();
+    for (const n of names) await act([idOf('INBOX', `to ${n}`)], { type: 'move', destFolderId: folder(n) });
+    await flag('Projects', 'Three');
+    const { actions } = h!.engine;
+    const real = actions.flush.bind(actions);
+    actions.flush = () => Promise.resolve();
+    await online();
+    actions.flush = real;
+    await actions.flush(acc);
+    expect(asked).toEqual(names.slice(0, 6));
+    expect(flagsOn('Projects', 'Three')).not.toContain('\\Flagged');
+    (actions as unknown as { kick(a: string): void }).kick(acc);
+    await actions.drain();
+    expect(asked).toEqual(names);
+    expect(flagsOn('Projects', 'Three')).toContain('\\Flagged');
+  });
+});
+
+describe('"not now", with the pauses of the real app (all ten times shorter)', () => {
+  const SCALE = 0.1;
+  const names = Array.from({ length: 14 }, (_, i) => `F${i}`);
+  let refusals = 0;
+  async function start(many: string[], more: FakeImapOptions = {}): Promise<void> {
+    await boot({ ...more, folders: { ...Object.fromEntries(many.map((n) => [n, [mail(`in ${n}`)]])), ...more.folders } }, { actionPauseScale: SCALE });
+    refusals = 0;
+    // (Flags: a refused STORE fails as an error, like most commands. The folder is seen in its SELECT.)
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1e6, before: () => refusals++, when: (p) => JSON.stringify(p.attributes).includes('Flagged') });
+  }
+  /** How long a new delete needs to get to the server, as if the pauses were the real ones. */
+  async function newDelete(subject: string): Promise<number> {
+    const t = performance.now();
+    await act([idOf('INBOX', subject)], { type: 'delete' });
+    await waitFor(`${subject} deleted`, () => on('Trash').includes(subject), 20_000);
+    return (performance.now() - t) / SCALE;
+  }
+  const tries = () => h!.engine.actions.queue.forAccount(acc).filter((o) => o.kind === 'flag').map((o) => o.attempts);
+
+  it('14 folders are not ready: every one is tried, not too often, and a new change goes at once', { timeout: 40_000 }, async () => {
+    const subjects = ['A', 'B', 'C', 'D'];
+    await start(names, { inbox: subjects.map((s) => mail(s)) });
+    const from = performance.now();
+    for (const n of names) await act([idOf(n, `in ${n}`)], { type: 'flag', flagged: true });
+    const took: number[] = [];
+    for (const s of subjects) {
+      took.push(await newDelete(s));
+      await new Promise((r) => setTimeout(r, 700));
+    }
+    expect(Math.max(...took)).toBeLessThan(8000);
+    await waitFor('every one was tried', () => tries().every((n) => n > 0), 3000);
+    const minutes = (performance.now() - from) / SCALE / 60_000;
+    await waitFor('one command for one try', () => refusals === tries().reduce((a, b) => a + b, 0), 3000);
+    expect(Math.max(...tries())).toBeLessThanOrEqual(3 + Math.ceil(minutes * 3));
+    server!.allowCommands();
+    await waitFor('all of them went by themselves', () => count() === 0, 30_000);
+    for (const n of names) expect(flagsOn(n, `in ${n}`)).toContain('\\Flagged');
+  });
+
+  it('two mails that are never ready do not hold up the others of their folder', { timeout: 40_000 }, async () => {
+    const good = ['G0', 'G1', 'G2', 'G3', 'G4'];
+    await boot({ inbox: [mail('Bad 1'), mail('Bad 2'), ...good.map((s) => mail(s))] }, { actionPauseScale: SCALE });
+    const bad = ['Bad 1', 'Bad 2'].map((s) => uidOn('INBOX', s));
+    let refused = 0;
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 1e6, before: () => refused++, when: (p) => bad.some((u) => String(p.attributes?.[0]?.value).split(',').includes(String(u))) });
+    await act([idOf('INBOX', 'Bad 1')], { type: 'flag', flagged: true });
+    await act([idOf('INBOX', 'Bad 2')], { type: 'markRead', read: true }); // (another command of the same kind)
+    await h!.engine.actions.drain();
+    for (const s of good) {
+      if (s === 'G1') await waitFor('both were refused some times', () => tries().length === 2 && Math.min(...tries()) >= 3, 20_000);
+      const t = performance.now();
+      await act([idOf('INBOX', s)], { type: 'flag', flagged: true });
+      await waitFor(`${s} flagged`, () => flagsOn('INBOX', s).includes('\\Flagged'), 20_000);
+      expect((performance.now() - t) / SCALE).toBeLessThan(8000);
+    }
+    expect(refused).toBeLessThan(20);
+    expect(count()).toBe(2);
   });
 });
 

@@ -1,5 +1,5 @@
 // The quiet offer (DESIGN-SPEC 0.8 C4): the user deleted three messages of one sender within 30 days without
-// opening them. Once per sender, never for people the user writes to, never for a sender with a choice.
+// opening them. At most one a day, once per sender, never for people the user writes to, never for a sender with a choice.
 import type { AccountId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { MessageRow } from '../db/repos/messageRepo';
@@ -101,6 +101,9 @@ export class SenderOffers {
     const touched = [...this.touched];
     this.touched.clear();
     if (touched.length === 0 || !this.ctx.settings().offerCleanup) return;
+    const now = this.ctx.now();
+    const last = this.ctx.db.prepare('SELECT MAX(offered_at) FROM sender_offer WHERE offered_at <= ?').pluck().get(now) as number | null;
+    if (last !== null && now - last < DAY_MS) return; // (the deletes stay counted: the next one after that can bring the offer)
     const own = this.mail.ownAddresses();
     let best: { address: string; count: number; deletes: Deleted[]; accountId: AccountId; name: string | null } | null = null;
     for (const [address, info] of touched) {
@@ -111,7 +114,7 @@ export class SenderOffers {
       best = { address, count, deletes: cur.deletes, ...info };
     }
     if (!best) return;
-    this.write(best.address, best.deletes, this.ctx.now());
+    this.write(best.address, best.deletes, now);
     this.ctx.hub.emit({
       type: 'cleanup:offer',
       address: best.address,

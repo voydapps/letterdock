@@ -14,6 +14,30 @@ export function rowKey(r: Pick<MessageRow, 'account_id' | 'message_id' | 'date_m
 }
 
 /**
+ * What is remembered of a mail while its row can go away. The Message-ID alone does not tell it from the copy that came
+ * through a mailing list. What an older version did not remember is missing.
+ */
+export interface Remembered {
+  /** Message-ID header. */
+  mid: string | null;
+  /** Fingerprint (shared/messageKey.ts). */
+  key?: string;
+  date?: number;
+  size?: number | null;
+}
+
+export function remember(r: MessageRow): Required<Remembered> {
+  return { mid: r.message_id, key: rowKey(r), date: r.date_ms, size: r.size };
+}
+
+/** Can the two be the same mail? Only a difference that is known for certain says no. */
+export function sameMail(a: Remembered, b: Remembered): boolean {
+  if (a.key !== undefined && b.key !== undefined ? a.key !== b.key : a.mid !== b.mid) return false;
+  if (a.date !== undefined && b.date !== undefined && a.date !== b.date) return false;
+  return a.size == null || b.size == null || a.size === b.size;
+}
+
+/**
  * The same mail in several folders of a Gmail account: Message-ID, date and size are equal. The Message-ID alone is
  * not enough: a copy from a mailing list and a direct copy have the same one, and they are two messages.
  */

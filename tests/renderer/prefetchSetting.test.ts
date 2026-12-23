@@ -43,7 +43,7 @@ describe('Settings > Storage prefetch row', () => {
     ]);
     expect(sel.value).toBe('30');
     expect(host.querySelector('#prefetch-days-help')?.textContent).toBe(
-      'Mail is downloaded ahead of time so it opens at once and can be searched without a connection. Uses space from the limit above.',
+      'Mail in the Inbox and in Sent is downloaded ahead of time so it opens at once and can be searched without a connection. Uses space from the limit above.',
     );
     for (const v of ['-1', '0']) {
       await act(async () => {

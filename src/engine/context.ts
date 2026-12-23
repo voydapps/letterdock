@@ -152,6 +152,8 @@ export interface SecretsClient {
 export interface PendingOpsApi {
   /** Number of changes of this account that are not on the server yet. */
   count(accountId: string): number;
+  /** What was said at the last try of a change that waits (AccountStatus.pendingReason). */
+  waitingReason?(accountId: string): string | null;
   /** Send the waiting changes now. Resolves when the queue is empty or cannot go on. */
   flush(accountId: string): Promise<void>;
   /** Waits for a send that is running right now (does not start one). */
@@ -191,7 +193,7 @@ export interface DraftsApi {
    * A sync added these rows to a Drafts folder. Removes the ones that are only a second copy of a
    * draft we show already. Returns the ids it removed.
    */
-  reconcile(folderId: number, addedIds: number[]): number[];
+  reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */
@@ -208,7 +210,7 @@ export interface DraftsApi {
    * A sync added these rows to a Drafts folder. Removes the ones that are only a second copy of a
    * draft we show already. Returns the ids it removed.
    */
-  reconcile(folderId: number, addedIds: number[]): number[];
+  reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */
@@ -262,12 +264,15 @@ export interface LightApi {
 
 /** The senders part, as the sync and message code sees it (DESIGN-SPEC 0.8). */
 export interface SendersApi {
-  /** A folder was synced: the choices for senders, after the rules and BEFORE the notification is decided. */
+  /** A folder was synced, or has new mail: the choices for senders, after the rules and BEFORE the notification is decided. */
   afterSync(folder: FolderRow, res: { added: number[] }): Promise<void>;
   /** The user opened this message. */
   opened(row: MessageRow): void;
-  /** Mail that was missing here was just stored (imap/gapCheck.ts). Call it in the same step. */
-  foundLate(folder: FolderRow, ids: readonly number[]): void;
+  /**
+   * Mail that was missing here was just stored. Call it in the same step. `isNew`: the server refused it as new mail
+   * less than a day ago (imap/newMail.ts), so for the choices it is new mail.
+   */
+  foundLate(folder: FolderRow, ids: readonly number[], isNew: boolean): void;
 }
 
 export interface EngineContext {
@@ -311,10 +316,18 @@ export interface EngineContext {
   draftRetryMs?: number;
   /** Pauses between retries of a failed server action. Default [1000, 4000]; tests use []. */
   actionRetryDelaysMs?: number[];
+  /** All pauses between tries of queued changes, times this (tests: the real proportions, only shorter). Default 1. */
+  actionPauseScale?: number;
   /** Pauses before the automatic re-sends of a message that failed temporarily. */
   sendRetryDelaysMs?: number[];
   /** Waits between two looks into the Sent folder for a message that may have been sent. */
   sentCheckDelaysMs?: number[];
+  /** Waits before such a look is repeated when it could not be done (no connection, the search was refused). */
+  sentLookRetryMs?: number[];
+  /** After a send: the first sync of the Sent folder, and the pauses before the next ones (smtp/sentWatch.ts). */
+  sentSyncDelaysMs?: number[];
+  /** Opening a message that takes longer than this is logged with the time per step. Default 2000. */
+  slowOpenMs?: number;
   /** Wait before an Outbox step that broke off (a full disk) is looked at again. Default 60000. */
   outboxRetryMs?: number;
   /** Test-only: called at the named points of a send, so a test can stop the process exactly there. */
@@ -343,6 +356,12 @@ export interface EngineContext {
   onAccountRemoved?: () => void;
   /** Pause of an account after a server rate-limit answer. Default 10 minutes. */
   prefetchPauseMs?: number;
+}
+
+/** The part of the account status about changes that are not on the server yet. */
+export function pendingStatus(ctx: EngineContext, accountId: string): { pendingCount: number; pendingReason?: string } {
+  const why = ctx.pendingOps?.waitingReason?.(accountId);
+  return { pendingCount: pendingTotal(ctx, accountId), ...(why ? { pendingReason: why } : {}) };
 }
 
 /** Everything of one account that waits for the server: queued changes plus draft uploads. */

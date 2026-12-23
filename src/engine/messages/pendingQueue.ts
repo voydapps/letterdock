@@ -10,16 +10,21 @@ import type { AppError } from '../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/connection';
 import type { Mark } from '../imap/moveMails';
+import type { HeldOps } from './heldOps';
+import { sameMail, type Remembered } from './identity';
 
 export type FlagColumn = 'flag_seen' | 'flag_flagged';
 
-/** Set a flag on one message. The message is found again by id when the op runs. */
-export interface FlagPayload {
+/**
+ * The message a change is about: its row id, and what tells it from another mail, because SQLite uses the ids of
+ * deleted rows again. (Ops of older versions have no date and size, or only the Message-ID.)
+ */
+export interface MailPayload extends Remembered {
   msgId: number;
-  /** RFC Message-ID header, used to find the row again if its id is gone. */
-  mid: string | null;
-  /** Fingerprint of the message (shared/messageKey.ts): SQLite uses the ids of deleted rows again. */
-  key?: string;
+}
+
+/** Set a flag on one message. The message is found again by id when the op runs. */
+export interface FlagPayload extends MailPayload {
   folderId: number;
   col: FlagColumn;
   value: boolean;
@@ -36,10 +41,7 @@ export interface FlagPayload {
  *             (`after`), and the first one, when its result is known, tells the second where the mail is.
  * It ends only with what the server says: moved, still there, or gone (imap/moveMails.ts).
  */
-export interface MovePayload {
-  msgId: number;
-  mid: string | null;
-  key?: string;
+export interface MovePayload extends MailPayload {
   srcFolderId: number;
   destFolderId: number;
   /** Uid in the source folder on the SERVER. Null: not known (see `after`), the mail is looked for. */
@@ -48,11 +50,11 @@ export interface MovePayload {
   srcUv: number | null;
   /** The move in front of this one (`pending_op.id`): the mail is where that one leaves it. */
   after?: number;
-  /** The numbers of the target folder right before the command went out. */
-  sent?: Mark;
-  /** Date and size: with the Message-ID they tell this mail from another one on the server. */
-  date?: number;
-  size?: number | null;
+  /**
+   * The numbers of the target folder right before the command went out. `copy`: the uid there of a mail like this one
+   * that came since. It is not shown while this waits: the row of this mail is shown there (`leaving`).
+   */
+  sent?: Mark & { copy?: number };
   /**
    * Set when the folder is not on this PC any more: its path on the server. From then on the ids above mean
    * nothing (SQLite gives them to new folders).
@@ -66,15 +68,14 @@ export interface MovePayload {
   copies?: { id: number; key: string }[];
   /** The clean-up that made this move (`cleanup_log.id`): a refused move is taken out of its History entry. */
   logId?: number;
+  /** This move is an undo: the user was told "restored". */
+  undo?: true;
   /** The clean-up that this move takes back. */
   undoOf?: number;
 }
 
 /** Delete one message for good. */
-export interface DeletePayload {
-  msgId: number;
-  mid: string | null;
-  key?: string;
+export interface DeletePayload extends MailPayload {
   folderId: number;
   uv: number | null;
 }
@@ -92,16 +93,34 @@ export interface FolderRenamePayload {
   toPath: string;
 }
 
+/** The mail of a folder that the user can know (imap/gapCheck.ts, knownMail). */
+export interface KnownMail {
+  /** From this UID on the folder is here. What is older was never downloaded: the user can know that, the app says so. */
+  from: number;
+  /** The mail that is here, or left out on purpose, as a UID set. */
+  uids: string;
+  /** The server did not give out these (a UID set): nobody has seen them, whatever their date is. */
+  missed?: string;
+  /** Set when it was never checked what is left out on purpose: that is then all mail older than this time. */
+  since?: number;
+}
+
 /** Delete a folder. The local row is already gone; `path` is the folder on the server. */
 export interface FolderDeletePayload {
   path: string;
   delimiter: string | null;
   /**
-   * What the user could know of the folder when it was deleted: every mail below `next`, and `known`. Null: the
-   * folder was never read. `here`: this is known more exactly, of the mail from `from` on (a UID set). Anything else
-   * in the folder on the server stops the delete.
+   * What the user could know of the folder when it was deleted. Any other mail in the folder on the server stops the
+   * delete. Null: the folder was never read. (An older version did not write down `seen`, or `here`.)
    */
-  seen?: { uv: number; next: number; known: number[]; here?: { from: number; uids: string } } | null;
+  seen?: {
+    uv: number;
+    next: number;
+    /** From `next` on. */
+    known: number[];
+    /** Below `next`. */
+    here?: KnownMail;
+  } | null;
   /** A mail that should have left the folder is still in it: do not delete. */
   keep?: true;
 }
@@ -117,10 +136,7 @@ export interface FolderEmptyPayload {
 }
 
 /** Set the Answered or Forwarded flag on the source of a reply or forward. Best effort. */
-export interface RepliedPayload {
-  msgId: number;
-  mid: string | null;
-  key?: string;
+export interface RepliedPayload extends MailPayload {
   folderId: number;
   flag: '\\Answered' | '$Forwarded';
 }
@@ -177,14 +193,6 @@ function msgIdOf(o: PendingOp): number | null {
     default:
       return null;
   }
-}
-
-/**
- * Can two remembered messages with the same row id be the same mail? Only a difference that is known
- * for certain says no (ops queued by an older version have no fingerprint, only the Message-ID).
- */
-function sameMail(a: { mid: string | null; key?: string }, b: { mid: string | null; key?: string }): boolean {
-  return a.key !== undefined && b.key !== undefined ? a.key === b.key : a.mid === b.mid;
 }
 
 const MAX_BATCH = 500;
@@ -341,28 +349,29 @@ export class PendingQueue {
 
   /**
    * Message ids whose flags are ahead of the server (a sync must not overwrite them): a queued flag
-   * change, a queued delete, and the hidden copies of a mail that moves to Trash.
+   * change, a queued delete, the hidden copies of a mail that moves to Trash, and what Empty Trash hid.
    */
   messageIdsWithFlagOps(accountId: string): Set<number> {
     const s = new Set<number>();
     for (const op of this.ops.get(accountId) ?? []) {
       if (op.kind === 'flag' || op.kind === 'delete') s.add(op.p.msgId);
       else if (op.kind === 'move') for (const c of op.p.copies ?? []) s.add(c.id);
+      else if (op.kind === 'folderEmpty') for (const id of op.p.ids) s.add(id);
     }
     return s;
   }
 
-  private moves(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp[] {
+  private moves(accountId: string, msgId: number, who?: Remembered): MoveOp[] {
     return this.about(accountId, msgId).filter((o): o is MoveOp => o.kind === 'move' && (!who || sameMail(o.p, who)));
   }
 
   /** The first move of this message: where the mail is on the server until that one ran. */
-  firstMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
+  firstMove(accountId: string, msgId: number, who?: Remembered): MoveOp | undefined {
     return this.moves(accountId, msgId, who)[0];
   }
 
   /** The last one: what the user wants. */
-  lastMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
+  lastMove(accountId: string, msgId: number, who?: Remembered): MoveOp | undefined {
     return this.moves(accountId, msgId, who).at(-1);
   }
 
@@ -450,11 +459,6 @@ export class PendingQueue {
   /** Waiting folder ops (not started), oldest first. */
   folderOps(accountId: string): FolderOp[] {
     return (this.ops.get(accountId) ?? []).filter((o): o is FolderOp => isFolderOp(o));
-  }
-
-  /** The newest folder op of the account (only a waiting one may be merged into). */
-  lastFolderOp(accountId: string): FolderOp | undefined {
-    return this.folderOps(accountId).at(-1);
   }
 
   private insertStmt?: Statement;
@@ -551,16 +555,16 @@ export class PendingQueue {
 
   /**
    * The next group of ops to send together: the first op that is not running plus the ops right
-   * behind it that can share one server command. Order is never changed.
+   * behind it that can share one server command. Order is never changed, but what has to wait (`held`)
+   * is passed over, with everything that depends on it.
    */
-  nextBatch(accountId: string): PendingOp[] {
+  nextBatch(accountId: string, held?: HeldOps): PendingOp[] {
     const l = this.ops.get(accountId) ?? [];
-    const first = l[0];
-    if (!first || first.inFlight) return [];
-    const batch: PendingOp[] = [first];
-    for (let i = 1; i < l.length && batch.length < MAX_BATCH; i++) {
+    const batch: PendingOp[] = [];
+    for (let i = 0; i < l.length && batch.length < MAX_BATCH; i++) {
       const o = l[i]!;
-      if (o.inFlight || !sameBatch(first, o)) break;
+      if (held?.any && held.waits(o)) continue;
+      if (o.inFlight || (batch.length > 0 && !sameBatch(batch[0]!, o))) break;
       batch.push(o);
     }
     return batch;

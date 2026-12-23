@@ -242,6 +242,17 @@ describe('search.server', () => {
     expect(again.items).toHaveLength(1);
   });
 
+  it('one mail that the server does not give out does not hide the other hits of its folder', async () => {
+    const old = (subject: string) => ({ raw: rawMessage({ subject, text: 'xylophone' }), internaldate: new Date(Date.now() - 400 * DAY) });
+    server = await startFakeImap({ inbox: [old('Ancient 1'), old('Bad'), old('Ancient 2')] });
+    h = await createHarness(server);
+    const acc = await h.addAccount({ syncDays: 30 });
+    await waitFor('folders listed', () => h!.engine.ctx.folders.rowByRole(acc.id, 'archive'));
+    server.refuseMail(2);
+    const res = (await h.engine.handle('search.server', { query: 'xylophone' })) as ServerSearchRes;
+    expect(res.items.map((i) => i.subject).sort()).toEqual(['Ancient 1', 'Ancient 2']);
+  });
+
   it('does not list the copy of a draft that was thrown away', async () => {
     const c = await boot();
     const [acc] = c.h.engine.ctx.accounts.list();

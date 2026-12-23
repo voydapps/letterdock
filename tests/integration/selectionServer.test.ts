@@ -89,7 +89,7 @@ describe('select all, with a server', () => {
     server!.allowCommands();
     expect(here(acc.id, 'inbox')).toEqual(['One', 'Two']);
     // "Old" in Trash has the Message-ID of "One": it was not part of the job and stays.
-    await expect(call('messages.undo', { undoToken: end.undoToken })).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+    expect(await call('messages.undo', { undoToken: end.undoToken })).toMatchObject({ restored: [], asked: 0, gone: 0 });
     await sent(acc.id);
     expect(on('Trash')).toEqual(['Old']);
     expect(on('INBOX')).toEqual(['One', 'Two']);

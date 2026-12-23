@@ -167,9 +167,9 @@ export class FolderService {
     await this.actions.settleRunning(row.account_id);
     const fresh = this.ctx.folders.row(req.folderId);
     if (!fresh) return;
-    this.actions.folderOps.deleteLocal(fresh);
+    const key = this.actions.folderOps.deleteLocal(fresh);
     await this.settle(row.account_id);
-    const err = this.actions.folderOps.takeError(`del:${row.account_id}:${row.path}`);
+    const err = key === null ? undefined : this.actions.folderOps.takeError(key);
     if (err) throw new AppException(err.code, err.message, { retryable: false });
   }
 }

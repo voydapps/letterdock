@@ -95,6 +95,7 @@ export const useUndo = create<UndoState>((set) => ({
   },
   drop: (token) =>
     set((s) => {
+      taken.delete(token);
       const gone = new Set(s.steps.filter((x) => x.tokens.includes(token)).map((x) => x.seq));
       if (gone.size === 0) return {};
       const shown = s.shown.filter((x) => !gone.has(x));
@@ -116,24 +117,41 @@ export function restoreWords(r: {
   gone?: number;
   later?: number;
   unsure?: number;
+  /** Of `unsure`: known to be still where they were moved to. */
+  still?: number;
+  /** Of `unsure`: one that looks the same is there, but it is not certain. */
+  maybe?: number;
   notTrash?: boolean;
 }): string {
   const n = (v: number) => v.toLocaleString('en-US');
   if (r.restored >= r.asked && !r.later && !r.unsure)
     return `${countMessages(r.restored)} restored.`;
-  const place = !r.notTrash
-    ? 'in Trash'
-    : r.gone === 1
-      ? 'where it was moved to'
-      : 'where they were moved to';
+  const place = (v: number) =>
+    !r.notTrash ? 'in Trash' : v === 1 ? 'where it was moved to' : 'where they were moved to';
+  const is = (v: number) => `${n(v)} ${v === 1 ? 'is' : 'are'}`;
+  const still = r.still ?? 0;
+  const maybe = r.maybe ?? 0;
+  const unsure = (r.unsure ?? 0) - still - maybe;
   return [
     `${n(r.restored)} of ${n(r.asked)} restored.`,
-    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer ${place}.` : '',
+    r.gone ? `${is(r.gone)} no longer ${place(r.gone)}.` : '',
+    still > 0 ? `${is(still)} still ${place(still)}.` : '',
+    maybe > 0 ? `${n(maybe)} may still be ${place(maybe)}. Please look there.` : '',
     r.later ? `${n(r.later)} can be restored when you are online.` : '',
-    r.unsure ? `${n(r.unsure)} could not be checked yet.` : '',
+    unsure > 0 ? `${n(unsure)} could not be checked yet.` : '',
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+/** The server refused what the History had said. */
+export function stillThereText(count: number, maybe: number): string {
+  const it = count === 1 ? 'It' : 'They';
+  const where =
+    maybe > 0
+      ? 'may still be in Trash. Please look there.'
+      : `${count === 1 ? 'is' : 'are'} still in Trash.`;
+  return `${countMessages(count)} could not be put back. ${it} ${where}`;
 }
 
 const KIND_WORDS: Record<UndoKind, string> = {
@@ -198,6 +216,9 @@ function showResult(result: UndoResult): void {
   else useUndo.setState((c) => ({ shown: [], result, stamp: c.stamp + 1, announce: result.text }));
 }
 
+/** What was taken back last, by token: the server may still refuse it. */
+const taken = new Map<string, { step: UndoStep; out: Outcome }>();
+
 // Undo calls run one after the other: a second Ctrl+Z must not overtake the first.
 let chain: Promise<unknown> = Promise.resolve();
 function queued<T>(fn: () => Promise<T>): Promise<T> {
@@ -207,12 +228,15 @@ function queued<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 interface Outcome {
+  asked: number;
   restored: number;
   failed: number;
   /** Of `failed`, as far as the engine said it. */
   gone: number;
   later: number;
   unsure: number;
+  still: number;
+  maybe: number;
   /** Where the mail was taken from, when all steps say the same. */
   kinds: Set<StepKind>;
   /** What can be undone again: the server did not say yet where that mail is. */
@@ -223,11 +247,14 @@ interface Outcome {
 /** Send the tokens of these steps back, newest first. Toasts of other kinds lose their Undo button. */
 async function takeBack(steps: UndoStep[]): Promise<Outcome> {
   const out: Outcome = {
+    asked: 0,
     restored: 0,
     failed: 0,
     gone: 0,
     later: 0,
     unsure: 0,
+    still: 0,
+    maybe: 0,
     kinds: new Set(),
     again: [],
     error: null,
@@ -237,15 +264,24 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
     out.kinds.add(step.kind);
     let restored = 0;
     let open = 0;
+    // What the engine was asked to put back. It does not say that when it failed: then the count of the step.
+    let asked = 0;
+    let told = true;
     const tokens: string[] = [];
     for (const token of [...step.tokens].reverse()) {
       try {
         const r = await call('messages.undo', { undoToken: token });
         restored += r.restored.length;
+        taken.delete(token);
+        if (r.restored.length > 0) taken.set(token, { step, out });
+        asked += r.asked ?? r.restored.length;
+        if (r.asked === undefined) told = false;
         out.gone += r.gone ?? 0;
         out.later += r.later ?? 0;
         out.unsure += r.unsure ?? 0;
-        const rest = (r.later ?? 0) + (r.unsure ?? 0);
+        out.still += r.still ?? 0;
+        out.maybe += r.maybe ?? 0;
+        const rest = (r.later ?? 0) + (r.unsure ?? 0) - (r.maybe ?? 0); // (another try does not help those)
         if (rest === 0) continue;
         tokens.unshift(token);
         open += rest;
@@ -253,6 +289,7 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
         const err = asAppError(e);
         out.error = { code: err.code, message: err.message };
         if (err.retryable) tokens.unshift(token);
+        told = false;
       }
     }
     out.restored += restored;
@@ -260,9 +297,13 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
       out.again.push({ ...step, tokens, count: open || Math.max(1, step.count - restored) });
     }
     // Snooze, pin and mute count rows in other ways: only an error counts against them.
-    if (step.kind !== 'other') out.failed += Math.max(0, step.count - restored);
-    else if (restored === 0) out.failed += step.count;
+    if (!told) asked = Math.max(asked, step.count);
+    if (step.kind !== 'other') {
+      out.failed += asked - restored;
+      out.asked += asked;
+    } else if (restored === 0 && (!told || asked > 0)) out.failed += step.count;
   }
+  for (const k of taken.keys()) if (taken.size > UNDO_MAX_STEPS) taken.delete(k);
   return out;
 }
 
@@ -280,9 +321,59 @@ function keepForLater(o: Outcome): void {
   }));
 }
 
+/**
+ * The server refused what an undo had said (`undo:changed`): correct the words, and offer the step again. Waits for an
+ * undo that is running, because its words come first.
+ */
+export function undoRefused(
+  list: readonly { undoToken: string; count: number; maybe: number }[],
+): Promise<void> {
+  return queued(async () => {
+    const outs = new Set<Outcome>();
+    for (const { undoToken, count, maybe } of list) {
+      const t = taken.get(undoToken);
+      if (!t) continue; // (another window, or the History)
+      const { out, step } = t;
+      const n = Math.min(count, out.restored);
+      out.asked = Math.max(out.asked, out.restored);
+      out.restored -= n;
+      out.failed += n;
+      out.unsure += n;
+      out.maybe += Math.min(maybe, n);
+      out.still += n - Math.min(maybe, n);
+      outs.add(out);
+      if (step.kind !== 'other') offerAgain({ ...step, tokens: [undoToken], count: n });
+    }
+    for (const out of outs) {
+      const result = resultOf(out);
+      if (!result) continue;
+      // A new action in the meantime owns the toast.
+      if (useUndo.getState().shown.length === 0) showResult(result);
+      else toast(result.text, { duration: 0 });
+    }
+  });
+}
+
+function offerAgain(step: UndoStep): void {
+  useUndo.setState((s) => {
+    const cur = s.steps.find((x) => x.seq === step.seq);
+    if (!cur)
+      return { steps: [...s.steps, step].sort((a, b) => a.seq - b.seq).slice(-UNDO_MAX_STEPS) };
+    const tokens = [...new Set([...step.tokens, ...cur.tokens])];
+    return {
+      steps: s.steps.map((x) =>
+        x === cur ? { ...cur, tokens, count: cur.count + step.count } : x,
+      ),
+    };
+  });
+}
+
 /** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */
 function resultOf(o: Outcome): UndoResult | null {
-  if (o.restored === 0) {
+  // The server refused the move, or the user took the mail back: it is not lost.
+  if (o.asked + o.restored + o.failed === 0 && !o.error)
+    return { text: 'Nothing to restore. The messages are where they were before.', partial: false };
+  if (o.restored === 0 && o.later + o.unsure === 0) {
     toastError(
       o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : "It's too late to undo this.",
     );
@@ -291,11 +382,13 @@ function resultOf(o: Outcome): UndoResult | null {
   if (o.failed > 0) {
     return {
       text: restoreWords({
-        asked: o.restored + o.failed,
+        asked: o.asked,
         restored: o.restored,
         gone: o.gone,
         later: o.later,
         unsure: o.unsure,
+        still: o.still,
+        maybe: o.maybe,
         notTrash: !(o.kinds.size === 1 && o.kinds.has('delete')),
       }),
       partial: true,

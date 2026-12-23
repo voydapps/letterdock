@@ -9,7 +9,7 @@ import { MessageView } from '../reading/ReadingPane';
 import { MailDialogsHost } from '../dialogs/MailDialogs';
 import { useApp } from '../../store/app';
 import { useList } from '../../store/list';
-import { undoWithToken } from '../../store/undo';
+import { undoRefused, undoWithToken } from '../../store/undo';
 import { handleOutboxEvent } from '../../store/outbox';
 import { useThemeEffect } from '../../lib/hooks';
 import { asAppError, call } from '../../lib/api';
@@ -113,6 +113,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
     const off = window.api.on((e) => {
       useApp.getState().handleEvent(e);
       handleOutboxEvent(e);
+      if (e.type === 'undo:changed' && e.refused) void undoRefused(e.refused);
       if (e.type === 'messages:changed' && loadedRef.current && messageId !== null) {
         if (e.removed.includes(messageId)) setGone(true);
         else if (e.updated.includes(messageId)) void refreshHeader();

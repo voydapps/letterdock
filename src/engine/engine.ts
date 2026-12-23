@@ -65,6 +65,7 @@ export interface EngineOptions {
   smtpTrustedCa?: string | Buffer;
   smtpOverrides?: Record<string, unknown>;
   actionRetryDelaysMs?: number[];
+  actionPauseScale?: number;
   sendRetryDelaysMs?: number[];
   /** Pause between two scheduled messages that go out one after the other (default 2000). */
   scheduledSpacingMs?: number;
@@ -153,6 +154,7 @@ export function createEngine(opts: EngineOptions): Engine {
     smtpTrustedCa: opts.smtpTrustedCa,
     smtpOverrides: opts.smtpOverrides,
     actionRetryDelaysMs: opts.actionRetryDelaysMs,
+    actionPauseScale: opts.actionPauseScale,
     sendRetryDelaysMs: opts.sendRetryDelaysMs,
     scheduledSpacingMs: opts.scheduledSpacingMs,
     prefetchStartDelayMs: opts.prefetchStartDelayMs,
@@ -279,8 +281,8 @@ export function createEngine(opts: EngineOptions): Engine {
     'cleanupLog.list': (r) => senders.log.list(r),
     'cleanupLog.items': (r) => senders.log.items(r.id),
     'cleanupLog.undo': async (r) => {
-      const { asked, restored, gone, later, unsure } = await senders.log.undo(r.id);
-      return { asked, restored, gone, later, unsure };
+      const { ids: _ids, ...res } = await senders.log.undo(r.id);
+      return res;
     },
     'unsubscribe.info': (r) => unsubscribe.info(r.messageId),
     'unsubscribe.forgetHistory': () => unsubscribe.forgetHistory(),
@@ -573,7 +575,7 @@ export function createEngine(opts: EngineOptions): Engine {
       ctx.contacts.stop();
       if (limitMs !== undefined) {
         const end = Date.now() + limitMs;
-        const left = (max = Infinity) => Math.max(0, Math.min(max, end - Date.now()));
+        const left = (max = limitMs) => Math.max(0, Math.min(max, end - Date.now()));
         // Little patience for work that goes on at the next start anyway, then cut the connections.
         await within(housekeeping.stop(), left(1000));
         await within(jobs.drain(), left(1000));

@@ -1,6 +1,7 @@
 import type { Folder, FolderId, FolderRole } from '../../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
+import { dropOrphanNotes } from '../folderNotes';
 import { longTask } from '../../longTask';
 import { excludedFromUnified } from './accountRepo';
 
@@ -113,6 +114,7 @@ export class FolderRepo {
   /** Insert/update from a server LIST. Returns true if the set of folders changed. */
   syncListed(accountId: string, listed: ListedFolder[]): boolean {
     let changed = false;
+    let gone = false;
     const tx = this.db.transaction(() => {
       const existing = new Map(this.rowsForAccount(accountId).map((r) => [r.path, r]));
       const seen = new Set<string>();
@@ -154,9 +156,10 @@ export class FolderRepo {
         if (!seen.has(path)) {
           this.db.prepare('DELETE FROM folder WHERE id = ?').run(r.id);
           this.noteDeleted(r.id);
-          changed = true;
+          changed = gone = true;
         }
       }
+      if (gone) dropOrphanNotes(this.db);
     });
     tx();
     return changed;
@@ -308,7 +311,10 @@ export class FolderRepo {
   }
 
   delete(id: FolderId): void {
-    this.db.prepare('DELETE FROM folder WHERE id = ?').run(id);
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM folder WHERE id = ?').run(id);
+      dropOrphanNotes(this.db);
+    })();
     this.noteDeleted(id);
   }
 }

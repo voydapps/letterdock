@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CleanupLogEntry } from '../../../../shared/ipc';
 import { Button, EmptyState, IconButton } from '../../components/ui';
 import { call } from '../../lib/api';
-import { countMessages, restoreWords, useUndo } from '../../store/undo';
+import { countMessages, restoreWords, stillThereText, useUndo } from '../../store/undo';
 import { toastError } from '../../store/toasts';
 import { wordsOf } from './cleanupRun';
 import { day, num, senders } from './words';
@@ -41,7 +41,15 @@ export function HistoryTab() {
   }, []);
   useEffect(() => {
     load();
-    return window.api.on((e) => e.type === 'cleanup:logChanged' && load());
+    return window.api.on((e) => {
+      if (e.type === 'cleanup:logChanged') load();
+      if (e.type !== 'undo:changed') return;
+      // The server refused the way back: what the line says is not right any more.
+      for (const r of e.refused ?? []) {
+        const id = Number(/^cleanup:(\d+)$/.exec(r.undoToken)?.[1]);
+        setSaid((s) => (s[id] ? { ...s, [id]: stillThereText(r.count, r.maybe) } : s));
+      }
+    });
   }, [load]);
 
   const toggle = (id: number) => {

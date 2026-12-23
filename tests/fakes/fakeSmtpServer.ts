@@ -41,6 +41,8 @@ export interface FakeSmtpServer {
   security: 'ssl' | 'starttls';
   ca: string;
   mails: CapturedMail[];
+  /** Called when the server has stored a message, before it answers or cuts the connection. */
+  onMail: ((mail: CapturedMail) => void) | null;
   authAttempts: { method: string; ok: boolean }[];
   /** Make the next `n` DATA commands fail with a temporary (4xx) error. */
   failNextData(n: number, code?: number): void;
@@ -128,6 +130,7 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
               user: session.user ? String((session.user as unknown) ?? '') : '',
               method: authAttempts[authAttempts.length - 1]?.method ?? 'none',
             });
+            api.onMail?.(mails.at(-1)!);
             if (now === 'acceptThenDrop') dropConnections();
             else if (now !== 'acceptThenHold') cb();
           })
@@ -139,12 +142,13 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
   await new Promise<void>((res) => server.listen(0, '127.0.0.1', res));
   const port = (server.server.address() as { port: number }).port;
 
-  return {
+  const api: FakeSmtpServer = {
     host: '127.0.0.1',
     port,
     security,
     ca: CERT,
     mails,
+    onMail: null,
     authAttempts,
     failNextData(n, code = 451) {
       failures = n;
@@ -156,4 +160,5 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
     dropConnections,
     close: () => new Promise<void>((res) => server.close(() => res())),
   };
+  return api;
 }

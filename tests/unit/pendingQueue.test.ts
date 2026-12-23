@@ -152,7 +152,7 @@ describe('PendingQueue', () => {
     expect(q.nextBatch('acc-1')).toHaveLength(1);
     const again = new PendingQueue(ctx.db, () => 0);
     expect(again.forAccount('acc-1').map((o) => o.kind)).toEqual(['folderCreate', 'folderCreate', 'replied']);
-    expect(again.lastFolderOp('acc-1')?.kind).toBe('folderCreate');
+    expect(again.folderOps('acc-1').at(-1)?.kind).toBe('folderCreate');
   });
 
   it('serverPath undoes waiting renames, also for folders below the renamed one', () => {

@@ -272,12 +272,7 @@ describe('offline queue', () => {
     await apply(h, [m3.id], { type: 'move', destFolderId: projects.id });
     h.events.length = 0;
     // The server rebuilt the mailbox: new UIDVALIDITY, other uids, same messages (same Message-IDs).
-    srv.resetMailbox('INBOX', [
-      { raw: rawMessage({ subject: 'Msg 4', messageId: mid(4) }) },
-      { raw: rawMessage({ subject: 'Msg 3', messageId: mid(3) }) },
-      { raw: rawMessage({ subject: 'Msg 2', messageId: mid(2) }) },
-      { raw: rawMessage({ subject: 'Msg 1', messageId: mid(1) }) },
-    ]);
+    srv.resetMailbox('INBOX', srv.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw) })).reverse());
 
     await net(h, true);
     await waitFor('queue empty', () => h.engine.actions.count(acc.id) === 0);

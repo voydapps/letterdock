@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Clean up, Senders, History and the offer (DESIGN-SPEC 0.8 C1 to C4), on the preview's fake API.
 import { act, createElement } from 'react';
+import type { AppEvent } from '../../src/shared/ipc';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -187,8 +188,7 @@ describe('the quiet offer', () => {
     expect($('.toast.offer')!.contains(document.activeElement)).toBe(false);
     await click(button('Clean up...'));
     await until(() => $<HTMLSelectElement>('.cl-choice select')?.value === 'trash', 'preset');
-    // Never beside a dialog. (The next day: one offer a day.)
-    localStorage.clear();
+    // Never beside a dialog.
     await act(async () => offer());
     await tick();
     expect($('.toast.offer')).toBeNull();
@@ -199,19 +199,18 @@ describe('the quiet offer', () => {
     await until(() => useApp.getState().settings?.offerCleanup === false, 'setting saved');
   });
 
-  it('shows at most one offer a day; a withdrawn one does not count', async () => {
+  it('shows every offer of the engine, which decides how often; a withdrawn one goes away', async () => {
     const offer = { address: NEWS, name: 'Brightloop Weekly', count: 3, accountId: 'a1' };
-    const open = () => useCleanup.getState().offer;
+    const open = () => useCleanup.getState().offer?.address;
     await act(async () => showOffer(offer));
+    // 24 hours later it can be the same day here (the clock was changed), and the card was closed long ago.
     await act(async () => useCleanup.getState().setOffer(null));
-    await act(async () => showOffer(offer));
-    expect(open()).toBeNull();
-    localStorage.clear();
-    await act(async () => showOffer(offer));
-    await act(async () => withdrawOffer(NEWS));
-    expect(open()).toBeNull();
-    await act(async () => showOffer(offer));
-    expect(open()).not.toBeNull();
+    await act(async () => showOffer({ ...offer, address: 'other@x.example' }));
+    expect(open()).toBe('other@x.example');
+    await act(async () => withdrawOffer(NEWS)); // (not the one on screen)
+    expect(open()).toBe('other@x.example');
+    await act(async () => withdrawOffer('other@x.example'));
+    expect(open()).toBeUndefined();
   });
 });
 
@@ -303,6 +302,25 @@ describe('the Senders page', () => {
     await until(() => !!button(new RegExp(`^Undo, ${n - half} messages?, Brightloop`)), 'rest');
     await click(button(new RegExp(`^Undo, ${n - half} messages?, Brightloop`)));
     await until(() => text().includes('Restored'), 'all back');
+  });
+
+  it('History does not go on saying "restored" when the server refused it', async () => {
+    const emit = (window as unknown as { __fakeEmit: (e: AppEvent) => void }).__fakeEmit;
+    await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
+    await until(() => /^Move \d+ to Trash$/.test(go()?.textContent ?? ''), 'count');
+    await click(go());
+    await until(() => useUndo.getState().steps.length === 1, 'step');
+    const undoToken = useUndo.getState().steps[0]!.tokens[0]!;
+    await act(async () => useCleanup.setState({ tab: 'history' }));
+    const row = (sel: string) => $(`[data-log="${undoToken.split(':')[1]}"] ${sel}`);
+    await until(() => !!row('button[aria-label^="Undo"]'), 'entry');
+    await click(row('button[aria-label^="Undo"]') as HTMLButtonElement);
+    const said = () => row('.snd-said')?.textContent ?? '';
+    await until(() => /restored\.$/.test(said()), 'said');
+    await act(async () =>
+      emit({ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 0 }] }),
+    );
+    expect(said()).toBe('2 messages could not be put back. They are still in Trash.');
   });
 
   it('a move that cannot start keeps the dialog, or saves the choice and offers it again', async () => {

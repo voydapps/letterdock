@@ -630,6 +630,18 @@ describe('the quiet offer', () => {
     expect(offers()).toHaveLength(1);
   });
 
+  it('at most one a day; a sender that was not offered because of that can be offered later', async () => {
+    fresh().addAccount('a');
+    const three = (address: string) => [1, 2, 3].map((i) => box.add('a', 'INBOX', NAMED(i, address)));
+    await del(...three('a@x.example'));
+    t += 23 * 3_600_000;
+    await del(...three('b@x.example'));
+    expect(offers()).toMatchObject([{ address: 'a@x.example' }]);
+    t += 2 * 3_600_000;
+    await del(box.add('a', 'INBOX', NAMED(4, 'b@x.example')));
+    expect(offers()).toMatchObject([{ address: 'a@x.example' }, { address: 'b@x.example', count: 4 }]);
+  });
+
   it('counts three ticked mails as one action and takes the sender with most of them; 30 days', async () => {
     fresh().addAccount('a');
     const a = [1, 2].map((i) => box.add('a', 'INBOX', NAMED(i, 'a@x.example')));
@@ -674,6 +686,18 @@ describe('the quiet offer', () => {
     await undo(second.undoToken);
     expect(eventsOf('cleanup:offerWithdrawn')).toEqual([{ type: 'cleanup:offerWithdrawn', address: NEWS }]);
     await del(ids[0]!, ids[1]!);
+    expect(offers()).toHaveLength(2);
+  });
+
+  it('an offer that was taken back does not use up the day: the next sender can be offered', async () => {
+    fresh().addAccount('a');
+    const three = (address: string) => [1, 2, 3].map((i) => box.add('a', 'INBOX', NAMED(i, address)));
+    const first = await del(...three('a@x.example'));
+    await undo(first.undoToken);
+    await del(...three('b@x.example'));
+    expect(offers()).toMatchObject([{ address: 'a@x.example' }, { address: 'b@x.example' }]);
+    // This one stays, so the day is used up.
+    await del(...three('c@x.example'));
     expect(offers()).toHaveLength(2);
   });
 

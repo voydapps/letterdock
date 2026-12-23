@@ -2,6 +2,7 @@
 //   moved : it is in the target folder (`uid`: its number there, null when the server does not tell; `was`: its
 //           number in the source folder, when it was seen there).
 //   home  : it is still in the source folder, and it is certain that this command did not move it.
+//           The same when the server does not say if it is there: nothing was sent for it.
 //   gone  : it is in neither folder.
 //   later : it is still in the source folder, and the server said "try again later".
 // When that cannot be known (the connection broke), moveMails throws. The caller has written down before the
@@ -12,6 +13,7 @@ import type { AppError } from '../../shared/ipc';
 import { messageKey } from '../../shared/messageKey';
 import type { Logger } from '../logger';
 import { clearCommandFailure, takeCommandFailure, type CommandFailure } from './connectionPool';
+import { fetchEach, isRefusal } from './badMail';
 import { isTransientRefusal } from './errors';
 import { fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, toSequenceSet } from './syncDiff';
@@ -25,6 +27,8 @@ export interface MailId {
   key?: string;
   date?: number;
   size?: number | null;
+  /** Only used to tell another mail with this Message-ID, date and another size from this one. */
+  subject?: string;
 }
 
 /** The numbers of a mailbox. */
@@ -48,7 +52,9 @@ export interface MoveItem extends MailId {
 export type MoveOutcome =
   | { is: 'moved'; uid: number | null; was: number | null }
   | { is: 'home'; uid: number; why: 'flagged' | 'looked' }
-  | { is: 'home'; uid: number; why: 'refused'; error: AppError }
+  /** (`uid` null: it was looked for, and its number is not known.) */
+  /** `notSure`: one that looks almost the same is there (`notToldError`). */
+  | { is: 'home'; uid: number | null; why: 'refused'; error: AppError; notSure?: true }
   | { is: 'later'; uid: number; error: AppError }
   | { is: 'gone' };
 
@@ -82,6 +88,10 @@ export function refusal(c: ImapFlow, what: string, f: CommandFailure | undefined
   });
 }
 
+/** The server has a mail that may be this one, and it does not give it out or it looks a little different. */
+export const notToldError = (what: string): AppError =>
+  new AppException('SERVER_REJECTED', `The ${what} was not done, because Letterdock could not tell for sure which message on the server it is.`, { retryable: false }).appError;
+
 /** SEARCH; no answer is an error, never "nothing found". */
 async function search(c: ImapFlow, q: Parameters<ImapFlow['search']>[0]): Promise<number[]> {
   clearCommandFailure(c);
@@ -110,92 +120,215 @@ export async function openBox(c: ImapFlow, path: string, readOnly = false) {
   }
 }
 
+/** A mail that was found by what it looks like. */
+export interface Hit {
+  uid: number;
+  sameSize: boolean;
+  /** Both sizes are known and not the same: another mail with this Message-ID, or a server that counts anew. */
+  otherSize: boolean;
+  /** `otherSize`, and the subject is another one too: it is not this mail. */
+  other: boolean;
+  /** There are no more mails like this one in the folder than were asked for. */
+  alone: boolean;
+}
+
+export interface Search<T> {
+  hits: Map<T, Hit>;
+  /**
+   * Not found, and that does not mean that they are not there: the server did not give out all mail that can be one of
+   * these, or too little is known of them.
+   */
+  unsure: Set<T>;
+}
+
+const ID_QUERY = { uid: true, envelope: true, internalDate: true, size: true };
+/** More mails than this that may be one of those the server refused: do not ask for each. */
+const MAX_ASK = 100;
+
+/** The server compares days, in the time zone of the mail. */
+const around = (date: number) => ({ sentSince: new Date(date - DAY_MS), sentBefore: new Date(date + 2 * DAY_MS) });
+
+/** Without these there is nothing to compare. */
+const knownBy = (w: MailId): boolean => w.mid !== null || (w.key !== undefined && w.date !== undefined);
+const keyFor = (w: MailId): string => w.key ?? messageKey({ accountId: w.accountId, messageId: w.mid, dateMs: 0, from: null, subject: '' });
+const looksLike = (w: MailId, h: { date: number; size: number | null }, exact: boolean): boolean =>
+  (w.mid === null || w.date === undefined || h.date === w.date) && (!exact || (w.size != null && h.size === w.size));
+
+interface Listed {
+  uid: number;
+  key: string;
+  date: number;
+  size: number | null;
+  subject: string;
+}
+
+/** (The History keeps the first 200 characters.) */
+const otherSubject = (w: MailId, h: Listed): boolean => w.subject !== undefined && w.subject.slice(0, 200) !== h.subject.slice(0, 200);
+
+/** What the mails of the open mailbox look like. `missed`: the server has these, and did not give them out; `said`: why. */
+async function list(
+  c: ImapFlow,
+  accountId: string,
+  range: string,
+  uids: number[] | null,
+): Promise<{ mails: Listed[]; missed: number[]; said: CommandFailure | undefined }> {
+  let rows: FetchedLike[] | null = null;
+  try {
+    rows = (await c.fetchAll(range, ID_QUERY, { uid: true })) as unknown as FetchedLike[];
+  } catch (e) {
+    if (!isRefusal(c, e)) throw e; // else one bad mail is enough for that: ask for smaller parts
+  }
+  if (!c.usable || !c.mailbox) throw lost();
+  let said: CommandFailure | undefined;
+  let all = uids;
+  if (!rows) {
+    all ??= await search(c, { uid: range });
+    clearCommandFailure(c);
+    ({ rows } = await fetchEach(c, all, undefined, ID_QUERY));
+    said = takeCommandFailure(c);
+  } else if (!all && range === '1:*' && rows.length < c.mailbox.exists) all = await search(c, { uid: range });
+  const got = new Set(rows.map((m) => m.uid));
+  const mails = rows.map((m): Listed => {
+    const r = fetchedToHeader(accountId, 0, m);
+    const key = messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject });
+    return { uid: m.uid, key, date: r.dateMs, size: r.size, subject: r.subject };
+  });
+  return { mails, missed: (all ?? []).filter((u) => !got.has(u)), said };
+}
+
 /**
  * Look for mails in the open mailbox. With a Message-ID the date must be the same too (some senders use one id for
  * every mail); of several, the one with the same size is taken. Without one: date, sender and subject.
+ * A mail that the server does not give out is taken when it is the only one there with this Message-ID, and the server
+ * finds it by its date and size too.
  * Two mails never get the same number.
  */
-export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly T[], from = 1): Promise<Map<T, { uid: number; sameSize: boolean }>> {
-  const out = new Map<T, { uid: number; sameSize: boolean }>();
+export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly T[], from = 1): Promise<Search<T>> {
+  const out = new Map<T, Hit>();
+  const unsure = new Set<T>();
   const box = c.mailbox;
   if (!box) throw lost();
-  if (wanted.length === 0 || box.exists === 0 || box.uidNext <= from) return out;
-  let range: string;
-  if (wanted.length > ASK_ONE_BY_ONE || (from > 1 && box.uidNext - from <= MAX_NEW)) range = `${from}:*`;
-  else {
-    const uids = new Set<number>();
-    for (const w of wanted) {
-      const hits = w.mid
+  if (wanted.length === 0 || box.exists === 0 || box.uidNext <= from) return { hits: out, unsure };
+  const answers = new Map<T, number[]>();
+  const ask = async (w: T): Promise<number[]> => {
+    let uids = answers.get(w);
+    if (!uids) {
+      uids = w.mid
         ? await search(c, { header: { 'message-id': w.mid } })
         : w.date === undefined
           ? []
-          : // The server compares days, in the time zone of the mail.
-            await search(c, { sentSince: new Date(w.date - DAY_MS), sentBefore: new Date(w.date + 2 * DAY_MS) });
-      for (const u of hits) if (u >= from) uids.add(u);
+          : await search(c, around(w.date));
+      answers.set(w, (uids = uids.filter((u) => u >= from)));
     }
-    if (uids.size === 0) return out;
-    range = toSequenceSet([...uids]);
-  }
-  const list = (await c.fetchAll(range, { uid: true, envelope: true, internalDate: true, size: true }, { uid: true })) as unknown as FetchedLike[];
-  if (!c.usable || !c.mailbox) throw lost();
-  interface Hit {
-    uid: number;
-    date: number;
-    size: number | null;
-  }
-  const byKey = new Map<string, Hit[]>();
-  const keyOf = (accountId: string, m: FetchedLike): { key: string; hit: Hit } => {
-    const r = fetchedToHeader(accountId, 0, m);
-    return {
-      key: messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject }),
-      hit: { uid: m.uid, date: r.dateMs, size: r.size },
-    };
+    return uids;
   };
-  for (const m of [...list].sort((a, b) => b.uid - a.uid)) {
+  /** The server does not show us this one: does it have the date and the size of `w`? */
+  const isIt = async (w: T, uid: number): Promise<boolean> => {
+    if (w.date === undefined) return false;
+    const size = w.size ? { larger: w.size - 1, smaller: w.size + 1 } : {};
+    return (await search(c, { uid: String(uid), ...around(w.date), ...size })).includes(uid);
+  };
+  let range = `${from}:*`;
+  let asked: number[] | null = null;
+  if (wanted.length <= ASK_ONE_BY_ONE && !(from > 1 && box.uidNext - from <= MAX_NEW)) {
+    const uids = new Set<number>();
+    for (const w of wanted) for (const u of await ask(w)) uids.add(u);
+    asked = [...uids];
+    range = toSequenceSet(asked);
+  }
+  const { mails, missed, said } = asked?.length === 0 ? { mails: [], missed: [], said: undefined } : await list(c, wanted[0]!.accountId, range, asked);
+  const byKey = new Map<string, Listed[]>();
+  for (const m of [...mails].sort((a, b) => b.uid - a.uid)) {
     if (m.uid < from) continue; // "5:*" always holds the last mail, whatever its number is
-    const { key, hit } = keyOf(wanted[0]!.accountId, m);
-    const l = byKey.get(key);
-    if (l) l.push(hit);
-    else byKey.set(key, [hit]);
+    const l = byKey.get(m.key);
+    if (l) l.push(m);
+    else byKey.set(m.key, [m]);
   }
   const taken = new Set<number>();
+  const kind = (w: T) => `${keyFor(w)}|${w.date}|${w.size}`;
+  const same = new Map<string, number>();
+  for (const w of wanted) same.set(kind(w), (same.get(kind(w)) ?? 0) + 1);
   const pass = (exact: boolean) => {
     for (const w of wanted) {
       if (out.has(w)) continue;
-      const key = w.key ?? messageKey({ accountId: w.accountId, messageId: w.mid, dateMs: 0, from: null, subject: '' });
-      const hit = byKey.get(key)?.find(
-        (h) => !taken.has(h.uid) && (w.mid === null || w.date === undefined || h.date === w.date) && (!exact || (w.size != null && h.size === w.size)),
-      );
+      const like = (byKey.get(keyFor(w)) ?? []).filter((h) => looksLike(w, h, exact));
+      const free = like.filter((h) => !taken.has(h.uid));
+      const hit = free.find((h) => !otherSubject(w, h)) ?? free[0];
       if (!hit) continue;
       taken.add(hit.uid);
-      out.set(w, { uid: hit.uid, sameSize: exact });
+      const otherSize = !exact && w.size != null && hit.size !== null;
+      out.set(w, { uid: hit.uid, sameSize: exact, otherSize, other: otherSize && otherSubject(w, hit), alone: like.length <= same.get(kind(w))! });
     }
   };
   pass(true);
   pass(false);
-  return out;
+
+  // Can it be one that the server did not give out?
+  const bad = new Set(missed.filter((u) => u >= from));
+  let asks = 0;
+  for (const w of wanted) {
+    if (out.has(w)) continue;
+    if (!knownBy(w)) unsure.add(w);
+    if (bad.size === 0 || unsure.has(w)) continue;
+    const uids = answers.has(w) || asks++ < MAX_ASK ? await ask(w) : null;
+    if (uids && !uids.some((u) => bad.has(u))) continue;
+    const only = uids?.length === 1 && w.mid && same.get(kind(w)) === 1 && !taken.has(uids[0]!) ? uids[0]! : null;
+    const uid = only !== null && (await isIt(w, only)) ? only : null;
+    if (uid === null) unsure.add(w);
+    else {
+      taken.add(uid);
+      out.set(w, { uid, sameSize: false, otherSize: false, other: false, alone: false });
+    }
+  }
+  // Nothing at all came, and the server says that this passes: ask again later.
+  if (unsure.size > 0 && mails.length === 0 && isTransientRefusal(said)) throw refusal(c, 'request', said);
+  return { hits: out, unsure };
 }
 
 /**
  * Open a folder and find where these mails are in it now. `expectedUv`: the UIDVALIDITY that the uids belong to; when
- * the folder has another one, or a uid is not known, the mail is looked for. `uv` null: there is no such folder.
+ * the folder has another one, or a uid is not known, the mail is looked for. Null: it is not known which one that is,
+ * so a uid only counts when it is the number of that mail. `uv` null: there is no such folder.
+ * `forGood`: for a permanent delete a mail that is looked for must be known exactly, and there must be no second one like
+ * it. `unclear`: these were not taken because of that. `unsure`: see findMails; also when all but the size is the same
+ * (another copy, or a server that counts anew).
  */
 export async function locate<T extends MailId & { uid: number | null }>(
   c: ImapFlow,
   path: string,
   expectedUv: number | null,
   items: readonly T[],
-): Promise<{ uv: number | null; rebuilt: boolean; at: Map<T, number> }> {
+  forGood = false,
+): Promise<{ uv: number | null; rebuilt: boolean; at: Map<T, number>; unclear: T[]; unsure: Set<T> }> {
   const at = new Map<T, number>();
+  const unclear: T[] = [];
   const box = await openBox(c, path);
-  if (!box) return { uv: null, rebuilt: false, at };
+  if (!box) return { uv: null, rebuilt: false, at, unclear, unsure: new Set() };
   const uv = Number(box.uidValidity);
   const rebuilt = expectedUv !== null && uv !== expectedUv;
   const known = rebuilt ? [] : items.filter((i) => i.uid !== null);
-  const there = await present(c, known.map((i) => i.uid!));
-  for (const i of known) if (there.has(i.uid!)) at.set(i, i.uid!);
-  for (const [i, hit] of await findMails(c, items.filter((i) => rebuilt || i.uid === null))) at.set(i, hit.uid);
-  return { uv, rebuilt, at };
+  if (expectedUv !== null) {
+    const there = await present(c, known.map((i) => i.uid!));
+    for (const i of known) if (there.has(i.uid!)) at.set(i, i.uid!);
+  } else if (known.length > 0) {
+    const uids = known.map((i) => i.uid!);
+    const { mails } = await list(c, known[0]!.accountId, toSequenceSet(uids), uids);
+    const byUid = new Map(mails.map((m) => [m.uid, m]));
+    for (const i of known) {
+      const m = byUid.get(i.uid!);
+      if (m && m.key === keyFor(i) && looksLike(i, m, i.size != null) && (!forGood || (i.size != null && i.date !== undefined))) at.set(i, m.uid);
+    }
+  }
+  const { hits, unsure } = await findMails(c, items.filter((i) => rebuilt || i.uid === null || (expectedUv === null && !at.has(i))));
+  for (const [i, hit] of hits) {
+    if (hit.otherSize) {
+      if (!hit.other) unsure.add(i);
+      continue;
+    }
+    if (forGood && !(hit.sameSize && hit.alone && i.date !== undefined)) unclear.push(i);
+    else at.set(i, hit.uid);
+  }
+  return { uv, rebuilt, at, unclear, unsure };
 }
 
 /**
@@ -231,8 +364,13 @@ export async function moveMails<T extends MoveItem>(
     const found = await inTarget(unsure);
     const twice: T[] = [];
     for (const i of unsure) {
-      const hit = found.get(i);
-      if (!at.has(i)) res.of.set(i, hit ? { is: 'moved', uid: hit.uid, was: null } : i.sent ? { is: 'moved', uid: null, was: null } : { is: 'gone' });
+      const hit = found.hits.get(i);
+      if (!at.has(i)) {
+        if (hit) res.of.set(i, { is: 'moved', uid: hit.uid, was: null });
+        // (Sent before, and it is not in the target: then it is this one here.)
+        else if (here.unsure.has(i) && !(i.sent && found.unsure.has(i))) res.of.set(i, { is: 'home', uid: null, why: 'refused', notSure: true, error: notToldError(o.what) });
+        else res.of.set(i, i.sent || (knownBy(i) && found.unsure.has(i)) ? { is: 'moved', uid: null, was: null } : { is: 'gone' });
+      }
       // Without the MOVE command a move is "copy, then delete": here only the copy was made.
       else if (hit?.sameSize && i.sent && !canMove) {
         twice.push(i);
@@ -323,26 +461,37 @@ export async function moveMails<T extends MoveItem>(
   async function settleMissing(items: T[], mark: Mark, ours: boolean): Promise<void> {
     if (items.length === 0) return;
     const found = await inTarget(items.map((i) => ({ ...i, sent: mark, item: i })));
-    const uidOf = new Map([...found].map(([k, hit]) => [k.item, hit.uid]));
+    const maybe = new Set([...found.unsure].filter(knownBy).map((k) => k.item));
+    const uidOf = new Map([...found.hits].map(([k, hit]) => [k.item, hit.uid]));
     for (const i of items) {
       const uid = uidOf.get(i);
       const was = at.get(i)!;
-      res.of.set(i, uid !== undefined ? { is: 'moved', uid, was } : ours ? { is: 'moved', uid: null, was } : { is: 'gone' });
+      res.of.set(i, uid !== undefined ? { is: 'moved', uid, was } : ours || maybe.has(i) ? { is: 'moved', uid: null, was } : { is: 'gone' });
     }
     await openBox(c, o.from);
   }
 
-  /** Look in the target folder: first in what came after the mark, then in all of it. */
-  async function inTarget<I extends MoveItem>(items: readonly I[]): Promise<Map<I, { uid: number; sameSize: boolean }>> {
-    const out = new Map<I, { uid: number; sameSize: boolean }>();
+  /**
+   * Look in the target folder. When a command went out, the mail can only be behind the mark: one before it that looks
+   * the same was there already. All of the folder counts only when there is no mark, or the folder was rebuilt since.
+   */
+  async function inTarget<I extends MoveItem>(items: readonly I[]): Promise<Search<I>> {
+    const out = new Map<I, Hit>();
     const dest = await openBox(c, o.to, true);
-    if (!dest) return out;
+    if (!dest) return { hits: out, unsure: new Set() };
     res.destUv = Number(dest.uidValidity);
-    const next = items.reduce<number | null>((n, i) => (i.sent?.next != null && i.sent.uv === res.destUv ? Math.min(n ?? i.sent.next, i.sent.next) : n), null);
-    if (next !== null && next > 1) for (const [i, hit] of await findMails(c, items.filter((i) => i.sent), next)) out.set(i, hit);
+    const marked = items.filter((i) => i.sent?.next != null && i.sent.uv === res.destUv);
+    const next = marked.reduce((n, i) => Math.min(n, i.sent!.next!), Infinity);
+    const behind = await findMails(c, marked, next);
+    for (const [i, hit] of behind.hits) out.set(i, hit);
     const used = new Set([...out.values()].map((v) => v.uid));
-    for (const [i, hit] of await findMails(c, items.filter((i) => !out.has(i)))) if (!used.has(hit.uid)) out.set(i, hit);
-    return out;
+    const all = await findMails(c, items.filter((i) => !marked.includes(i)));
+    for (const [i, hit] of all.hits) {
+      if (used.has(hit.uid)) continue;
+      if (!hit.otherSize) out.set(i, hit);
+      else if (!hit.other) all.unsure.add(i);
+    }
+    return { hits: out, unsure: new Set([...behind.unsure, ...all.unsure]) };
   }
 
   async function send(items: T[]): Promise<{ uidMap?: Map<number, number>; uidValidity?: bigint } | false> {

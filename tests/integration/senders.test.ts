@@ -186,6 +186,8 @@ describe('clean up, with a server', () => {
     h = await createHarness(server!, o);
     h.engine.start();
     await ready(acc.id);
+    // (Before that, this PC does not know that one is gone: the undo would say 3, and correct it later.)
+    await h.engine.sessions.get(acc.id).syncFolderById(h.engine.ctx.folders.rowByRole(acc.id, 'trash')!.id);
     expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 3, restored: 2, gone: 1, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One', 'Star']);
@@ -271,6 +273,21 @@ describe('clean up, with a server', () => {
     const broken = await call<CleanupServerRes>('cleanup.searchServer', { jobId: 'look2', addresses: [NEWS] });
     expect(broken.perAccount[0]!.error).toBeDefined();
     server!.allowCommands();
+  });
+
+  it('one mail that the server does not give out: the other mail and the other folders are still searched, and it is said', async () => {
+    const old = (s: string) => mail(s, { daysAgo: 100 });
+    const acc = await boot({
+      inbox: [old('Bad')],
+      folders: { Archive: [old('A1'), old('A2')], Projects: [mail('First', { from: 'x@y.example' }), old('P')] },
+    });
+    server!.refuseMail(1);
+    const res = await call<CleanupServerRes>('cleanup.searchServer', { jobId: 'look', addresses: [NEWS] });
+    expect(res).toMatchObject({ found: 2, perAccount: [{ accountId: acc.id, found: 2, error: { code: 'SERVER_REJECTED' } }] });
+    expect(h!.eventsOfType('job:progress').filter((e) => e.finished)).toMatchObject([{ jobId: 'look', failed: 1 }]);
+    expect(here(acc.id, 'archive')).toEqual(['A2']);
+    server!.allowCommands();
+    expect(await call('cleanup.searchServer', { jobId: 'look2', addresses: [NEWS] })).toMatchObject({ found: 2, perAccount: [{ found: 2, more: false }] });
   });
 
   it('Gmail: finds mail in All Mail, moves one copy, and never trusts numbers of a rebuilt All Mail', async () => {

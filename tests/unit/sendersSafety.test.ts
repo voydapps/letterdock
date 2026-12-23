@@ -403,7 +403,7 @@ describe('the History while a job still runs', () => {
       return (await box.engine.actions.applyPart([one], { type: 'move', destFolderId: trash }, { by: 'app', logId: id, inTx: (m) => log.add(id, m) })).moved;
     };
     const [m] = await move();
-    log.refused([{ key: m!.key!, logId: id }]);
+    log.refused([{ accountId: 'a', key: m!.key, date: m!.dateMs, size: m!.size, logId: id }]);
     t += 40 * DAY;
     inbox('New', { dateMs: t, internalMs: t });
     log.prune();
@@ -476,6 +476,57 @@ describe('own addresses', () => {
     const page = await box.call<SendersListRes>('senders.list', { period: '90', sort: 'mail', chip: 'all' });
     expect(page.items.map((i) => i.address)).toEqual([NEWS]);
     expect(await box.call('senderChoice.set', { addresses: ['alias@a.example'], choice: { mode: 'trash' }, personOk: true })).toMatchObject({ set: [] });
+  });
+});
+
+describe('an address that the user sends mail from (an alias that no account has)', () => {
+  const ALIAS = 'shop@me.example';
+  const mine = (subject: string, o: object = {}) => news(subject, { from: { name: 'Me', address: 'Shop@me.example' }, ...o });
+  const forAlias = { addresses: [ALIAS] };
+
+  it('nothing cleans up its mail: no list, preview, clean-up, menu entry, choice or offer', async () => {
+    fresh();
+    for (const s of ['Out 1', 'Out 2']) box.add('a', 'Sent', mine(s));
+    const note = box.add('a', 'INBOX', mine('Note to myself'));
+    inbox('One');
+    const page = await box.call<SendersListRes>('senders.list', { period: '90', sort: 'mail', chip: 'all' });
+    expect(page.items.map((i) => i.address)).toEqual([NEWS]);
+    expect(await box.call<CleanupPreview>('cleanup.preview', { addresses: [ALIAS, NEWS] })).toMatchObject({ total: 1 });
+    expect(await run({ addresses: [ALIAS, NEWS], includeProtected: true })).toMatchObject({ done: 1 });
+    expect(await box.call('messages.trashFromSender', { accountId: 'a', address: ALIAS })).toMatchObject({ succeeded: [] });
+    expect(await box.call('senderChoice.set', { ...forAlias, choice: { mode: 'trash' }, personOk: true })).toMatchObject({ set: [] });
+    for (let i = 0; i < 5; i++) await act(box.add('a', 'INBOX', mine(`Unread ${i}`)), { type: 'delete' });
+    expect(box.events.filter((e) => e.type === 'cleanup:offer')).toEqual([]);
+    expect(where(note)).toBe('INBOX');
+  });
+
+  it('a choice that was made before the first mail from there was seen in Sent stops then', async () => {
+    fresh();
+    await synced();
+    box.add('a', 'INBOX', mine('Early'));
+    expect(await box.call('senderChoice.set', { ...forAlias, choice: { mode: 'trash' }, personOk: true })).toMatchObject({ set: [{ address: ALIAS }] });
+    t += HOUR;
+    for (const s of ['Out 1', 'Out 2', 'Out 3']) box.add('a', 'Sent', mine(s, { dateMs: t, internalMs: t }));
+    const note = box.add('a', 'INBOX', mine('Note', { dateMs: t, internalMs: t }));
+    await pass();
+    expect(where(note)).toBe('INBOX');
+  });
+
+  it('a copy of every mail goes to the user too', async () => {
+    fresh();
+    const notes = ['Out 1', 'Out 2'].map((s) => {
+      box.add('a', 'Sent', mine(s));
+      return box.add('a', 'INBOX', mine(s));
+    });
+    expect(await run({ ...forAlias, includeProtected: true })).toMatchObject({ done: 0 });
+    expect(notes.map(where)).toEqual(['INBOX', 'INBOX']);
+    // The copy in the Inbox came after somebody asked: known all the same.
+    const other = { from: { name: 'Me', address: 'other@me.example' } };
+    box.add('a', 'INBOX', news('Before', other));
+    box.add('a', 'Sent', news('Late', other));
+    expect(await box.call<CleanupPreview>('cleanup.preview', { addresses: ['other@me.example'] })).toMatchObject({ total: 1 });
+    box.add('a', 'INBOX', news('Late', other));
+    expect(await box.call<CleanupPreview>('cleanup.preview', { addresses: ['other@me.example'] })).toMatchObject({ total: 0 });
   });
 });
 

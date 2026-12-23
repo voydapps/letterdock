@@ -64,13 +64,22 @@ interface LooseError {
 /** "Try again later" response codes (RFC 5530 and what providers send). */
 const TRANSIENT_CODES =
   /^(UNAVAILABLE|SERVERBUG|THROTTLED|LIMIT|INUSE|EXPUNGEISSUED|TRYAGAIN|CONTACTADMIN)$/i;
+/** These say clearly that it does not pass, whatever the text is. */
+const LASTING_CODES = /^(NOPERM|NONEXISTENT|TRYCREATE|CANNOT|ALREADYEXISTS)$/i;
+// ("Not connected" and "locked": what Exchange says about one mailbox for some minutes. Not about an account.)
 const TRANSIENT_TEXT =
-  /temporar|try again|throttl|too many|unavailable|rate limit|bandwidth|system error|internal (server )?error|server error|busy/i;
+  /temporar|try again|throttl|too many|unavailable|rate limit|bandwidth|system error|internal (server )?error|server error|busy|authenticated but not connected|mailbox is (currently )?locked|lock (the |this )?mailbox|\b(i\/o|input\/output) error|\btime[ds]?[ -]?out/i;
 
 /** The server refused a command (not a login) for a passing reason: the change must wait, not be undone. */
 export function isTransientRefusal(f: { code?: string; text?: string } | undefined): boolean {
   if (!f) return false;
+  if (LASTING_CODES.test(f.code ?? '')) return false;
   return TRANSIENT_CODES.test(f.code ?? '') || TRANSIENT_TEXT.test(f.text ?? '');
+}
+
+/** "Not now" because of how much we ask, not because of this one change: then everything waits. */
+export function isTooMuch(reason: string | undefined): boolean {
+  return /throttl|\[limit\]|too many|rate.?limit|bandwidth/i.test(reason ?? '');
 }
 
 /** Why a login did not work, when the server answered at all. */

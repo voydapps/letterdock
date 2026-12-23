@@ -10,14 +10,13 @@ import type {
 } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
-import type { ActionService, MoveEntry } from '../messages/actionService';
+import { CLEANUP_TOKEN as TOKEN, notYet, type ActionService, type MovedMail, type MoveEntry } from '../messages/actionService';
 import { DAY_MS, type SenderMail } from './senderMail';
 
 const KEEP_MS = 30 * DAY_MS;
 const MAX_ENTRIES = 1000;
 const MAX_ITEMS = 100_000;
 const SUBJECTS = 50;
-const TOKEN = 'cleanup:';
 
 interface LogRow {
   id: number;
@@ -40,9 +39,11 @@ interface ItemRow {
   key: string;
   message_id: string | null;
   date_ms: number;
+  size: number | null;
   message_pk: number;
   folder_id: number | null;
   folder_path: string;
+  subject: string;
 }
 
 export const logToken = (id: number): string => `${TOKEN}${id}`;
@@ -108,13 +109,13 @@ export class CleanupLog {
   add(logId: number, moved: MoveEntry[]): void {
     if (moved.length === 0) return;
     const ins = this.ctx.db.prepare(
-      `INSERT INTO cleanup_item (log_id, account_id, key, message_id, date_ms, message_pk, folder_id, folder_path, subject)
-       VALUES (?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO cleanup_item (log_id, account_id, key, message_id, date_ms, size, message_pk, folder_id, folder_path, subject)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
     );
     for (const m of moved) {
       const folder = this.ctx.folders.row(m.srcFolderId);
       const row = this.ctx.messages.row(m.id)!;
-      ins.run(logId, m.accountId, m.key!, m.messageIdHeader, m.dateMs ?? row.date_ms, m.id, folder?.id ?? null, folder?.path ?? '', row.subject.slice(0, 200));
+      ins.run(logId, m.accountId, m.key!, m.messageIdHeader, row.date_ms, row.size, m.id, folder?.id ?? null, folder?.path ?? '', row.subject.slice(0, 200));
     }
     this.ctx.db.prepare('UPDATE cleanup_log SET count = count + ?, ts = ? WHERE id = ?').run(moved.length, this.ctx.now(), logId);
   }
@@ -123,21 +124,25 @@ export class CleanupLog {
     this.ctx.db.prepare('UPDATE cleanup_log SET choices_json = ? WHERE id = ?').run(json, logId);
   }
 
+  /** Entries that ended without a message: the server refused every move. Their mail is where it was. */
+  readonly empty = new Set<number>();
+
   /** An entry without messages and without a choice says nothing. */
   dropIfEmpty(logId: number): void {
     if (this.busy.has(logId)) return;
-    this.ctx.db.prepare('DELETE FROM cleanup_log WHERE id = ? AND count = 0 AND choices_json IS NULL').run(logId);
+    const n = this.ctx.db.prepare('DELETE FROM cleanup_log WHERE id = ? AND count = 0 AND choices_json IS NULL').run(logId).changes;
+    if (n > 0) this.empty.add(logId);
   }
 
   /** The server refused these moves: they never happened. Returns the entries that changed. */
-  refused(entries: { key: string; logId?: number }[]): { logId: number; address: string; kind: string; n: number }[] {
+  refused(entries: MovedMail[]): { logId: number; address: string; kind: string; n: number }[] {
     const out = new Map<number, number>();
     const del = this.ctx.db.prepare(
-      'DELETE FROM cleanup_item WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND log_id = ? AND state = 0 LIMIT 1)',
+      'DELETE FROM cleanup_item WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND date_ms = ? AND size IS ? AND log_id = ? AND state = 0 LIMIT 1)',
     );
     for (const e of entries) {
       if (e.logId === undefined) continue;
-      const n = del.run(e.key, e.logId).changes;
+      const n = del.run(e.key, e.date, e.size ?? null, e.logId).changes;
       if (n > 0) out.set(e.logId, (out.get(e.logId) ?? 0) + n);
     }
     const res: { logId: number; address: string; kind: string; n: number }[] = [];
@@ -152,14 +157,14 @@ export class CleanupLog {
   }
 
   /** Undo queued the way back, but the server did not do it: in Trash again, or gone from there. */
-  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void {
+  notRestored(entries: (MovedMail & { gone: boolean })[]): void {
     const mark = this.ctx.db.prepare(
-      'UPDATE cleanup_item SET state = ?, tried = 1 WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND log_id = ? AND state = 1 LIMIT 1)',
+      'UPDATE cleanup_item SET state = ?, tried = 1 WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND date_ms = ? AND size IS ? AND log_id = ? AND state = 1 LIMIT 1)',
     );
     const count = this.ctx.db.prepare('UPDATE cleanup_log SET restored = restored - 1, gone = gone + ? WHERE id = ?');
     let n = 0;
     for (const e of entries) {
-      if (mark.run(e.gone ? 2 : 0, e.key, e.logId).changes === 0) continue;
+      if (mark.run(e.gone ? 2 : 0, e.key, e.date, e.size ?? null, e.logId).changes === 0) continue;
       count.run(e.gone ? 1 : 0, e.logId);
       n++;
     }
@@ -284,6 +289,8 @@ export class CleanupLog {
           messageIdHeader: i.message_id,
           key: i.key,
           dateMs: i.date_ms,
+          size: i.size,
+          subject: i.subject,
         };
         left.push(e);
         itemOf.set(e, i.id);
@@ -297,14 +304,14 @@ export class CleanupLog {
       // An item that is not there any more was held back or refused while this waited: it was never moved at all.
       let gone = 0;
       this.ctx.db.transaction(() => {
-        for (const e of [...r.elsewhere, ...r.lost.filter((x) => !x.unsure)]) gone += mark.run(2, itemOf.get(e)).changes;
+        for (const e of [...r.inPlace, ...r.elsewhere, ...r.lost.filter((x) => !x.unsure)]) gone += mark.run(2, itemOf.get(e)).changes;
         if (gone > 0) count.run(0, gone, id);
       })();
       const open = r.lost.filter((e) => e.unsure);
       const tried = this.ctx.db.prepare('UPDATE cleanup_item SET tried = 1 WHERE id = ?');
       this.ctx.db.transaction(() => [...open.map((e) => itemOf.get(e)!), ...nowhere].forEach((i) => tried.run(i)))();
-      const later = open.filter((e) => e.offline).length;
-      const n = { restored: r.restored.length, gone, later, unsure: open.length - later + nowhere.length };
+      const wait = notYet(open);
+      const n = { restored: r.restored.length, gone, ...wait, unsure: wait.unsure + nowhere.length };
       return { ids: r.restored, asked: n.restored + n.gone + n.later + n.unsure, ...n };
     } finally {
       this.running.delete(id);

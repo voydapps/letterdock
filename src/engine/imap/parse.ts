@@ -155,6 +155,17 @@ export function hasListUnsubscribe(headers: Buffer | undefined): boolean | undef
   return /^list-unsubscribe:[ \t]*(\r?\n[ \t]+)*\S/im.test(headers.toString('latin1'));
 }
 
+/** In every draft we upload: a random word, so that this copy can be told from those of other PCs (smtp/draftCopies.ts). */
+export const COPY_HEADER = 'X-Letterdock-Copy';
+export function parseCopyWord(headers: Buffer | undefined): string | null {
+  return /^x-letterdock-copy:\s*([\w-]+)\s*$/im.exec(headers?.toString('latin1') ?? '')?.[1] ?? null;
+}
+
+/** UID -> that word. */
+export function copyWords(fetched: FetchedLike[]): Map<number, string> {
+  return new Map(fetched.flatMap((m) => (parseCopyWord(m.headers) ? [[m.uid, parseCopyWord(m.headers)!] as const] : [])));
+}
+
 export function toDateMs(d: Date | string | undefined): number | null {
   if (!d) return null;
   const t = d instanceof Date ? d.getTime() : Date.parse(d);

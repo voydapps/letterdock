@@ -14,11 +14,12 @@
 //   - A folder is "pending" while a create or rename op for it waits.
 //   - Ops carry the path the SERVER has when the op runs (`fromPath`, `path`).
 //   - A new op is merged into the newest waiting folder op only (so order never changes).
+import type { ImapFlow, SearchObject } from 'imapflow';
 import type { AppError, FolderId, FolderRole, MessageId } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
-import { knownUids, uidsOf } from '../imap/gapCheck';
+import { hasUnknown, knownMail } from '../imap/gapCheck';
 import type { SessionManager } from '../imap/sessionManager';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import {
@@ -28,6 +29,7 @@ import {
   type FolderEmptyOp,
   type FolderOp,
   type FolderRenameOp,
+  type KnownMail,
   type PendingQueue,
 } from '../messages/pendingQueue';
 
@@ -38,13 +40,40 @@ export interface FolderOpsHost {
   withRetry<T>(fn: () => Promise<T>): Promise<T>;
   /** The folder is going away: put mail back that is on its way into it, and let moves out of it remember the path. */
   leaveFolder(folder: FolderRow): void;
+  /** Keep this change for later: 'done' = go on with the others, 'stalled' = everything waits. */
+  later(ops: readonly FolderOp[], err: AppError): FolderOutcome;
   /** `requireOk` of the action service: a `false` answer from imapflow becomes an error. */
   requireOk(c: unknown, result: unknown, what: string): void;
   kick(accountId: string): void;
 }
 
+/** A change that is refused only in words, without a code, waits this long. Then it is taken back. */
+const WORDS_WAIT_MS = 10 * 60_000;
+
+/**
+ * Does this refusal of a folder change pass? A change that waits holds up every other folder change, so only clear
+ * answers count: "too many folders" does not pass, "too many requests" does. `names`: of the folder. The answer may
+ * repeat them, and they say nothing about the refusal.
+ */
+function isNotNow(text: string, names: readonly string[]): 'code' | 'words' | null {
+  const code = /^\[([A-Z-]+)/i.exec(text)?.[1]?.toUpperCase() ?? '';
+  if (/^(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG|THROTTLED)$/.test(code)) return 'code';
+  if (code !== '' && code !== 'LIMIT') return null;
+  let said = text;
+  for (const n of names) {
+    const name = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (n !== '') said = said.replace(new RegExp(`(?<![\\p{L}\\p{N}])${name}(?![\\p{L}\\p{N}])`, 'giu'), '');
+  }
+  const passes = /too many (\w+ ){0,2}(requests|commands|operations|connections)|rate.?limit|throttl|(try|retry)( again)? (later|in )|temporarily|temporary (error|failure|problem)|(server|system|mailbox|is|too) busy\b|(server|service) (is )?unavailable/i.test(said);
+  return passes ? 'words' : null;
+}
+
 const leafOf = (path: string, delimiter: string | null): string =>
   delimiter && path.includes(delimiter) ? path.slice(path.lastIndexOf(delimiter) + delimiter.length) : path;
+
+/** What the path is after `from` was renamed to `to`. */
+const renamed = (path: string, from: string, to: string, delimiter: string | null): string =>
+  path === from ? to : delimiter && path.startsWith(from + delimiter) ? to + path.slice(from.length) : path;
 
 const parentPath = (path: string, delimiter: string | null): string | null => {
   if (!delimiter) return null;
@@ -54,6 +83,8 @@ const parentPath = (path: string, delimiter: string | null): string | null => {
 
 /** Why a folder was not deleted on the server although the user asked for it. */
 const NOT_EMPTY = { code: 'SERVER_REJECTED' as const, details: 'folder not empty' };
+/** It cannot be found out if the folder holds mail that the user has not seen. */
+const NOT_CHECKED = { code: 'SERVER_REJECTED' as const, details: 'folder not checked' };
 
 const NS_KEY = (accountId: string) => `nsprefix:${accountId}`;
 
@@ -80,7 +111,7 @@ export class FolderOps {
     this.gens.set(accountId, this.gen(accountId) + 1);
   }
 
-  /** The error that made the server refuse this op for good (read once). */
+  /** The error that made the server refuse this op for good (read once). A new change of the folder forgets it. */
   takeError(key: string | number): AppError | undefined {
     const k = String(key);
     const e = this.errors.get(k);
@@ -130,8 +161,7 @@ export class FolderOps {
 
   /** Rewrite the paths in waiting folder ops: `from` (and everything below it) becomes `to`. */
   private rewritePaths(accountId: string, from: string, to: string, delimiter: string | null): void {
-    const re = (p: string): string =>
-      p === from ? to : delimiter && p.startsWith(from + delimiter) ? to + p.slice(from.length) : p;
+    const re = (p: string): string => renamed(p, from, to, delimiter);
     for (const o of this.queue.folderOps(accountId)) {
       if (o.inFlight) continue;
       let before: string;
@@ -193,6 +223,7 @@ export class FolderOps {
     const row = this.ctx.db.transaction(() => {
       const r = this.ctx.folders.insertLocal(accountId, { path, name: leaf, delimiter, role });
       this.queue.addRaw(accountId, 'folderCreate', { folderId: r.id, path });
+      this.errors.delete(String(r.id)); // (a row number is given out again)
       return r;
     })();
     this.changed(accountId);
@@ -203,6 +234,7 @@ export class FolderOps {
   /** Rename: the row (and its children) change at once; the server follows. */
   renameLocal(row: FolderRow, newPath: string, leaf: string): void {
     const accountId = row.account_id;
+    this.errors.delete(String(row.id));
     const create = this.waitingCreate(accountId, row.id);
     this.ctx.db.transaction(() => {
       if (create && !create.inFlight) {
@@ -211,8 +243,8 @@ export class FolderOps {
         const newOp = oldOp.slice(0, oldOp.length - leafOf(oldOp, row.delimiter).length) + leaf;
         this.rewritePaths(accountId, oldOp, newOp, row.delimiter);
       } else {
-        const last = this.queue.lastFolderOp(accountId);
-        if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id) {
+        const last = this.openRename(row, newPath);
+        if (last) {
           if (last.p.fromPath === newPath) this.queue.remove(last); // renamed back
           else {
             last.p = { ...last.p, toPath: newPath };
@@ -232,8 +264,11 @@ export class FolderOps {
     this.host.kick(accountId);
   }
 
-  /** Delete: the folder and its messages disappear at once; the server follows. */
-  deleteLocal(row: FolderRow): void {
+  /**
+   * Delete: the folder and its messages disappear at once; the server follows.
+   * Returns the key for `takeError`, null = the server has nothing to do.
+   */
+  deleteLocal(row: FolderRow): string | null {
     const accountId = row.account_id;
     const create = this.waitingCreate(accountId, row.id);
     if (create && !create.inFlight) {
@@ -241,30 +276,41 @@ export class FolderOps {
       for (const child of this.localChildren(accountId, row)) this.cancelLocalNew(child);
       this.cancelLocalNew(row);
       this.changed(accountId);
-      return;
+      return null;
     }
     this.host.leaveFolder(row);
+    let key = '';
     this.queue.atomic(() => {
-      const last = this.queue.lastFolderOp(accountId);
+      // Rename then delete = delete the original. Only when nothing is between the two: a folder that was made since
+      // can have the old name. Else the rename is sent, and then the folder is deleted under its new name.
+      const last = this.openRename(row);
       let path = row.path;
-      if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id) {
-        path = last.p.fromPath; // rename then delete = delete the original
+      if (last) {
+        path = last.p.fromPath;
         this.queue.remove(last);
+        this.ctx.folders.renamePath(accountId, row.path, path, row.delimiter); // (also the folders in it)
       }
+      key = `del:${accountId}:${path}`;
+      this.errors.delete(key);
       // Empty ops of this folder are pointless now.
       for (const o of this.queue.folderOps(accountId)) {
         if (o.kind === 'folderEmpty' && !o.inFlight && o.p.folderId === row.id) this.queue.remove(o);
       }
       const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
-      const here = knownUids(this.ctx, row, this.ctx.accounts.get(accountId)?.syncDays ?? 0);
       const seen = uv === null || next === null
         ? null
-        : { uv, next, known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid), ...(here ? { here } : {}) };
+        : {
+            uv,
+            next,
+            known: this.ctx.messages.flagRows(row.id, next).map((r) => r.uid),
+            here: knownMail(this.ctx, row, this.ctx.accounts.get(accountId)?.syncDays ?? 0),
+          };
       this.queue.addRaw(accountId, 'folderDelete', { path, delimiter: row.delimiter, seen });
       this.removeLocal(row);
     });
     this.changed(accountId);
     this.host.kick(accountId);
+    return key;
   }
 
   /** A folder that only exists here: forget it, its create and the moves into it. */
@@ -285,6 +331,7 @@ export class FolderOps {
    */
   emptyLocal(row: FolderRow): number {
     const accountId = row.account_id;
+    this.errors.delete(String(row.id));
     const all = this.ctx.messages.idsForFolder(row.id);
     const visible = this.ctx.messages.list({
       scope: { kind: 'folder', folderId: row.id },
@@ -359,8 +406,48 @@ export class FolderOps {
           return await this.execEmpty(accountId, op);
       }
     } catch (e) {
-      return this.failed(accountId, op, toAppError(e));
+      const err = toAppError(e);
+      // (imapflow throws when a folder command is refused, also for a passing reason.)
+      const notNow = err.code === 'SERVER_REJECTED' ? isNotNow(err.details ?? '', this.namesIn(op)) : null;
+      const waits = notNow === 'code' || (notNow === 'words' && this.mayWait(op));
+      return this.failed(accountId, op, waits ? { ...err, retryable: true } : err);
     }
+  }
+
+  /** When a change was refused in words for the first time (since the app started, performance.now()). */
+  private wordsSince = new WeakMap<FolderOp, number>();
+  private mayWait(op: FolderOp): boolean {
+    const since = this.wordsSince.get(op) ?? performance.now();
+    this.wordsSince.set(op, since);
+    return performance.now() - since < WORDS_WAIT_MS * (this.ctx.actionPauseScale ?? 1);
+  }
+
+  /** The paths and names that this change sends to the server. */
+  private namesIn(op: FolderOp): string[] {
+    const d = this.delimiterFor(op.accountId);
+    const paths = this.pathsIn(op);
+    return [...paths, ...paths.map((p) => leafOf(p, d))];
+  }
+  private pathsIn(op: FolderOp): string[] {
+    if (op.kind === 'folderRename') return [op.p.toPath, op.p.fromPath];
+    if (op.kind !== 'folderEmpty') return [op.p.path];
+    const row = this.ctx.folders.row(op.p.folderId);
+    return row ? [row.path] : [];
+  }
+
+  /**
+   * The rename of this folder that waits, when it can still be changed or cancelled: no folder change behind it is
+   * about one of its paths (or `newPath`).
+   */
+  private openRename(row: FolderRow, newPath?: string): FolderRenameOp | null {
+    const ops = this.queue.folderOps(row.account_id);
+    const i = ops.findLastIndex((o) => o.kind === 'folderRename' && o.p.folderId === row.id);
+    const op = ops[i];
+    if (op?.kind !== 'folderRename' || op.inFlight) return null;
+    const mine = [op.p.fromPath, op.p.toPath, ...(newPath === undefined ? [] : [newPath])];
+    const d = row.delimiter;
+    const near = (a: string, b: string) => a === b || (d !== null && (a.startsWith(b + d) || b.startsWith(a + d)));
+    return ops.slice(i + 1).some((o) => this.pathsIn(o).some((p) => mine.some((m) => near(p, m)))) ? null : op;
   }
 
   /** Read the folder list from the server again, in the background. `back`: a folder that comes back, with its mail. */
@@ -388,9 +475,7 @@ export class FolderOps {
 
   private failed(accountId: string, op: FolderOp, err: AppError): FolderOutcome {
     if (shouldKeep(err, [op])) {
-      this.ctx.log.info({ code: err.code, kind: op.kind }, 'folder change kept for later');
-      this.queue.noteFailure([op], err.message, err.code);
-      return 'stalled';
+      return this.host.later([op], err);
     }
     this.ctx.log.warn({ code: err.code, kind: op.kind }, 'server refused a folder change; undoing');
     this.refused(accountId, op, err);
@@ -401,7 +486,7 @@ export class FolderOps {
     accountId: string,
     op: 'create' | 'rename' | 'delete' | 'empty',
     folderName: string,
-    reason: 'exists' | 'gone' | 'refused' | 'notEmpty',
+    reason: 'exists' | 'gone' | 'refused' | 'notEmpty' | 'notChecked',
     resolvedName?: string,
   ): void {
     this.ctx.hub.emit({ type: 'folder:conflict', accountId, op, folderName, reason, resolvedName });
@@ -426,10 +511,11 @@ export class FolderOps {
         const row = this.ctx.folders.row(op.p.folderId);
         this.errors.set(String(op.p.folderId), err);
         this.finish(op);
+        this.rewritePaths(accountId, op.p.toPath, op.p.fromPath, row?.delimiter ?? this.delimiterFor(accountId));
         if (row && row.path === op.p.toPath) {
           this.ctx.folders.renamePath(accountId, row.path, op.p.fromPath, row.delimiter);
         }
-        this.notify(accountId, 'rename', leafOf(op.p.toPath, row?.delimiter ?? null), 'refused');
+        if (row) this.notify(accountId, 'rename', leafOf(op.p.toPath, row?.delimiter ?? null), 'refused');
         break;
       }
       case 'folderDelete':
@@ -437,14 +523,14 @@ export class FolderOps {
         this.finish(op);
         // The folder is still on the server, with all its mail.
         this.rediscover(accountId, op.p);
-        this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.code === NOT_EMPTY.code && err.details === NOT_EMPTY.details ? 'notEmpty' : 'refused');
+        this.notify(accountId, 'delete', leafOf(op.p.path, op.p.delimiter), err.details === NOT_EMPTY.details ? 'notEmpty' : err.details === NOT_CHECKED.details ? 'notChecked' : 'refused');
         break;
       case 'folderEmpty': {
         this.errors.set(String(op.p.folderId), err);
         this.finish(op);
         const row = this.ctx.folders.row(op.p.folderId);
         if (row) {
-          const ids = this.stillIn(row.id, op.p.ids);
+          const ids = this.stillHidden(row.id, op.p.ids);
           this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
           this.ctx.folders.recomputeCounts(row.id);
           this.ctx.hub.changed({ folderIds: [row.id], added: ids });
@@ -499,17 +585,15 @@ export class FolderOps {
   }
 
   private async execRename(accountId: string, op: FolderRenameOp): Promise<FolderOutcome> {
+    // Deleted here since: it is renamed all the same, because the delete behind this one has the new name.
     const row = this.ctx.folders.row(op.p.folderId);
-    if (!row) {
-      this.finish(op);
-      return 'done';
-    }
     const { fromPath, toPath } = op.p;
-    const delimiter = row.delimiter;
+    const delimiter = row?.delimiter ?? this.delimiterFor(accountId);
     const res = await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
         const all = new Set((await c.list()).map((e) => e.path));
-        if (!all.has(fromPath)) return { gone: true as const };
+        // (Done already, and the answer was lost?)
+        if (!all.has(fromPath)) return all.has(toPath) ? { gone: false as const, to: toPath } : { gone: true as const };
         let to = toPath;
         if (to !== fromPath && all.has(to)) {
           // The wanted name is taken on the server: keep ours, with a number.
@@ -530,6 +614,7 @@ export class FolderOps {
     if (res.gone) {
       // The folder is not on the server any more. Drop the change and the local folder.
       this.finish(op);
+      if (!row) return 'done';
       for (const o of this.queue.folderOps(accountId)) {
         if (!o.inFlight && 'folderId' in o.p && o.p.folderId === row.id) this.queue.remove(o);
       }
@@ -539,19 +624,30 @@ export class FolderOps {
       this.notify(accountId, 'rename', leafOf(fromPath, delimiter), 'gone');
       return 'done';
     }
-    this.finish(op);
+    this.queue.atomic(() => {
+      this.finish(op);
+      if (res.to !== toPath) this.rewritePaths(accountId, toPath, res.to, delimiter);
+      // Moves out of a folder that is not here any more remember its path on the server.
+      const now = (p: string | undefined) => p !== undefined && renamed(p, fromPath, res.to, delimiter);
+      for (const o of this.queue.forAccount(accountId)) {
+        if (o.kind !== 'move' || (o.p.srcPath === undefined && o.p.destPath === undefined)) continue;
+        const [srcPath, destPath] = [now(o.p.srcPath), now(o.p.destPath)];
+        o.p = { ...o.p, ...(srcPath !== false ? { srcPath } : {}), ...(destPath !== false ? { destPath } : {}) };
+        this.queue.persistPayload(o);
+      }
+    });
     if (res.to !== toPath) {
-      this.rewritePaths(accountId, toPath, res.to, delimiter);
       this.ctx.folders.renamePath(accountId, toPath, res.to, delimiter);
       this.changed(accountId);
-      this.notify(accountId, 'rename', leafOf(toPath, delimiter), 'exists', leafOf(res.to, delimiter));
+      if (row) this.notify(accountId, 'rename', leafOf(toPath, delimiter), 'exists', leafOf(res.to, delimiter));
     }
     return 'done';
   }
 
-  /** A mail could not leave this folder: when its delete runs, nothing is deleted. */
+  /** A mail could not leave this folder (`path`: on the server now): when its delete runs, nothing is deleted. */
   keepFolder(accountId: string, path: string): void {
     for (const o of this.queue.folderOps(accountId)) {
+      if (o.kind === 'folderRename') path = renamed(path, o.p.fromPath, o.p.toPath, this.delimiterFor(accountId));
       if (o.kind !== 'folderDelete' || o.inFlight || o.p.keep) continue;
       const below = o.p.delimiter ? o.p.path + o.p.delimiter : null;
       if (o.p.path !== path && !(below && path.startsWith(below))) continue;
@@ -562,35 +658,38 @@ export class FolderOps {
 
   /**
    * Deleting a folder deletes its mail for good. Right before that the folder is compared with what the user could
-   * know of it: when there is mail that came later, or mail that should have left it, nothing is deleted.
+   * know of it: when there is mail that was never shown here, or mail that should have left it, nothing is deleted.
+   * The same when the two cannot be compared.
    */
   private async execDelete(accountId: string, op: FolderDeleteOp): Promise<FolderOutcome> {
     const { path, seen, keep } = op.p;
-    const no = (text: string) => new AppException(NOT_EMPTY.code, text, { details: NOT_EMPTY.details });
+    const no = (why: typeof NOT_EMPTY, text: string) => new AppException(why.code, text, { details: why.details });
     await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
         const at = (await c.list()).find((e) => e.path === path);
         if (!at) return; // already gone
-        if (keep) throw no('The folder was not deleted, because a message in it could not be moved out.');
+        if (keep) throw no(NOT_EMPTY, 'The folder was not deleted, because a message in it could not be moved out.');
         if (!at.flags.has('\\Noselect') && !at.flags.has('\\NonExistent')) {
-          const mb = await c.mailboxOpen(path, { readOnly: true });
-          let unseen = mb.exists > 0 && (!seen || Number(mb.uidValidity) !== seen.uv);
-          if (!unseen && mb.exists > 0 && seen && mb.uidNext > seen.next) {
-            const later = await c.search({ uid: `${seen.next}:*` }, { uid: true });
-            this.host.requireOk(c, later, 'request');
-            const known = new Set(seen.known);
-            unseen = (later || []).some((u) => u >= seen.next && !known.has(u));
-          }
-          // Mail that an older version skipped (imap/gapCheck.ts), or that this PC lost sight of.
-          if (!unseen && mb.exists > 0 && seen?.here && seen.here.from < seen.next) {
-            const { from, uids } = seen.here;
-            const old = await c.search({ uid: `${from}:${seen.next - 1}` }, { uid: true });
-            this.host.requireOk(c, old, 'request');
-            const known = uidsOf(uids);
-            unseen = (old || []).some((u) => u >= from && u < seen.next && !known.has(u));
+          const { exists, uidValidity, uidNext } = await c.mailboxOpen(path, { readOnly: true });
+          if (exists > 0) {
+            if (uidValidity === undefined) {
+              throw no(
+                NOT_CHECKED,
+                'The folder was not deleted. Letterdock cannot check on this mail server if it holds mail that you have not seen. Delete it on the website of your mail provider.',
+              );
+            }
+            const here = seen?.here;
+            if (seen !== null && !here) {
+              throw no(
+                NOT_CHECKED,
+                'The folder was not deleted, because an older version of Letterdock did not write down which mail you had seen in it. Look at the folder, then delete it again.',
+              );
+            }
+            if (!seen || !here || Number(uidValidity) !== seen.uv || (await this.holdsUnseen(c, { ...seen, here }, uidNext))) {
+              throw no(NOT_EMPTY, 'The folder was not deleted, because it holds mail that you have not seen here yet. Open it to look, then try again. If you see no new mail there, delete it on the website of your mail provider.');
+            }
           }
           await c.mailboxClose();
-          if (unseen) throw no('The folder was not deleted, because it holds mail that you have not seen here yet.');
         }
         await c.mailboxDelete(path);
       }),
@@ -600,9 +699,34 @@ export class FolderOps {
     return 'done';
   }
 
-  /** Of these remembered ids, the ones that are in this folder. (The id of a deleted row can be another mail's now.) */
-  private stillIn(folderId: number, ids: readonly number[]): number[] {
-    return ids.filter((id) => this.ctx.messages.row(id)?.folder_id === folderId);
+  /** Is there mail in the open folder that is not in `seen`? Without an answer of the server it throws. */
+  private async holdsUnseen(
+    c: ImapFlow,
+    seen: { next: number; known: number[]; here: KnownMail },
+    /** (Not every server tells it.) */
+    uidNext: number | undefined,
+  ): Promise<boolean> {
+    const search = async (q: SearchObject): Promise<number[]> => {
+      const found = await c.search(q, { uid: true });
+      this.host.requireOk(c, found, 'request');
+      return found || [];
+    };
+    if (!uidNext || uidNext > seen.next) {
+      const known = new Set(seen.known);
+      if ((await search({ uid: `${seen.next}:*` })).some((u) => u >= seen.next && !known.has(u))) return true; // ("5:*" always holds the last mail)
+    }
+    return hasUnknown(search, seen.here, seen.next);
+  }
+
+  /**
+   * Of the rows that Empty Trash hid, the ones that are still hidden in this folder. (The id of a deleted row can be
+   * another mail's by now; that one is not hidden.)
+   */
+  private stillHidden(folderId: number, ids: readonly number[]): number[] {
+    return ids.filter((id) => {
+      const r = this.ctx.messages.row(id);
+      return r?.folder_id === folderId && r.flag_deleted === 1;
+    });
   }
 
   private async execEmpty(accountId: string, op: FolderEmptyOp): Promise<FolderOutcome> {
@@ -618,25 +742,25 @@ export class FolderOps {
         const mb = await c.mailboxOpen(path);
         if (mb.exists === 0) return true;
         // Mail that came into the folder after the user emptied it stays.
-        const mine = this.stillIn(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid);
-        const { uv, next } = op.p;
-        if (uv != null && Number(mb.uidValidity) !== uv) {
+        const { next } = op.p;
+        const uv = op.p.uv ?? this.ctx.folders.syncState(row.id)?.uidvalidity ?? null;
+        if (uv !== null && Number(mb.uidValidity) !== uv) {
           throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Look at it, then empty it again.');
         }
         const all = await c.search({ all: true }, { uid: true });
         this.host.requireOk(c, all, 'request');
-        const hidden = new Set(mine);
-        // Neither does mail go that the user took out before, when the server refused that move: it is shown again.
-        const emptied = new Set(op.p.ids);
-        const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0 && !emptied.has(r.id)).map((r) => r.uid));
-        const uids = (all || []).filter((u) => hidden.has(u) || ((next == null || u < next) && !shown.has(u)));
+        const hidden = new Set(this.stillHidden(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid));
+        // Neither does mail go that is shown here: the user took it out before, and the server refused that move.
+        const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0).map((r) => r.uid));
+        // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
+        const uids = (all || []).filter((u) => hidden.has(u) || (next != null && u < next && !shown.has(u)));
         for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),
     );
     this.finish(op);
     // The hidden rows are really gone now. Mail that arrived meanwhile stays until the next sync.
-    const ids = this.stillIn(row.id, op.p.ids);
+    const ids = this.stillHidden(row.id, op.p.ids);
     this.ctx.messages.deleteMany(ids);
     this.ctx.folders.recomputeCounts(row.id);
     this.ctx.hub.changed({ folderIds: [row.id], removed: ids });

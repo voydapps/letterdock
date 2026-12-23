@@ -78,7 +78,7 @@ function once(
         resolve({ status });
       },
     );
-    const left = Math.max(1, deadline - Date.now());
+    const left = Math.min(Math.max(1, deadline - Date.now()), o.timeoutMs); // (the clock can be set back)
     const timer = setTimeout(() => req.destroy(Object.assign(new Error('timeout'), { reason: 'timeout' })), left);
     req.on('close', () => clearTimeout(timer));
     req.on('error', (e) => {

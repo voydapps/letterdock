@@ -306,6 +306,82 @@ describe('the same draft on two PCs (R6)', () => {
     }
   }
 
+  // Both texts have the same length and were saved in the same second: size and date do not tell them apart.
+  for (const provider of ['custom', 'outlook'] as const) {
+    for (const how of ['saved again', 'sent', 'thrown away'] as const) {
+      it(`the other PC saved a text of the same length in the same second, ours is ${how}: its text stays (${provider})`, async () => {
+        const w = await boot();
+        w.h.engine.ctx.db.prepare('UPDATE account SET provider = ?').run(provider);
+        const req = await saved(w, 'TEXT-OLD');
+        const ours = imap!.mailbox('Drafts').messages[0]!;
+        const theirs = String(ours.raw).replaceAll('TEXT-OLD', 'TEXT-NEW').replace(/^(X-Letterdock-Copy: ).{8}/m, '$1other-pc');
+        expect(theirs).toHaveLength(String(ours.raw).length);
+        imap!.deliver('Drafts', { raw: theirs, flags: ['\\Draft', '\\Seen'] });
+        await imap!.expunge('Drafts', ours.uid);
+        if (how === 'saved again') {
+          await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE</p>' });
+          await waitFor('uploaded', () => bodies('Drafts').includes('TEXT-MINE'));
+        } else if (how === 'sent') {
+          await call(w.h, 'compose.send', req);
+          await waitFor('sent', () => smtp!.mails.length === 1);
+          expect(smtp!.mails[0]!.raw.toString()).not.toContain('X-Letterdock-Copy');
+        } else await call(w.h, 'compose.discard', { draftId: req.draftId });
+        await waitFor('order done', () => (w.h.engine.ctx.db.prepare('SELECT COUNT(*) AS n FROM draft_tombstone').get() as { n: number }).n === 0);
+        await w.h.engine.compose.drain();
+        await w.h.engine.sessions.get(w.accountId).syncFolderById(w.draftsId);
+        await quiet();
+        expect(bodies('Drafts')).toEqual(how === 'saved again' ? ['TEXT-MINE', 'TEXT-NEW'] : ['TEXT-NEW']);
+        expect(rows(w)).toHaveLength(how === 'saved again' ? 2 : 1);
+      });
+    }
+  }
+
+  it('a server that refuses the draft many times: no word is kept for those uploads', async () => {
+    const w = await boot();
+    w.h.engine.ctx.draftRetryMs = 5;
+    const words: number[] = [];
+    const count = () => (w.h.engine.ctx.db.prepare('SELECT known_copies FROM draft_state').pluck().get() as string).split(' ').length;
+    imap!.rejectNext(['APPEND'], { times: 12, text: 'Permission denied', before: () => void words.push(count()) });
+    await saved(w, 'TEXT-ONE');
+    expect(words).toEqual(Array.from({ length: 12 }, () => 1)); // (the word of the upload that runs)
+    expect(bodies('Drafts')).toEqual(['TEXT-ONE']);
+  });
+
+  it('the clock is set back by months while a message waits: it does not leave before it can be undone', async () => {
+    const w = await boot({ settings: { undoSendDelayMs: 20_000 } });
+    await call(w.h, 'compose.send', await newReq(w, 'TEXT-ONE'));
+    await restart(w, () => void (w.clock.offset = -60 * DAY));
+    await waitFor('online', () => w.h.engine.sessions.statuses()[0]?.state === 'online');
+    await quiet(800);
+    expect(smtp!.mails).toHaveLength(0);
+    expect(await call<OutboxItem[]>(w.h, 'outbox.list')).toHaveLength(1);
+  });
+
+  it('a server that drops unknown headers and does not tell the new UID: still one draft after every save', async () => {
+    const w = await boot({ plugins: DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS') });
+    const append = imap!.raw.getCommandHandler('APPEND');
+    if (!append) throw new Error('no APPEND');
+    let dropped = 0;
+    imap!.raw.setCommandHandler('APPEND', (conn, parsed, data, callback) => {
+      for (const a of (parsed as { attributes?: { value?: unknown }[] }).attributes ?? []) {
+        if (typeof a.value !== 'string' || !/^X-Letterdock-Copy: /m.test(a.value)) continue;
+        a.value = a.value.replace(/^X-Letterdock-Copy: .*\r\n/m, '');
+        dropped++;
+      }
+      append(conn, parsed, data, callback);
+    });
+    const req = await saved(w, 'TEXT-ONE');
+    for (const text of ['TEXT-TWO', 'TEXT-THREE']) {
+      await quiet(1100); // (saves in the same second have the same date)
+      await call(w.h, 'compose.saveDraft', { ...req, html: `<p>${text}</p>` });
+      await waitFor('replaced', () => bodies('Drafts').join() === text);
+      await w.h.engine.compose.drain();
+      await quiet();
+      expect(rows(w)).toHaveLength(1);
+    }
+    expect(dropped).toBe(3);
+  });
+
   it('an upload that arrived although its answer got lost is still known as ours: no second draft', async () => {
     const w = await boot();
     const append = imap!.raw.getCommandHandler('APPEND');

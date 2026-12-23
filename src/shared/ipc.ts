@@ -99,6 +99,11 @@ export interface AccountStatus {
    */
   pendingCount: number;
   /**
+   * Why a change still waits, in plain words: what was said at its last try. A folder change goes first, because it
+   * holds up other folder changes. Missing when nothing was tried in vain. (Also after a restart.)
+   */
+  pendingReason?: string;
+  /**
    * Background download of mail bodies (Settings > Storage). Only present while an initial backfill of
    * more than 20 messages is running; absent for single new messages, when done, paused, offline or
    * stopped by the cache size limit. The status bar sums it over all accounts.
@@ -840,8 +845,12 @@ export interface CleanupUndoRes {
   gone: number;
   /** The account is offline: they can be restored when it is online. */
   later: number;
-  /** Online, but the server did not say where they are. */
+  /** Online, but they could not be put back, or the server did not say where they are. */
   unsure: number;
+  /** Of `unsure`: known to be still in Trash. Missing = 0. */
+  still?: number;
+  /** Of `unsure`: a message that is the same but for its size is in Trash. Another undo does not help. Missing = 0. */
+  maybe?: number;
 }
 /** How to unsubscribe from one sender in one account, from its newest mail with the headers. */
 export interface SenderUnsubscribe {
@@ -870,14 +879,21 @@ export interface UndoRes {
    *   asked : messages this undo had to put back.
    *   gone  : not found where the action put them (moved on or deleted since).
    *   later : the account is offline: they can be restored when it is online.
-   *   unsure: online, but the server did not say where they are.
+   *   unsure: online, but they could not be put back, or the server did not say where they are.
+   *   still : of `unsure`: known to be still in the folder where the action put them. Missing = 0.
+   *   maybe : of `unsure`: a message that is the same but for its size is there. Another undo does not help. Missing = 0.
    * The same token works again for `later` and `unsure`.
-   * When not one message came back the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
+   * `restored` is what this PC did; the server is told after that. When it refuses, `undo:changed` follows.
+   * A message that is already where it was (the server refused the move, the user took it back) is not counted. So
+   * `asked` 0 = there was nothing to put back.
+   * When there was, and not one message came back, the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
    */
   asked?: number;
   gone?: number;
   later?: number;
   unsure?: number;
+  still?: number;
+  maybe?: number;
 }
 /** Mark everything in a scope as read. `account` = every folder of one account. */
 export type MarkAllReadScope = ListScope | { kind: 'account'; accountId: AccountId };
@@ -1885,15 +1901,15 @@ export type AppEvent =
    * was renamed to `resolvedName` instead. 'gone': the folder no longer exists on the server, the
    * change was dropped and the local folder removed. 'refused': the server refused it for good and
    * the local change was undone. 'notEmpty' (delete): the folder holds mail that the user has not seen
-   * here, or that could not be moved out of it, so nothing was deleted and the folder comes back. Show a
-   * short notice.
+   * here, or that could not be moved out of it, so nothing was deleted and the folder comes back.
+   * 'notChecked' (delete): the same, because it cannot be found out if there is such mail. Show a short notice.
    */
   | {
       type: 'folder:conflict';
       accountId: AccountId;
       op: 'create' | 'rename' | 'delete' | 'empty';
       folderName: string;
-      reason: 'exists' | 'gone' | 'refused' | 'notEmpty';
+      reason: 'exists' | 'gone' | 'refused' | 'notEmpty' | 'notChecked';
       resolvedName?: string;
     }
   /**
@@ -1901,6 +1917,14 @@ export type AppEvent =
    * counted once, all accounts together). Show one quiet line; this mail raises no notification.
    */
   | { type: 'mail:found'; count: number }
+  /**
+   * An undo (of the toast or of the History) said that mail was restored, and the server did not have it any more when
+   * the change was sent: `notBack` messages are not back. Show one quiet line.
+   * `refused`: the server did not put these back, they are still where the action put them (`maybe` of them: a message
+   * that is the same but for its size is there, and another undo does not help). The token can be used again. Correct
+   * what was said; `action:failed` with the reason comes too.
+   */
+  | { type: 'undo:changed'; notBack: number; refused?: { undoToken: string; count: number; maybe: number }[] }
   /** Conversations changed (new mail, move, flag, merge). Re-fetch these rows. */
   | { type: 'conversations:changed'; accountId: AccountId; threadIds: string[] }
   /** Scheduled messages changed (added, rescheduled, sent, held, ...). Re-fetch `scheduled.list` / `scheduled.count`. */

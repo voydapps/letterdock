@@ -15,8 +15,9 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { SessionManager } from '../imap/sessionManager';
+import { fetchEach } from '../imap/badMail';
 import { openUids } from '../imap/findByMessageId';
-import { fetchHeaders, learnContacts, upsertFetched } from '../imap/syncFolder';
+import { learnContacts, upsertFetched } from '../imap/syncFolder';
 import { chunk } from '../imap/syncDiff';
 import { buildMatch, parseQuery, type ParsedQuery } from './queryParser';
 
@@ -347,12 +348,8 @@ export class SearchService {
     criteria: Record<string, unknown>,
   ): Promise<{ ids: number[]; added: number[] }> {
     const mb = await c.mailboxOpen(folder.path, { readOnly: true });
-    // Rows of a folder that is never synced (Gmail's All Mail) need its UIDVALIDITY, or a later move could not
-    // notice that the folder was rebuilt.
-    const valid = await openUids(this.ctx, c, folder, mb);
-    // A folder that was rebuilt on the server: its numbers belong to other mail until the next sync. (Before its
-    // first sync there is nothing here that could be mixed up.)
-    if (!valid && this.ctx.folders.syncState(folder.id)?.uidvalidity != null) return { ids: [], added: [] };
+    // A synced folder that was rebuilt on the server: its numbers belong to other mail until the next sync.
+    if (!(await openUids(this.ctx, c, folder, mb))) return { ids: [], added: [] };
     const hits = ((await c.search(criteria as never, { uid: true })) || [])
       .slice()
       .sort((x, y) => y - x)
@@ -366,7 +363,10 @@ export class SearchService {
     }
     const added: number[] = [];
     for (const part of chunk(missing, 100)) {
-      const fetched = await fetchHeaders(c, part);
+      const { rows: fetched, refused, unasked } = await fetchEach(c, part);
+      if (refused.length > 0) {
+        this.ctx.log.warn({ folderId: folder.id, count: refused.length + unasked.length }, 'the server does not give out some mail that a search found');
+      }
       const res = upsertFetched(this.ctx, folder, Number(mb.uidValidity), fetched);
       learnContacts(this.ctx, res.added);
       added.push(...res.added);

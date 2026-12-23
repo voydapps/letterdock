@@ -50,7 +50,7 @@ function MailStorage() {
           onChange={(e) => void set({ prefetchDays: Number(e.target.value) as AppSettings['prefetchDays'] })}
           style={{ maxWidth: 260 }}
           helpId="prefetch-days-help"
-          help="Mail is downloaded ahead of time so it opens at once and can be searched without a connection. Uses space from the limit above."
+          help="Mail in the Inbox and in Sent is downloaded ahead of time so it opens at once and can be searched without a connection. Uses space from the limit above."
         >
           <option value="0">Off</option>
           <option value="7">Last 7 days</option>

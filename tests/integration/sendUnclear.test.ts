@@ -122,6 +122,25 @@ describe('no answer after the whole message', () => {
     expect(imap!.mailbox('Sent').messages).toHaveLength(1);
   });
 
+  it('the account goes offline during the only look: the question is answered after the reconnect', async () => {
+    const { h, acc } = await boot();
+    h.engine.ctx.sentCheckDelaysMs = [0];
+    h.engine.ctx.sentLookRetryMs = [50, 50, 50];
+    smtp!.onMail = (m) => void imap!.deliver('Sent', { raw: m.raw.toString('utf8') });
+    const held = imap!.holdCommands(['UID SEARCH']);
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('the look is on its way', () => held.held() === 1);
+    await call(h, 'system.networkChanged', { online: false });
+    await quiet(500);
+    expect((await outbox(h))[0]).toMatchObject({ state: 'failed', maybeSent: true });
+    held.release();
+    await call(h, 'system.networkChanged', { online: true });
+    await waitFor('settled', async () => (await outbox(h)).length === 0, 10_000);
+    expect(smtp!.mails).toHaveLength(1);
+    expect(imap!.mailbox('Sent').messages).toHaveLength(1);
+  });
+
   it('looks that never work come to an end; the message stays and is not sent again', async () => {
     const { h, acc } = await boot();
     h.engine.ctx.sentCheckDelaysMs = [0, 50];

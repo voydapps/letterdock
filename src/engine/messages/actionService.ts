@@ -32,11 +32,12 @@ import type { SessionManager } from '../imap/sessionManager';
 import { HeldOps, Resting, type OpPlaces } from './heldOps';
 import { remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
-import { fetchMails, isNeverSynced } from '../imap/findByMessageId';
+import { readNote, writeNote } from '../db/folderNotes';
+import { fetchMails } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
 import { askGapCheck, wantMail } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
-import { locate, moveMails, notToldError, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
+import { locate, moveMails, notToldError, refusal, type MailId, type Mark, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
 import {
   isFolderOp,
   PendingQueue,
@@ -133,6 +134,10 @@ export function notYet(open: readonly MoveEntry[]): { later: number; unsure: num
   const maybe = open.filter((e) => e.maybe && !e.offline).length;
   return { later, unsure: open.length - later, ...(still > 0 ? { still } : {}), ...(maybe > 0 ? { maybe } : {}) };
 }
+
+/** Where it is written down that a copy of this mail was made in this folder, and that the first one could not be removed. */
+const copyKey = (p: MovePayload, uid: number | null, uv: number | null, destFolderId: FolderId): string =>
+  `copied:${destFolderId}:${uv}:${uid}:${p.key}:${p.date}:${p.size}`;
 
 /** Nothing came back. `n`: what is known of them; `folder`: where they were moved to. */
 export function notBackNow(n: ReturnType<typeof notYet> & { gone: number }, folder: string): AppException {
@@ -411,7 +416,11 @@ export class ActionService implements PendingOpsApi {
   }
 
   foldersGone(accountId: string, folders: FolderRow[]): void {
-    if (this.queue.count(accountId) > 0) for (const f of folders) this.leaveFolder(f);
+    if (this.queue.count(accountId) === 0) return;
+    for (const f of folders) {
+      const mailTo = this.leaveFolder(f);
+      if (mailTo !== null) this.ctx.hub.emit({ type: 'folder:conflict', accountId, op: 'delete', folderName: f.name, reason: 'gone', mailTo });
+    }
   }
 
   forgetAccount(accountId: string): void {
@@ -723,6 +732,14 @@ export class ActionService implements PendingOpsApi {
     return op.inFlight || op.p.sent !== undefined || op.p.srcPath !== undefined;
   }
 
+  /** This mail is in its old folder again, and that is not what the user asked for: it is as it was before. */
+  private markAgain(row: MessageRow, { srcFolderId, marks }: MovePayload): void {
+    if (!marks || this.ctx.messages.row(row.id)?.folder_id !== srcFolderId) return;
+    const until = marks.snoozedUntil !== null && marks.snoozedUntil > this.ctx.now() ? marks.snoozedUntil : null;
+    this.ctx.messages.setMarks(row.id, marks.pinnedAt, until);
+    if (until !== null) setImmediate(() => !this.stopped && this.onSnoozeRestored?.());
+  }
+
   /** The wish is the place where the server has the mail anyway: forget the move that waits. */
   private cancelMove(row: MessageRow, op: MoveOp, touched: Set<FolderId>, removed: MessageId[]): void {
     const src = this.ctx.folders.row(op.p.srcFolderId)!;
@@ -744,8 +761,9 @@ export class ActionService implements PendingOpsApi {
   private placeAt(row: MessageRow, folder: FolderRow, uid: number | null, uv: number | null, removed: MessageId[]): void {
     const known = this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
     const valid = known === uv || known === null;
-    // The first mail in a folder that is never synced: from now on the numbers of its rows are known.
-    if (known === null && uv !== null && isNeverSynced(this.ctx, folder) && this.ctx.messages.minUid(folder.id) === null) {
+    // The first mail in a folder without a sync (a new one, or one that is never synced): from now on the numbers of
+    // its rows are known.
+    if (known === null && uv !== null && this.ctx.messages.minUid(folder.id) === null) {
       this.ctx.folders.saveSyncState(folder.id, { uidvalidity: uv });
     }
     const at = uid !== null && valid ? uid : this.sameMailIn(folder.id, row);
@@ -911,7 +929,8 @@ export class ActionService implements PendingOpsApi {
             touched.add(folder.id);
             touched.add(to.id);
             if (next) {
-              next.p = { ...next.p, srcFolderId: to.id };
+              const { marks: _, ...rest } = next.p; // (they belong to the folder that goes)
+              next.p = { ...rest, srcFolderId: to.id };
               this.queue.persistPayload(next);
             } else if (row) {
               this.ctx.messages.relocate(row.id, to.id, -row.id);
@@ -928,6 +947,7 @@ export class ActionService implements PendingOpsApi {
         if (!this.mustStay(op)) {
           if (row) {
             this.cancelMove(row, op, touched, removed);
+            this.markAgain(row, op.p);
             updated.push(row.id);
           } else this.queue.remove(op);
           continue;
@@ -945,6 +965,7 @@ export class ActionService implements PendingOpsApi {
           touched.add(folder.id);
           touched.add(back.id);
           updated.push(row.id);
+          if (back !== src) safe = back.id;
         }
       }
       for (const op of this.queue.forAccount(accountId)) {
@@ -970,9 +991,9 @@ export class ActionService implements PendingOpsApi {
 
   /** A move that was never sent goes to a folder that is about to go: the one behind it starts where this one did. */
   private skipMove(op: MoveOp, next: MoveOp, touched: Set<FolderId>, removed: MessageId[]): void {
-    const { srcFolderId, origUid, srcUv, after } = op.p;
+    const { srcFolderId, origUid, srcUv, after, marks } = op.p;
     this.queue.remove(op);
-    this.tell(next, { srcFolderId, origUid, srcUv });
+    this.tell(next, { srcFolderId, origUid, srcUv, marks });
     if (after !== undefined) {
       next.p = { ...next.p, after };
       this.queue.persistPayload(next);
@@ -1032,7 +1053,7 @@ export class ActionService implements PendingOpsApi {
 
     this.queue.atomic(() => {
       const permanent = new Map<FolderId, { src: FolderRow; rows: MessageRow[] }>();
-      const plan: { entry: MoveEntry; dest: FolderRow; from: Pick<MovePayload, 'srcFolderId' | 'origUid' | 'srcUv' | 'after'>; copies?: MovePayload['copies'] }[] = [];
+      const plan: { entry: MoveEntry; dest: FolderRow; from: Pick<MovePayload, 'srcFolderId' | 'origUid' | 'srcUv' | 'after' | 'marks'>; copies?: MovePayload['copies'] }[] = [];
       const moves: LocalMove[] = [];
       const back: MessageId[] = [];
       /** Rows that left with another row of the same Gmail message. */
@@ -1079,8 +1100,8 @@ export class ActionService implements PendingOpsApi {
           }
           let from: (typeof plan)[number]['from'];
           if (waiting) {
-            const { srcFolderId, origUid, srcUv, after } = waiting.p;
-            from = { srcFolderId, origUid, srcUv, ...(after !== undefined ? { after } : {}) };
+            const { srcFolderId, origUid, srcUv, after, marks } = waiting.p;
+            from = { srcFolderId, origUid, srcUv, ...(after !== undefined ? { after } : {}), ...(marks ? { marks } : {}) };
             this.showCopies(waiting.p, touched);
             this.queue.remove(waiting);
           } else if (last) {
@@ -1089,6 +1110,7 @@ export class ActionService implements PendingOpsApi {
             const srcUv = this.ctx.folders.syncState(visible.id)?.uidvalidity ?? null;
             from = { srcFolderId: visible.id, origUid: row.uid > 0 ? row.uid : null, srcUv };
           }
+          if (!waiting && (row.pinned_at !== null || row.snoozed_until !== null)) from.marks = { pinnedAt: row.pinned_at, snoozedUntil: row.snoozed_until };
           const entry: MoveEntry = {
             id: row.id,
             accountId: row.account_id,
@@ -1689,6 +1711,15 @@ export class ActionService implements PendingOpsApi {
     // entry may be old when the move waited a long time in the queue).
     for (const o of ops) if (o.p.mid) this.ctx.recentMoves.set(`${accountId}|${o.p.mid}`, this.ctx.now());
 
+    const copyNotes = new Map<MoveOp, string>();
+    const copyOf = (op: MoveOp): Mark | undefined => {
+      if (dest === null) return undefined;
+      const k = copyKey(op.p, op.p.origUid, op.p.srcUv, dest.id);
+      const mark = readNote<Mark>(this.ctx.db, k);
+      if (mark) copyNotes.set(op, k);
+      return mark ?? undefined;
+    };
+
     type Item = MoveItem & { op: MoveOp };
     let res: MoveResult<Item>;
     try {
@@ -1710,6 +1741,7 @@ export class ActionService implements PendingOpsApi {
               subject: this.rowOf(op.p)?.subject,
               uid: op.p.origUid,
               sent: op.p.sent,
+              copied: copyOf(op),
               // A clean-up never moves flagged mail, and the flag may have been set on another device since. But
               // when its folder is about to be deleted, Trash is the safe place.
               holdFlagged: op.p.logId !== undefined && op.p.srcPath === undefined,
@@ -1752,6 +1784,8 @@ export class ActionService implements PendingOpsApi {
     for (const [{ op }, out] of res.of) {
       if (out.is === 'later') later.push({ op, error: out.error });
       else over.push({ op, out });
+      const note = copyNotes.get(op);
+      if (note && (out.is === 'moved' || out.is === 'gone')) writeNote(this.ctx.db, note, null);
     }
     this.settleMoves(accountId, { src, dest }, over, res.srcUv, res.destUv, res.rebuilt);
     if (later.length === 0) return 'done';
@@ -1784,6 +1818,8 @@ export class ActionService implements PendingOpsApi {
     const removed: MessageId[] = [];
     const updated: MessageId[] = [];
     const refused: MessageId[] = [];
+    /** Refused, and a copy was made all the same. */
+    const twice: MessageId[] = [];
     let error: AppError | undefined;
     let gone = 0;
     this.queue.atomic(() => {
@@ -1797,6 +1833,7 @@ export class ActionService implements PendingOpsApi {
         if (undoOf !== undefined) notBack.push({ accountId, key, date, size, logId: undoOf, gone: isGone });
       };
       for (const { op, out: end } of list) {
+        if (end.is === 'home' && end.why === 'refused' && end.copied && src && dest) this.noteCopy(op, src, srcUv, end.uid, dest, destUv, end.copied.uid);
         // An undo made the copy, and the first one stays as well: the mail is back. Another undo would make more copies.
         const copied = op.p.undo && end.is === 'home' && end.why === 'refused' ? end.copied : undefined;
         const out: MoveOutcome = copied ? { is: 'moved', uid: copied.uid, was: null } : end;
@@ -1849,7 +1886,13 @@ export class ActionService implements PendingOpsApi {
         // Still where it was.
         if (out.is !== 'home') continue;
         if (op.p.srcPath !== undefined) this.folderOps.keepFolder(accountId, op.p.srcPath);
-        const here = { srcFolderId: op.p.srcFolderId, srcPath: op.p.srcPath, origUid: out.uid, srcUv };
+        const there = out.why === 'refused' && out.copied && dest ? out.error : null;
+        if (there && dest) {
+          this.fetchAgain(dest, { accountId, mid: op.p.mid, key: op.p.key, date: op.p.date, size: op.p.size });
+          twice.push(op.p.msgId);
+          error ??= there;
+        }
+        const here = { srcFolderId: op.p.srcFolderId, srcPath: op.p.srcPath, origUid: out.uid, srcUv, marks: op.p.marks };
         if (next && src && next.p.destPath === undefined && next.p.destFolderId === src.id) {
           // That is what the user wants: nothing to send.
           const behind = this.queue.behind(next);
@@ -1870,7 +1913,7 @@ export class ActionService implements PendingOpsApi {
         }
         if (out.why === 'refused') {
           if (op.p.undo) this.noteNotBack(op, out.notSure ? 'maybe' : 'refused');
-          refused.push(op.p.msgId);
+          if (!there) refused.push(op.p.msgId);
           error ??= out.error;
         }
         if (!found && src) this.fetchAgain(src, { accountId, mid: op.p.mid, key: op.p.key, date: op.p.date, size: op.p.size });
@@ -1885,6 +1928,7 @@ export class ActionService implements PendingOpsApi {
         }
         if (out.why === 'flagged') this.ctx.messages.setFlagColumn([row.id], 'flag_flagged', true);
         this.placeAt(row, src, out.uid, srcUv, removed);
+        this.markAgain(row, op.p);
         this.showAgain(row);
         updated.push(row.id);
       }
@@ -1895,16 +1939,23 @@ export class ActionService implements PendingOpsApi {
     const away = new Set(removed);
     this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !away.has(id)), removed });
     if (gone > 0) this.ctx.hub.emit({ type: 'pending:dropped', accountId, count: gone, reason: rebuilt ? 'uidvalidity' : 'gone' });
-    if (error) {
-      this.ctx.hub.emit({ type: 'action:failed', messageIds: refused, error, accountId, kind: dest?.role === 'trash' ? 'delete' : 'move' });
-    }
+    const kind = dest?.role === 'trash' ? 'delete' : 'move';
+    if (error && refused.length > 0) this.ctx.hub.emit({ type: 'action:failed', messageIds: refused, error, accountId, kind });
+    if (error && dest && twice.length > 0) this.ctx.hub.emit({ type: 'action:failed', messageIds: twice, error, accountId, kind, copyIn: dest.id });
   }
 
-  /** The move in front is over: this one starts where the mail is now. */
-  private tell(op: MoveOp, at: Pick<MovePayload, 'srcFolderId' | 'srcPath' | 'origUid' | 'srcUv'>): void {
-    const { after: _a, srcPath: _p, ...rest } = op.p;
-    const { srcPath, ...place } = at;
-    op.p = { ...rest, ...place, ...(srcPath !== undefined ? { srcPath } : {}) };
+  /** This mail is in both folders now: a move from one of them to the other makes no more copies. */
+  private noteCopy(op: MoveOp, src: FolderRow, srcUv: number | null, uid: number | null, dest: FolderRow, destUv: number | null, copy: number | null): void {
+    const { sent } = op.p; // (none: it is the copy that was made before)
+    if (sent && uid !== null) writeNote(this.ctx.db, copyKey(op.p, uid, srcUv, dest.id), { uv: sent.uv, next: sent.next });
+    if (copy !== null && uid !== null) writeNote(this.ctx.db, copyKey(op.p, copy, destUv, src.id), { uv: srcUv, next: uid });
+  }
+
+  /** The move in front is over: this one starts where the mail is now. (`marks`: when it did not leave its folder.) */
+  private tell(op: MoveOp, at: Pick<MovePayload, 'srcFolderId' | 'srcPath' | 'origUid' | 'srcUv' | 'marks'>): void {
+    const { after: _a, srcPath: _p, marks: own, ...rest } = op.p;
+    const { srcPath, marks = 'marks' in at ? undefined : own, ...place } = at;
+    op.p = { ...rest, ...place, ...(srcPath !== undefined ? { srcPath } : {}), ...(marks ? { marks } : {}) };
     this.queue.persistPayload(op);
   }
 

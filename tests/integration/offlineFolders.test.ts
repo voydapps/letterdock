@@ -445,18 +445,96 @@ describe('folder names that are used again while the changes wait', () => {
     expect(row(h, acc.id, 'Z')!.id).toBe(p);
   });
 
-  it('the server refuses the rename, and the old name is in use here again', async () => {
-    const { h, server: srv, acc } = await start();
-    await goOffline(h, acc.id);
-    await renameFolder(h, id(h, acc.id, 'P'), 'Q');
-    await createFolder(h, acc.id, 'P');
-    srv.rejectNext(['RENAME'], { code: 'NOPERM', times: 1 });
-    await goOnline(h, acc.id);
-    expect(conflicts(h)).toEqual([['rename', 'Q', 'refused']]);
-    await waitFor('as on the server', () => both(h, srv, acc.id, ['P', 'Q'])[0]!.join() === 'P');
-    expect(both(h, srv, acc.id, ['P', 'Q'])).toEqual([['P'], ['P']]);
-    await h.engine.sessions.get(acc.id).syncFolderById(id(h, acc.id, 'P'));
-    expect(h.folderMessages(id(h, acc.id, 'P')).map((m) => m.subject).sort()).toEqual(['Msg 1', 'Msg 2']);
+  describe('the server refuses the rename, and the old name is in use here again', () => {
+    const marks = (h: Harness, accountId: string, path: string) =>
+      h.engine.ctx.db
+        .prepare('SELECT subject, pinned_at, snoozed_until, flag_flagged FROM message WHERE folder_id = ? ORDER BY subject')
+        .raw()
+        .all(id(h, accountId, path));
+    const until = Date.now() + 86_400_000;
+    /** P is renamed to Q; its first mail is pinned and flagged, its second one sleeps. */
+    const marked = async () => {
+      const { h, server: srv, acc } = await start();
+      const p = id(h, acc.id, 'P');
+      const [one, two] = ['Msg 1', 'Msg 2'].map((s) => h.folderMessages(p).find((m) => m.subject === s)!.id);
+      await goOffline(h, acc.id);
+      h.engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(one);
+      await h.engine.handle('snooze.set', { messageIds: [two], until });
+      await renameFolder(h, p, 'Q');
+      await apply(h, [one!], { type: 'flag', flagged: true });
+      srv.rejectNext(['RENAME'], { code: 'NOPERM', times: 1 });
+      const same = () => {
+        expect(marks(h, acc.id, 'P')).toEqual([['Msg 1', 5, null, 1], ['Msg 2', null, until, 0]]);
+        expect(id(h, acc.id, 'P')).toBe(p);
+        expect([subj(srv, 'P'), [...flagsOf(srv, 'P', 'Msg 1')]]).toEqual([['Msg 1', 'Msg 2'], expect.arrayContaining(['\\Flagged'])]);
+        expect([h.eventsOfType('action:failed'), h.eventsOfType('pending:dropped')]).toEqual([[], []]);
+      };
+      return { h, srv, acc, p, same };
+    };
+    const names = ['P', 'P (2)', 'P (2)/t', 'P/t', 'Q', 'X'];
+
+    it.each(['at once', 'after a sync'])('by a new folder: both stay, and each one keeps its mail (%s)', async (when) => {
+      const { h, srv, acc, same } = await marked();
+      const n = await createFolder(h, acc.id, 'P');
+      const t = await createFolder(h, acc.id, 't', 'P');
+      const [three, four] = ['Msg 3', 'Msg 4'].map((s) => byTitle(h, acc.id, s).id);
+      await apply(h, [three!], { type: 'move', destFolderId: n.id });
+      h.engine.ctx.db.prepare('UPDATE message SET pinned_at = 7 WHERE id = ?').run(three);
+      await apply(h, [four!], { type: 'move', destFolderId: t.id });
+      await goOnline(h, acc.id);
+      const check = () => {
+        expect(both(h, srv, acc.id, names)).toEqual([['P', 'P (2)', 'P (2)/t'], ['P', 'P (2)', 'P (2)/t']]);
+        same();
+        expect([marks(h, acc.id, 'P (2)'), subj(srv, 'P (2)')]).toEqual([[['Msg 3', 7, null, 0]], ['Msg 3']]);
+        expect([id(h, acc.id, 'P (2)'), id(h, acc.id, 'P (2)/t'), subj(srv, 'P (2)/t')]).toEqual([n.id, t.id, ['Msg 4']]);
+        expect(h.eventsOfType('folder:conflict')).toMatchObject([
+          { op: 'rename', folderName: 'Q', reason: 'refused' },
+          { op: 'create', folderName: 'P', reason: 'exists', resolvedName: 'P (2)' },
+        ]);
+      };
+      check();
+      if (when === 'at once') return;
+      await h.engine.sessions.get(acc.id).discoverFolders();
+      for (const p of names) if (row(h, acc.id, p)) await h.engine.sessions.get(acc.id).syncFolderById(id(h, acc.id, p));
+      check();
+    });
+
+    it('by another folder that was renamed to it', async () => {
+      const { h, srv, acc, same } = await marked();
+      const x = id(h, acc.id, 'Projects');
+      await renameFolder(h, x, 'P');
+      await apply(h, [byTitle(h, acc.id, 'Msg 3').id], { type: 'move', destFolderId: x });
+      await goOnline(h, acc.id);
+      expect(both(h, srv, acc.id, [...names, 'Projects'])).toEqual([['P', 'P (2)'], ['P', 'P (2)']]);
+      same();
+      expect([id(h, acc.id, 'P (2)'), subj(srv, 'P (2)')]).toEqual([x, ['Msg 3']]);
+      expect(h.eventsOfType('folder:conflict')).toMatchObject([
+        { op: 'rename', folderName: 'Q', reason: 'refused' },
+        { op: 'rename', folderName: 'P', reason: 'exists', resolvedName: 'P (2)' },
+      ]);
+    });
+
+    it('and the old one was renamed once more since: it gets that name', async () => {
+      const { h, srv, acc, p } = await marked();
+      const n = await createFolder(h, acc.id, 'P');
+      await renameFolder(h, p, 'X');
+      await goOnline(h, acc.id);
+      const there = [['P (2)', 'X'], ['P (2)', 'X']];
+      expect(both(h, srv, acc.id, names)).toEqual(there);
+      expect([id(h, acc.id, 'X'), id(h, acc.id, 'P (2)'), subj(srv, 'X'), subj(srv, 'P (2)')]).toEqual([p, n.id, ['Msg 1', 'Msg 2'], []]);
+    });
+
+    it('and the new one is renamed or deleted again: nothing takes the place of the old one', async () => {
+      const { h, srv, acc, same } = await marked();
+      const n = await createFolder(h, acc.id, 'P');
+      await renameFolder(h, n.id, 'X');
+      const again = await createFolder(h, acc.id, 'P');
+      await deleteFolder(h, again.id);
+      await goOnline(h, acc.id);
+      expect(both(h, srv, acc.id, names)).toEqual([['P', 'X'], ['P', 'X']]);
+      same();
+      expect(conflicts(h)).toEqual([['rename', 'Q', 'refused']]);
+    });
   });
 
   it('a name that only stands above other folders is taken: a rename cannot collide with them', async () => {

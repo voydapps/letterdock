@@ -66,6 +66,11 @@ export interface MovePayload extends MailPayload {
    * long as this waits, shown again when it is cancelled or refused, and removed when the server did it.
    */
   copies?: { id: number; key: string }[];
+  /**
+   * The pin and the snooze that this mail had in its source folder. They end with a move; when the move does not
+   * happen, and the user did not take it back, the mail gets them again.
+   */
+  marks?: { pinnedAt: number | null; snoozedUntil: number | null };
   /** The clean-up that made this move (`cleanup_log.id`): a refused move is taken out of its History entry. */
   logId?: number;
   /** This move is an undo: the user was told "restored". */
@@ -391,19 +396,7 @@ export class PendingQueue {
    * still use the old name. Waiting renames are undone, newest first.
    */
   serverPath(accountId: string, path: string, delimiter: string | null): string {
-    const ops = this.folderOps(accountId);
-    let cur = path;
-    for (let i = ops.length - 1; i >= 0; i--) {
-      const o = ops[i]!;
-      if (o.kind === 'folderCreate' && o.p.path === cur) break; // what had this name before was another folder
-      if (o.kind !== 'folderRename') continue;
-      const { fromPath, toPath } = o.p;
-      if (cur === toPath) cur = fromPath;
-      else if (delimiter && cur.startsWith(toPath + delimiter)) {
-        cur = fromPath + cur.slice(toPath.length);
-      }
-    }
-    return cur;
+    return walkBack(this.folderOps(accountId), path, delimiter).path;
   }
 
   hasInFlight(accountId: string, msgIds: number[]): boolean {
@@ -570,6 +563,28 @@ export class PendingQueue {
     }
     return batch;
   }
+}
+
+/** What the folder with this path is called before these changes. `made`: one of them creates it. */
+function walkBack(ops: readonly FolderOp[], path: string, delimiter: string | null): { path: string; made: boolean } {
+  let cur = path;
+  for (let i = ops.length - 1; i >= 0; i--) {
+    const o = ops[i]!;
+    if (o.kind === 'folderCreate' && o.p.path === cur) return { path: cur, made: true }; // what had this name before was another folder
+    if (o.kind !== 'folderRename') continue;
+    const { fromPath, toPath } = o.p;
+    if (cur === toPath) cur = fromPath;
+    else if (delimiter && cur.startsWith(toPath + delimiter)) {
+      cur = fromPath + cur.slice(toPath.length);
+    }
+  }
+  return { path: cur, made: false };
+}
+
+/** The same; null: these changes create it. */
+export function pathBefore(ops: readonly FolderOp[], path: string, delimiter: string | null): string | null {
+  const r = walkBack(ops, path, delimiter);
+  return r.made ? null : r.path;
 }
 
 function sameBatch(a: PendingOp, b: PendingOp): boolean {

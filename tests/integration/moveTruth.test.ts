@@ -1929,3 +1929,193 @@ describe('a mail with a move that waits', () => {
     expect(on('INBOX')).toEqual(['One', 'Two']);
   });
 });
+
+describe('rare answers of the server, and nothing is lost without a word', () => {
+  const noMove = DEFAULT_PLUGINS.filter((p) => p !== 'MOVE');
+  const folderEvents = () => h!.eventsOfType('folder:conflict');
+  const trash = () => folder('Trash');
+  const make = (name: string) => call<{ id: number }>('folders.create', { accountId: acc, parentPath: null, name });
+  const move = (ids: number[], destFolderId: number) => act(ids, { type: 'move', destFolderId });
+  const del = (path: string) => call('folders.delete', { folderId: folder(path) });
+
+  // ----- a brand-new folder -----
+  it.each(['MOVE and UIDPLUS', 'no UIDPLUS', 'no MOVE', 'none of them'])('mail is moved into a brand-new folder, and the folder is deleted at once (%s)', async (what) => {
+    const lack = what === 'no UIDPLUS' ? ['UIDPLUS'] : what === 'no MOVE' ? ['MOVE'] : what === 'none of them' ? ['MOVE', 'UIDPLUS'] : [];
+    await boot({ inbox: [mail('One'), mail('Two'), mail('Three')], plugins: DEFAULT_PLUGINS.filter((p) => !lack.includes(p)) });
+    const f = await make('New');
+    await move([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], f.id);
+    await sent();
+    expect(h!.engine.ctx.folders.syncState(f.id)!.uidnext).toBeNull(); // (it was never synced)
+    await del('New');
+    expect([exists('New'), folderEvents()]).toEqual([false, []]);
+    await sync('INBOX');
+    expect([here('INBOX'), on('INBOX')]).toEqual([['Three'], ['Three']]);
+  });
+
+  it.each(['before', 'after'])('the phone puts a mail into the brand-new folder that was never seen here (%s ours): nothing is deleted', async (when) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const f = await make('New');
+    if (when === 'before') server!.deliver('New', mail('Unseen'));
+    await move([idOf('INBOX', 'One')], f.id);
+    await sent();
+    if (when === 'after') server!.deliver('New', mail('Unseen'));
+    await expect(del('New')).rejects.toMatchObject({ appError: { code: 'SERVER_REJECTED' } });
+    expect(on('New')).toEqual(['One', 'Unseen']);
+    expect(folderEvents()).toMatchObject([{ op: 'delete', folderName: 'New', reason: 'notEmpty' }]);
+    await waitFor('it is shown', () => h!.engine.ctx.folders.rowByPath(acc, 'New') !== null && here('New').length === 2);
+  });
+
+  it('only the phone put mail into the brand-new folder: nothing is deleted', async () => {
+    await boot({ inbox: [mail('One')] });
+    await make('New');
+    server!.deliver('New', mail('Unseen'));
+    await expect(del('New')).rejects.toMatchObject({ appError: { code: 'SERVER_REJECTED' } });
+    expect(on('New')).toEqual(['Unseen']);
+  });
+
+  // ----- a renamed folder that is gone -----
+  it.each(['deleted', 'still there'])('a renamed folder is gone from the server: it is said where the mail for it is now (its old folder is %s)', async (what) => {
+    await boot({ folders: { P: [mail('One')], Q: [mail('Two')] } });
+    await offline();
+    await call('folders.rename', { folderId: folder('Q'), newName: 'R' });
+    await move([idOf('P', 'One')], folder('R'));
+    if (what === 'deleted') await del('P');
+    await server!.withClient((c) => c.mailboxDelete('Q'));
+    await online();
+    await sent();
+    const [e, ...more] = folderEvents();
+    expect([e, more]).toMatchObject([{ op: 'rename', folderName: 'Q', reason: 'gone' }, []]);
+    if (what === 'deleted') expect([on('Trash'), e!.mailTo, exists('P')]).toEqual([['One'], trash(), false]);
+    else expect([on('P'), 'mailTo' in e!]).toEqual([['One'], false]);
+  });
+
+  it.each(['deleted', 'still there'])('the same for a folder without a change of its own (its old folder is %s)', async (what) => {
+    await boot({ folders: { P: [mail('One')], Q: [mail('Two')] } });
+    await offline();
+    await move([idOf('P', 'One')], folder('Q'));
+    if (what === 'deleted') await del('P');
+    await server!.withClient((c) => c.mailboxDelete('Q'));
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1e6 }); // the move still waits when the folder list is read
+    await online();
+    await h!.engine.sessions.get(acc).discoverFolders();
+    expect(h!.engine.ctx.folders.rowByPath(acc, 'Q')).toBeNull();
+    server!.allowCommands();
+    await sent();
+    if (what === 'deleted') {
+      expect([on('Trash'), exists('P')]).toEqual([['One'], false]);
+      expect(folderEvents()).toMatchObject([{ folderName: 'Q', reason: 'gone', mailTo: trash() }]);
+    } else expect([on('P'), here('P'), folderEvents()]).toEqual([['One'], ['One'], []]);
+  });
+
+  // ----- pins and snoozes of mail that comes back by itself -----
+  it.each(['the move', 'the new folder', 'the move after a second one', 'the folder is gone'])('the server refuses %s: the mail is back with its pin and its snooze', async (what) => {
+    await boot({ inbox: [mail('One'), mail('Two')], folders: { Q: [] } });
+    const [one, two] = [idOf('INBOX', 'One'), idOf('INBOX', 'Two')];
+    const until = Date.now() + 86_400_000;
+    h!.engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(one);
+    await call('snooze.set', { messageIds: [two], until });
+    await offline();
+    if (what === 'the new folder') await move([one, two], (await make('New')).id);
+    else if (what === 'the folder is gone') await move([one, two], folder('Q'));
+    else await act([one, two], { type: 'delete' });
+    if (what === 'the move after a second one') await move([one, two], folder('Archive'));
+    server!.rejectNext(['UID MOVE', 'CREATE'], { code: what === 'the folder is gone' ? 'INUSE' : 'NOPERM', times: 1e6 });
+    if (what === 'the folder is gone') await server!.withClient((c) => c.mailboxDelete('Q'));
+    await online();
+    if (what === 'the folder is gone') await h!.engine.sessions.get(acc).discoverFolders();
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+    const marks = h!.engine.ctx.db.prepare('SELECT subject, pinned_at, snoozed_until FROM message WHERE folder_id = ? ORDER BY subject').raw();
+    expect(marks.all(folder('INBOX'))).toEqual([['One', 5, null], ['Two', null, until]]);
+    await waitFor('counted', async () => (await call<{ total: number }>('snooze.count')).total === 1);
+  });
+
+  // ----- no MOVE command, and the server never lets us delete the first one -----
+  const refuse = () => server!.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6, when: (c) => JSON.stringify(c.attributes).includes('\\\\Deleted') });
+  const failed = () => h!.eventsOfType('action:failed');
+
+  it.each(['UIDPLUS', 'no UIDPLUS'])('Delete is pressed again and again: one copy in Trash, and the user is told (%s)', async (what) => {
+    const plugins = noMove.filter((p) => what === 'UIDPLUS' || p !== 'UIDPLUS');
+    await boot({ inbox: [mail('One'), mail('Two')], plugins });
+    refuse();
+    for (let i = 1; i <= 3; i++) {
+      await act([idOf('INBOX', 'One')], { type: 'delete' });
+      await sent();
+      expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], ['One']]);
+      expect(failed()).toHaveLength(i);
+      expect(failed()[i - 1]).toMatchObject({ kind: 'delete', copyIn: trash() });
+      if (i === 2) await sync('Trash');
+    }
+    await waitFor('both are shown', () => here('INBOX').length === 2 && here('Trash').length === 1);
+    // Allowed again: it goes, and there is still one.
+    server!.allowCommands();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Two'], ['One']]);
+    await sync('Trash');
+    await sync('INBOX');
+    expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One']]);
+  });
+
+  it('an undo left a copy in Trash: Delete makes no second one there', async () => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    await sync('Trash');
+    refuse();
+    await undo(undoToken);
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['One']]);
+    await waitFor('it is shown', () => here('INBOX').length === 1);
+    for (let i = 0; i < 2; i++) {
+      await act([idOf('INBOX', 'One')], { type: 'delete' });
+      await sent();
+      expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['One']]);
+    }
+  });
+
+  it('the copy is taken out of Trash: the next Delete makes a new one', async () => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    server!.mailbox('Trash').messages.length = 0; // (the phone may delete there)
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['One']]);
+  });
+
+  it('two mails that look the same: each one has its copy', async () => {
+    const twin = mail('One');
+    await boot({ inbox: [twin, twin], folders: { Trash: [twin] }, plugins: noMove });
+    const [a, b] = rows('INBOX').map((m) => m.id);
+    refuse();
+    await act([a!], { type: 'delete' });
+    await sent();
+    expect(on('Trash')).toHaveLength(2);
+    await act([a!], { type: 'delete' });
+    await sent();
+    expect(on('Trash')).toHaveLength(2);
+    server!.allowCommands();
+    await act([a!, b!], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['One', 'One', 'One']]);
+  });
+
+  it('after a restart the copy is still known', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'letterdock-copy-'));
+    dirs.push(dir);
+    const o = { dbFile: join(dir, 'mail.db'), dataDir: dir, secrets: new Map<string, string>() };
+    await boot({ inbox: [mail('One')], plugins: noMove }, o);
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    await h!.cleanup();
+    h = await createHarness(server!, o);
+    h.engine.start();
+    await ready();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['One']]);
+  });
+});

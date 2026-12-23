@@ -5,6 +5,7 @@ import {
   folderConflictNotice,
   foundMailText,
   notBackText,
+  whatNow,
 } from '../../src/renderer/src/lib/queueFailures';
 
 describe('the line about mail that was missing', () => {
@@ -40,6 +41,40 @@ describe('a new folder that the server refuses', () => {
     expect(folderConflictNotice({ ...e, mailTo: 7 }).text).toBe(
       `${text} Mail that you moved into it from a deleted folder is now in Trash.`,
     );
+  });
+});
+
+describe('a mail that the server copied and does not let go', () => {
+  it('says that it stays, and where the copy is', () => {
+    useApp.setState({
+      folders: [
+        { id: 7, role: 'trash', name: 'Papierkorb' },
+        { id: 8, role: null, name: 'Work' },
+      ] as Folder[],
+    });
+    expect(whatNow(undefined)).toBe('The change was undone.');
+    const text =
+      'The server does not let Letterdock take it out of its folder, so it stays there. A copy is in';
+    expect(whatNow(7)).toBe(`${text} Trash.`);
+    expect(whatNow(8)).toBe(`${text} 'Work'.`);
+  });
+});
+
+describe('a folder that is gone from the server', () => {
+  it.each(['rename', 'delete'] as const)('says where the mail for it is (%s)', (op) => {
+    useApp.setState({ folders: [{ id: 7, role: 'trash', name: 'Papierkorb' } as Folder] });
+    const e = {
+      type: 'folder:conflict',
+      accountId: 'a',
+      op,
+      folderName: 'D',
+      reason: 'gone',
+    } as const;
+    const { text } = folderConflictNotice(e);
+    expect(folderConflictNotice({ ...e, mailTo: 7 })).toEqual({
+      text: `${text} Mail that you moved into it from a deleted folder is now in Trash.`,
+      tone: 'info',
+    });
   });
 });
 

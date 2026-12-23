@@ -17,6 +17,17 @@ function accountName(accountId: string | undefined): string {
   return a ? a.displayName : 'your account';
 }
 
+/** What became of the mail. `copyIn`: the server copied it, and did not let Letterdock remove the first one. */
+export const whatNow = (copyIn: number | undefined): string =>
+  copyIn === undefined
+    ? 'The change was undone.'
+    : `The server does not let Letterdock take it out of its folder, so it stays there. ${copyText(copyIn)}`;
+const copyText = (folderId: number): string => `A copy is in ${folderText(folderId)}.`;
+function folderText(folderId: number): string {
+  const f = useApp.getState().folders.find((x) => x.id === folderId);
+  return f?.role === 'trash' ? 'Trash' : f?.role === 'inbox' ? 'the Inbox' : f ? `'${f.name}'` : 'the other folder';
+}
+
 /** "Couldn't delete 'Subject' on Work Outlook." */
 function failureSentence(kind: Failed['kind'], subject: string, account: string): string {
   const s = `'${subject}'`;
@@ -69,14 +80,15 @@ async function flush(): Promise<void> {
         kind: f.kind,
         subject: subjects.get(id) ?? 'a message',
         reason: f.error.message,
+        copyIn: f.copyIn,
       })),
     );
     if (lines.length === 1) {
       const l = lines[0]!;
-      toastError(`${failureSentence(l.kind, l.subject, account)} The change was undone.`);
+      toastError(`${failureSentence(l.kind, l.subject, account)} ${whatNow(l.copyIn)}`);
     } else {
       toastError(`${lines.length} changes couldn't be saved to ${account} and were undone.`, {
-        details: lines.map((l) => `${l.kind ? KIND_NOUN[l.kind] : 'Change'}: ${l.subject}. ${l.reason}`),
+        details: lines.map((l) => `${l.kind ? KIND_NOUN[l.kind] : 'Change'}: ${l.subject}. ${l.reason}${l.copyIn === undefined ? '' : ` ${copyText(l.copyIn)}`}`),
       });
     }
   }
@@ -136,8 +148,8 @@ export function folderConflictNotice(e: FolderConflict): { text: string; tone: '
         : { text: `A folder named ${name} already exists on ${account}, so the change was not made.`, tone: 'info' };
     case 'gone':
       return e.op === 'delete'
-        ? { text: `Folder ${name} was already gone from the server. It is removed from this PC too.`, tone: 'info' }
-        : { text: `Folder ${name} is gone from the server, so the change was dropped and the folder is removed from this PC.`, tone: 'info' };
+        ? { text: `Folder ${name} was already gone from the server. It is removed from this PC too.${mailNow(e.mailTo)}`, tone: 'info' }
+        : { text: `Folder ${name} is gone from the server, so the change was dropped and the folder is removed from this PC.${mailNow(e.mailTo)}`, tone: 'info' };
     case 'notEmpty':
       return { text: `${name} was not deleted: it still holds mail. Open it to look, then try again. If you see no new mail there, delete the folder on the website of your mail provider.`, tone: 'info' };
     case 'notChecked':

@@ -1871,6 +1871,11 @@ export type AppEvent =
       /** Which account and what kind of change was undone (for the toast text). */
       accountId?: AccountId;
       kind?: 'read' | 'flag' | 'move' | 'delete';
+      /**
+       * The server let Letterdock copy these to this folder, and did not let it remove them from where they are: they
+       * are in both. Another try makes no second copy. Say it.
+       */
+      copyIn?: FolderId;
     }
   /** Number of unsynced changes of one account changed (also in AccountStatus.pendingCount). */
   | { type: 'pending:count'; accountId: AccountId; count: number }
@@ -1892,8 +1897,8 @@ export type AppEvent =
    * the local change was undone. 'notEmpty' (delete): the folder holds mail that the user has not seen
    * here, or that could not be moved out of it, so nothing was deleted and the folder comes back.
    * 'notChecked' (delete): the same, because it cannot be found out if there is such mail. Show a short notice.
-   * `mailTo` (create, 'refused'): mail that was moved to the new folder could not go back, because its old folder is
-   * deleted too. It is in this folder now. Say it.
+   * `mailTo` (create 'refused'; rename and delete 'gone'): mail that was moved to the folder could not go back, because
+   * its old folder is deleted too. It is in this folder now. Say it.
    */
   | {
       type: 'folder:conflict';

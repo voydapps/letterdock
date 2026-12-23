@@ -43,6 +43,11 @@ export interface MoveItem extends MailId {
   uid: number | null;
   /** Set when a move of this mail was sent before and its answer is not known. */
   sent?: Mark;
+  /**
+   * A copy of this very mail was made in the target behind this mark, and the server did not let us delete this one
+   * (only without the MOVE command). While the copy is there, no other one is made.
+   */
+  copied?: Mark;
   /** A mail that is flagged on the server stays where it is. */
   holdFlagged?: boolean;
   /** Only find out where it is; if it is still in the source folder it stays there. */
@@ -360,7 +365,7 @@ export async function moveMails<T extends MoveItem>(
   res.rebuilt = here.rebuilt;
 
   // 2. Sent before, or not in the source any more: look in the target.
-  const unsure = o.items.filter((i) => i.sent || !at.has(i));
+  const unsure = o.items.filter((i) => i.sent || i.copied || !at.has(i));
   if (unsure.length > 0) {
     const found = await inTarget(unsure);
     const twice: T[] = [];
@@ -373,9 +378,11 @@ export async function moveMails<T extends MoveItem>(
         else res.of.set(i, i.sent || (knownBy(i) && found.unsure.has(i)) ? { is: 'moved', uid: null, was: null } : { is: 'gone' });
       }
       // Without the MOVE command a move is "copy, then delete": here only the copy was made.
-      else if (hit?.sameSize && i.sent && !canMove) {
+      else if (hit?.sameSize && (i.sent || i.copied) && !canMove) {
         twice.push(i);
         res.of.set(i, { is: 'moved', uid: hit.uid, was: at.get(i)! });
+      } else if (i.copied && !i.sent && !canMove && (hit || found.unsure.has(i))) {
+        res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'refused', notSure: true, error: notToldError(o.what), copied: { uid: null } });
       }
     }
     if (src) await openBox(c, o.from);
@@ -481,8 +488,9 @@ export async function moveMails<T extends MoveItem>(
     const dest = await openBox(c, o.to, true);
     if (!dest) return { hits: out, unsure: new Set() };
     res.destUv = Number(dest.uidValidity);
-    const marked = items.filter((i) => i.sent?.next != null && i.sent.uv === res.destUv);
-    const next = marked.reduce((n, i) => Math.min(n, i.sent!.next!), Infinity);
+    const markOf = (i: I): Mark | undefined => i.sent ?? i.copied;
+    const marked = items.filter((i) => markOf(i)?.next != null && markOf(i)!.uv === res.destUv);
+    const next = marked.reduce((n, i) => Math.min(n, markOf(i)!.next!), Infinity);
     const behind = await findMails(c, marked, next);
     for (const [i, hit] of behind.hits) out.set(i, hit);
     const used = new Set([...out.values()].map((v) => v.uid));

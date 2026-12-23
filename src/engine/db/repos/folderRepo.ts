@@ -296,6 +296,15 @@ export class FolderRepo {
     tx();
   }
 
+  /** Several folders get another path. One can get a path that another one of them leaves. */
+  setPaths(list: readonly { id: FolderId; path: string }[], delimiter: string | null): void {
+    const upd = this.db.prepare('UPDATE folder SET path = ?, name = ? WHERE id = ?');
+    this.db.transaction(() => {
+      for (const f of list) upd.run(`\0${f.id}`, '', f.id);
+      for (const f of list) upd.run(f.path, delimiter ? f.path.split(delimiter).pop()! : f.path, f.id);
+    })();
+  }
+
   /** A folder that exists on this PC only so far (its create waits in the offline queue). */
   insertLocal(
     accountId: string,

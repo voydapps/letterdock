@@ -30,7 +30,7 @@ import { UnreadBadge, debugUnreadOverride, type BadgeWindowLike } from './unread
 import { HiconOverlay, loadNativeOverlay } from './taskbarOverlay';
 import { badgeStripPath, badgeStripsDir, stripCropRect } from './badgeStrips';
 import { QUIT_BUTTONS } from './quitGuard';
-import { QuitFlow } from './quitFlow';
+import { exitSoon, QuitFlow } from './quitFlow';
 import { relayUndoToMain } from './undoRelay';
 import { APP_NAME, readEnv, resolveAppUserModelId } from './buildConfig';
 import { createComposeWindow } from './composeWindow';
@@ -234,7 +234,7 @@ async function boot(): Promise<void> {
       tray.setClosing(true);
       for (const w of windows()) if (!w.isDestroyed()) w.hide();
     },
-    shutdownEngine: () => engine.shutdown(10_000),
+    shutdownEngine: (limitMs) => engine.shutdown(limitMs),
     dispose: () => {
       badge.dispose();
       tray.destroy();
@@ -716,7 +716,18 @@ async function boot(): Promise<void> {
     app.quit();
   });
   updater.start();
+  let exiting = false;
   app.on('before-quit', (e) => {
+    if (quitFlow.done && !exiting) {
+      exiting = true;
+      exitSoon({
+        exit: () => {
+          log.flush();
+          setTimeout(() => app.exit(0), 100);
+        },
+        warn: (m) => log.warn(m),
+      });
+    }
     if (quitFlow.done || sessionEnding) return;
     e.preventDefault();
     void quitFlow.run('quit').then((ok) => {

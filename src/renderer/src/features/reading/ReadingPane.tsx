@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { AppError, MessageBody, MessageHeader } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
 import { Banner, Button, Dialog, Skeleton } from '../../components/ui';
@@ -27,9 +27,10 @@ type BodyState =
   | { status: 'error'; error: AppError }
   | { status: 'ready'; body: MessageBody };
 
-export function ReadingPane() {
+// The pane reads only what it shows: a change to another row of the list, or a window being resized, does not
+// draw the open mail again.
+export const ReadingPane = memo(function ReadingPane() {
   const selectedIds = useList((s) => s.selectedIds);
-  const items = useList((s) => s.items);
   // While rows are ticked the pane keeps showing what it showed; the list's bar says what is ticked.
   const boxMode = useList((s) => s.boxMode);
   const heldId = useList((s) => s.heldId);
@@ -39,12 +40,13 @@ export function ReadingPane() {
   const mode = useUi((s) => s.mode);
   const readerOpen = useUi((s) => s.readerOpen);
 
-  const header = openId !== null ? items.find((m) => m.id === openId) : undefined;
+  const header = useList((s) => (openId === null ? undefined : s.items.find((m) => m.id === openId)));
+  const items = useList((s) => (several ? s.items : null));
   const search = useList((s) => s.search !== null);
   const groupSetting = useApp((s) => !!s.settings?.groupConversations);
 
   let content;
-  if (several) content = <MultiCard ids={selectedIds} items={items} />;
+  if (items) content = <MultiCard ids={selectedIds} items={items} />;
   else if (openId === null || !header) {
     content = (
       <div className="empty" style={{ height: '100%' }}>
@@ -77,7 +79,7 @@ export function ReadingPane() {
       {content}
     </main>
   );
-}
+});
 
 /** A search result with "Show conversation (N)" under the subject (DESIGN-SPEC 3.10.5). */
 function SearchMessage({ header }: { header: MessageHeader }) {

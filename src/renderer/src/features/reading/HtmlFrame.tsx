@@ -178,6 +178,10 @@ export function HtmlFrame({
       // width of the pane or window. The column stays centred, so the left and right margins stay equal.
       const growCol = frame.closest('.rin') as HTMLElement | null;
       const growRoot = frame.closest('.rbody') as HTMLElement | null;
+      // What the last measure was based on: the observer also reports sizes that measure() set itself.
+      const sizes = () =>
+        [wrap?.clientWidth, growRoot?.clientWidth, docEl.scrollWidth, docEl.scrollHeight, doc.body?.offsetWidth, doc.body?.offsetHeight].join(' ');
+      let measured = '';
       const measure = () => {
         // Judge the message at the readable column width every time (the grown size must not feed the decision,
         // or it would flip back and forth), so a pane that gets wider or narrower is measured fresh.
@@ -199,6 +203,7 @@ export function HtmlFrame({
         const h = Math.max(docEl.scrollHeight, body?.scrollHeight ?? 0);
         frame.style.height = `${Math.max(MIN_FRAME_HEIGHT, Math.ceil(h))}px`;
         syncBar();
+        measured = sizes();
       };
       measureNow = measure;
       for (const idx of openQuotes.current) {
@@ -222,7 +227,9 @@ export function HtmlFrame({
       };
       measure();
       ro?.disconnect();
-      ro = new ResizeObserver(measure);
+      ro = new ResizeObserver(() => {
+        if (sizes() !== measured) measure();
+      });
       ro.observe(doc.documentElement);
       if (doc.body) ro.observe(doc.body);
       // The pane width changes the wrapper, not the (fixed width) frame: measure again then.

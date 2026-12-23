@@ -2298,3 +2298,80 @@ describe('what the user put on a mail that has to be read from the server again'
     expect([flagList('P', 'One'), local('P')]).toEqual([['\\Answered', '\\Flagged', '\\Seen'], [1, 1, 1, 5, null]]);
   });
 });
+
+describe('a server that gives a folder a new UIDVALIDITY every time it is opened', () => {
+  /** From now on, for INBOX. */
+  function alwaysNew(): void {
+    for (const name of ['SELECT', 'EXAMINE']) {
+      const open = server!.raw.getCommandHandler(name);
+      if (!open) throw new Error(name);
+      server!.raw.setCommandHandler(name, (conn, parsed, data, callback) => {
+        if ((parsed as { attributes?: { value?: unknown }[] }).attributes?.[0]?.value === 'INBOX') server!.mailbox('INBOX').uidvalidity++;
+        return open(conn, parsed, data, callback);
+      });
+    }
+  }
+  const all = () => [...on('INBOX'), ...on('Trash')].sort();
+  const failed = () => h!.eventsOfType('action:failed').map((e) => e.error.message);
+  /** The move is over, and a change of another folder was not held up. */
+  async function over(): Promise<void> {
+    await act([idOf('Archive', 'Other')], { type: 'markRead', read: true });
+    for (let i = 0; i < 4 && count() > 0; i++) await h!.engine.actions.flush(acc);
+    expect(count()).toBe(0);
+    expect(flagsOn('Archive', 'Other')).toContain('\\Seen');
+  }
+
+  for (const lack of [[], ['UIDPLUS'], ['MOVE'], ['MOVE', 'UIDPLUS']]) {
+    const plugins = DEFAULT_PLUGINS.filter((p) => !lack.includes(p));
+    const send = lack.includes('MOVE') ? 'UID COPY' : 'UID MOVE';
+    const start = async () => {
+      await boot({ inbox: [mail('One'), mail('Two'), mail('Stays')], folders: { Archive: [mail('Other')] }, plugins });
+      alwaysNew();
+    };
+    describe(lack.length > 0 ? `without ${lack.join(' and ')}` : 'with MOVE and UIDPLUS', () => {
+      it('a move is done', async () => {
+        await start();
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        await over();
+        expect([on('INBOX'), on('Trash')]).toEqual([['Stays'], ['One', 'Two']]);
+        expect(failed()).toEqual([]);
+      });
+
+      it('the answer to a move was lost: it ends, and no mail is lost', async () => {
+        await start();
+        server!.loseAnswers([send]);
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        await waitFor('connected again', () => state() === 'online');
+        await over();
+        expect(on('Trash')).toEqual(['One', 'Two']);
+        // Without MOVE only the copies were made. The first ones stay, and the user is told.
+        expect(on('INBOX')).toEqual(lack.includes('MOVE') ? ['One', 'Stays', 'Two'] : ['Stays']);
+        expect(failed()).toHaveLength(lack.includes('MOVE') ? 1 : 0);
+      });
+
+      it('the connection broke before the move: it ends, no mail is lost, and the user is told', async () => {
+        await start();
+        let broke = false;
+        server!.rejectNext([send], {
+          before: () => {
+            broke = true;
+            server!.dropConnections();
+          },
+        });
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        await waitFor('disconnected', () => broke);
+        await waitFor('connected again', () => state() === 'online');
+        await over();
+        expect(all()).toEqual(['One', 'Stays', 'Two']);
+        expect(on('Trash')).toEqual([]);
+        expect(failed()).toEqual([expect.stringContaining('could not tell for sure')]);
+        // They are shown again, and a new try works.
+        await sync('INBOX');
+        await waitFor('shown', () => here('INBOX').length === 3);
+        await act([idOf('INBOX', 'One')], { type: 'delete' });
+        await over();
+        expect(on('Trash')).toEqual(['One']);
+      });
+    });
+  }
+});

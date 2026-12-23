@@ -37,7 +37,7 @@ import { fetchMails } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
 import { askGapCheck, wantMail } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
-import { locate, moveMails, notToldError, refusal, type MailId, type Mark, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
+import { locate, moveMails, notToldError, refusal, whenRenumbered, type MailId, type Mark, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
 import {
   isFolderOp,
   PendingQueue,
@@ -1883,38 +1883,41 @@ export class ActionService implements PendingOpsApi {
     try {
       res = await this.withRetry(() =>
         this.sessions.get(accountId).run('user', (c) =>
-          moveMails<Item>(c, {
-            from,
-            fromUv: p.srcUv,
-            to,
-            what: 'move',
-            log: this.ctx.log,
-            items: ops.map((op) => ({
-              op,
-              accountId,
-              mid: op.p.mid,
-              key: op.p.key,
-              date: op.p.date,
-              size: op.p.size,
-              subject: this.rowOf(op.p)?.subject,
-              uid: op.p.origUid,
-              sent: op.p.sent,
-              copied: copyOf(op),
-              // A clean-up never moves flagged mail, and the flag may have been set on another device since. But
-              // when its folder is about to be deleted, Trash is the safe place.
-              holdFlagged: op.p.logId !== undefined && op.p.srcPath === undefined,
-              // The user wants it somewhere else by now: only find out what became of the first try.
-              onlyLook: op.p.srcPath === undefined && this.queue.behind(op) !== undefined && this.queue.behind(op)!.p.logId === undefined,
-            })),
-            beforeSend: (mark, items) =>
-              this.queue.atomic(() => {
-                for (const { op } of items) {
-                  this.showCopy(op.p);
-                  op.p = { ...op.p, sent: mark };
-                  this.queue.persistPayload(op);
-                }
-              }),
-          }),
+          whenRenumbered((again) =>
+            moveMails<Item>(c, {
+              again,
+              from,
+              fromUv: p.srcUv,
+              to,
+              what: 'move',
+              log: this.ctx.log,
+              items: ops.map((op) => ({
+                op,
+                accountId,
+                mid: op.p.mid,
+                key: op.p.key,
+                date: op.p.date,
+                size: op.p.size,
+                subject: this.rowOf(op.p)?.subject,
+                uid: op.p.origUid,
+                sent: op.p.sent,
+                copied: copyOf(op),
+                // A clean-up never moves flagged mail, and the flag may have been set on another device since. But
+                // when its folder is about to be deleted, Trash is the safe place.
+                holdFlagged: op.p.logId !== undefined && op.p.srcPath === undefined,
+                // The user wants it somewhere else by now: only find out what became of the first try.
+                onlyLook: op.p.srcPath === undefined && this.queue.behind(op) !== undefined && this.queue.behind(op)!.p.logId === undefined,
+              })),
+              beforeSend: (mark, items) =>
+                this.queue.atomic(() => {
+                  for (const { op } of items) {
+                    this.showCopy(op.p);
+                    op.p = { ...op.p, sent: mark };
+                    this.queue.persistPayload(op);
+                  }
+                }),
+            }),
+          ),
         ),
       );
     } catch (e) {

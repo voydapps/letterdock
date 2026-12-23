@@ -98,6 +98,22 @@ export function refusal(c: ImapFlow, what: string, f: CommandFailure | undefined
 export const notToldError = (what: string): AppError =>
   new AppException('SERVER_REJECTED', `The ${what} was not done, because Letterdock could not tell for sure which message on the server it is.`, { retryable: false }).appError;
 
+/** The source folder was built anew while we looked in the target: the numbers are of other mail now. Begin again. */
+class Renumbered extends Error {}
+/** After so many times it is not a rebuilt folder, but a server that gives new numbers at every open. */
+const MAX_RENUMBERED = 3;
+
+/** Runs `moveMails` again, at once and on the same connection, as long as the source folder gets new numbers. */
+export async function whenRenumbered<R>(move: (again: number) => Promise<R>): Promise<R> {
+  for (let again = 0; ; again++) {
+    try {
+      return await move(again);
+    } catch (e) {
+      if (!(e instanceof Renumbered)) throw e;
+    }
+  }
+}
+
 /** SEARCH; no answer is an error, never "nothing found". */
 async function search(c: ImapFlow, q: Parameters<ImapFlow['search']>[0]): Promise<number[]> {
   clearCommandFailure(c);
@@ -340,6 +356,8 @@ export async function locate<T extends MailId & { uid: number | null }>(
 /**
  * Move mails from one folder to another and say for each one what happened. `beforeSend` is called with the
  * numbers of the target right before a command goes out that can move `items`; it must be stored safely then.
+ * Call it in `whenRenumbered`. `again`: how often it had to begin again. After MAX_RENUMBERED times what is left stays
+ * where it is.
  */
 export async function moveMails<T extends MoveItem>(
   c: ImapFlow,
@@ -350,6 +368,7 @@ export async function moveMails<T extends MoveItem>(
     items: readonly T[];
     what: string;
     log?: Logger;
+    again: number;
     beforeSend(mark: Mark, items: readonly T[]): void;
   },
 ): Promise<MoveResult<T>> {
@@ -385,13 +404,13 @@ export async function moveMails<T extends MoveItem>(
         res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'refused', notSure: true, error: notToldError(o.what), copied: { uid: null } });
       }
     }
-    if (src) await backToSource();
+    if (src && !(await backToSource(twice, (i) => found.hits.get(i)!.uid))) return res;
     // A flag that was set since the copy was made is only on the first one: that one stays, and so does the copy.
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
     const rest = twice.filter((i) => !flagged.has(i));
     if (rest.length > 0) {
-      await bringFlags(rest, (i) => found.hits.get(i)!.uid);
+      if (!(await bringFlags(rest, (i) => found.hits.get(i)!.uid))) return res;
       await remove(rest, (i) => found.hits.get(i)!.uid);
     }
   }
@@ -453,6 +472,23 @@ export async function moveMails<T extends MoveItem>(
     return res;
   }
 
+  /**
+   * After a look in the target, when there is still something to do in the source. The numbers in `at` must still be of
+   * the same mail: else begin again. False: that did not help, and everything has its result. `copied`: these are in
+   * the target, and are to be deleted here.
+   */
+  async function backToSource(copied: readonly T[] = [], copyOf: (i: T) => number | null = () => null): Promise<boolean> {
+    if (copied.length + open().length === 0) return true;
+    const box = await openBox(c, o.from);
+    // (Object.is: a server that gives no UIDVALIDITY.)
+    if (box && Object.is(Number(box.uidValidity), here.uv)) return true;
+    if (o.again < MAX_RENUMBERED) throw new Renumbered();
+    const error = notToldError(o.what);
+    for (const i of open()) res.of.set(i, { is: 'home', uid: null, why: 'refused', notSure: true, error });
+    for (const i of copied) res.of.set(i, { is: 'home', uid: null, why: 'refused', error, copied: { uid: copyOf(i) } });
+    return false;
+  }
+
   /** Mail in the source folder that must stay there because it is flagged on the server. */
   async function flaggedOf(items: readonly T[]): Promise<Set<T>> {
     const hold = items.filter((i) => i.holdFlagged);
@@ -463,15 +499,11 @@ export async function moveMails<T extends MoveItem>(
     return new Set(hold.filter((i) => uids.has(at.get(i)!)));
   }
 
-  /** After a look in the target. The numbers in `at` must still be of the same mail: else begin again. */
-  async function backToSource(): Promise<void> {
-    const box = await openBox(c, o.from);
-    // (Object.is: a server that gives no UIDVALIDITY.)
-    if (!box || !Object.is(Number(box.uidValidity), here.uv)) throw lost();
-  }
-
-  /** The first mail goes, and the copy was made before: a star and the like that changed since is only on the first. */
-  async function bringFlags(items: readonly T[], copyOf: (i: T) => number): Promise<void> {
+  /**
+   * The first mail goes, and the copy was made before: a star and the like that changed since is only on the first.
+   * False: see `backToSource`.
+   */
+  async function bringFlags(items: readonly T[], copyOf: (i: T) => number): Promise<boolean> {
     const flagsAt = async (uids: number[]): Promise<Map<number, Set<string>>> => {
       const out = new Map<number, Set<string>>();
       for (const part of chunk(uids, BATCH)) {
@@ -481,7 +513,7 @@ export async function moveMails<T extends MoveItem>(
       return out;
     };
     const first = await flagsAt(items.map((i) => at.get(i)!));
-    if (!(await openBox(c, o.to))) return backToSource();
+    if (!(await openBox(c, o.to))) return backToSource(items, copyOf);
     const copies = await flagsAt(items.map(copyOf));
     for (const flag of ['\\Flagged', '\\Seen', '\\Answered', '$Forwarded']) {
       const differ = (has: boolean): number[] =>
@@ -490,7 +522,7 @@ export async function moveMails<T extends MoveItem>(
       for (const part of chunk(differ(false), BATCH)) await c.messageFlagsRemove(toSequenceSet(part), [flag], { uid: true });
     }
     if (!c.usable) throw lost();
-    await backToSource();
+    return backToSource(items, copyOf);
   }
 
   function no(i: T, e: AppException): MoveOutcome {
@@ -562,7 +594,6 @@ export async function moveMails<T extends MoveItem>(
     const looked = new Map<T, number>();
     if (untold.length > 0) {
       for (const [k, hit] of (await inTarget(untold.map((i) => ({ ...i, sent: mark, item: i })))).hits) if (hit.sameSize) looked.set(k.item, hit.uid);
-      await backToSource();
     }
     for (const i of items) {
       const [uid, copy] = [at.get(i)!, copyOf(i) ?? looked.get(i) ?? null];

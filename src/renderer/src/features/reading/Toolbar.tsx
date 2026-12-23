@@ -160,102 +160,104 @@ export function Toolbar({
     </button>
   );
   return (
-    <div className="rtool" role="toolbar" aria-label="Message actions" style={{ overflow: 'hidden' }} onKeyDown={toolbarKeys}>
-      {isDraft ? (
-        <button type="button" className="tbtn" onClick={() => editDraft(header.id)}>
-          <Icon name="pencil" size={20} />
-          <span className="lbl">Edit draft</span>
+    <div className="rtool" role="toolbar" aria-label="Message actions" onKeyDown={toolbarKeys}>
+      <div className={isDraft ? 'rtool-in draft' : 'rtool-in'}>
+        {isDraft ? (
+          <button type="button" className="tbtn" onClick={() => editDraft(header.id)}>
+            <Icon name="pencil" size={20} />
+            <span className="lbl keep">Edit draft</span>
+          </button>
+        ) : null}
+        <DeleteButton name="Delete" disabled={gone} onClick={() => deleteMessages([header.id])} />
+        <button
+          type="button"
+          className="tbtn ico"
+          title="Archive (E)"
+          aria-label="Archive"
+          disabled={gone}
+          onClick={() => void applyToMessages([header.id], { type: 'archive' })}
+        >
+          <Icon name="archive" size={20} />
         </button>
-      ) : null}
-      <DeleteButton name="Delete" disabled={gone} onClick={() => deleteMessages([header.id])} />
-      <button
-        type="button"
-        className="tbtn ico"
-        title="Archive (E)"
-        aria-label="Archive"
-        disabled={gone}
-        onClick={() => void applyToMessages([header.id], { type: 'archive' })}
-      >
-        <Icon name="archive" size={20} />
-      </button>
-      <span className="tsep" />
-      <button type="button" className="tbtn" title="Reply (Ctrl+R)" onClick={() => composeFrom('reply', header.id)}>
-        <Icon name="reply" size={20} />
-        <span className="lbl">Reply</span>
-      </button>
-      <button
-        type="button"
-        className="tbtn"
-        onClick={() => composeFrom('replyAll', header.id)}
-        aria-label="Reply all"
-        title="Reply all (Ctrl+Shift+R)"
-      >
-        <Icon name="replyall" size={20} />
-        <span className="lbl">Reply all</span>
-      </button>
-      <button type="button" className="tbtn" title="Forward (Ctrl+F)" onClick={() => composeFrom('forward', header.id)}>
-        <Icon name="fwd" size={20} />
-        <span className="lbl">Forward</span>
-      </button>
-      {windowMode ? (
-        <>
-          <span className="tsep" />
-          <button type="button" className="tbtn ico" title="Print (Ctrl+P)" aria-label="Print" onClick={print}>
-            <Icon name="print" size={20} />
-          </button>
-          {moreButton}
-        </>
-      ) : (
-        <>
-          <span className="tsep fold" />
-          <button
-            type="button"
-            className="tbtn fold"
-            title="Move to... (Ctrl+Shift+M)"
-            onClick={() => useUi.getState().set({ moveDialog: [header.id] })}
-          >
-            <Icon name="folder" size={20} />
-            <span className="lbl">Move</span>
-            <Icon name="chev-d" />
-          </button>
-          {snoozeable ? (
+        <span className="tsep" />
+        <button type="button" className="tbtn" title="Reply (Ctrl+R)" onClick={() => composeFrom('reply', header.id)}>
+          <Icon name="reply" size={20} />
+          <span className="lbl">Reply</span>
+        </button>
+        <button
+          type="button"
+          className="tbtn"
+          onClick={() => composeFrom('replyAll', header.id)}
+          aria-label="Reply all"
+          title="Reply all (Ctrl+Shift+R)"
+        >
+          <Icon name="replyall" size={20} />
+          <span className="lbl">Reply all</span>
+        </button>
+        <button type="button" className="tbtn" title="Forward (Ctrl+F)" onClick={() => composeFrom('forward', header.id)}>
+          <Icon name="fwd" size={20} />
+          <span className="lbl">Forward</span>
+        </button>
+        {windowMode ? (
+          <>
+            <span className="tsep" />
+            <button type="button" className="tbtn ico" title="Print (Ctrl+P)" aria-label="Print" onClick={print}>
+              <Icon name="print" size={20} />
+            </button>
+            {moreButton}
+          </>
+        ) : (
+          <>
+            <span className="tsep fold" />
+            <button
+              type="button"
+              className="tbtn fold"
+              title="Move to... (Ctrl+Shift+M)"
+              onClick={() => useUi.getState().set({ moveDialog: [header.id] })}
+            >
+              <Icon name="folder" size={20} />
+              <span className="lbl">Move</span>
+              <Icon name="chev-d" />
+            </button>
+            {snoozeable ? (
+              <button
+                type="button"
+                className="tbtn ico fold"
+                title="Snooze (H)"
+                aria-label="Snooze"
+                aria-haspopup="menu"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  openSnoozeMenu([header.id], r.left, r.bottom + 2, header.snoozedUntil !== undefined);
+                }}
+              >
+                <Icon name="alarm" size={20} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className={`tbtn ico fold ${header.flagged ? 'flagged' : ''}`}
+              title={header.flagged ? 'Unflag' : 'Flag'}
+              aria-label={header.flagged ? 'Unflag' : 'Flag'}
+              aria-pressed={header.flagged}
+              onClick={() => void applyToMessages([header.id], { type: 'flag', flagged: !header.flagged })}
+            >
+              <Icon name="flag" size={20} filled={header.flagged} />
+            </button>
             <button
               type="button"
               className="tbtn ico fold"
-              title="Snooze (H)"
-              aria-label="Snooze"
-              aria-haspopup="menu"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                openSnoozeMenu([header.id], r.left, r.bottom + 2, header.snoozedUntil !== undefined);
-              }}
+              title={header.seen ? 'Mark as unread' : 'Mark as read'}
+              aria-label={header.seen ? 'Mark as unread' : 'Mark as read'}
+              onClick={() => void applyToMessages([header.id], { type: 'markRead', read: !header.seen })}
             >
-              <Icon name="alarm" size={20} />
+              <Icon name={readIcon} size={20} />
             </button>
-          ) : null}
-          <button
-            type="button"
-            className={`tbtn ico fold ${header.flagged ? 'flagged' : ''}`}
-            title={header.flagged ? 'Unflag' : 'Flag'}
-            aria-label={header.flagged ? 'Unflag' : 'Flag'}
-            aria-pressed={header.flagged}
-            onClick={() => void applyToMessages([header.id], { type: 'flag', flagged: !header.flagged })}
-          >
-            <Icon name="flag" size={20} filled={header.flagged} />
-          </button>
-          <button
-            type="button"
-            className="tbtn ico fold"
-            title={header.seen ? 'Mark as unread' : 'Mark as read'}
-            aria-label={header.seen ? 'Mark as unread' : 'Mark as read'}
-            onClick={() => void applyToMessages([header.id], { type: 'markRead', read: !header.seen })}
-          >
-            <Icon name={readIcon} size={20} />
-          </button>
-          <span style={{ marginLeft: 'auto' }} />
-          {moreButton}
-        </>
-      )}
+            <span style={{ marginLeft: 'auto' }} />
+            {moreButton}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -295,26 +297,28 @@ function FileToolbar({ file, onSource, onPrint }: { file: FileMode; onSource: ()
       },
     ]);
   return (
-    <div className="rtool" role="toolbar" aria-label="Message actions" style={{ overflow: 'hidden' }}>
-      <button type="button" className="tbtn" aria-label="Reply" title={tip ?? 'Reply (Ctrl+R)'} disabled={!hasAccount} onClick={go('reply')}>
-        <Icon name="reply" size={20} />
-        <span className="lbl">Reply</span>
-      </button>
-      <button type="button" className="tbtn" aria-label="Reply all" title={tip ?? 'Reply all (Ctrl+Shift+R)'} disabled={!hasAccount} onClick={go('replyAll')}>
-        <Icon name="replyall" size={20} />
-        <span className="lbl">Reply all</span>
-      </button>
-      <button type="button" className="tbtn" aria-label="Forward" title={tip ?? 'Forward (Ctrl+F)'} disabled={!hasAccount} onClick={go('forward')}>
-        <Icon name="fwd" size={20} />
-        <span className="lbl">Forward</span>
-      </button>
-      <span className="tsep" />
-      <button type="button" className="tbtn ico" title="Print (Ctrl+P)" aria-label="Print" onClick={onPrint}>
-        <Icon name="print" size={20} />
-      </button>
-      <button type="button" className="tbtn ico" title="More" aria-label="More actions" aria-haspopup="menu" onClick={(e) => more(e.currentTarget)}>
-        <Icon name="more" size={20} />
-      </button>
+    <div className="rtool" role="toolbar" aria-label="Message actions">
+      <div className="rtool-in">
+        <button type="button" className="tbtn" aria-label="Reply" title={tip ?? 'Reply (Ctrl+R)'} disabled={!hasAccount} onClick={go('reply')}>
+          <Icon name="reply" size={20} />
+          <span className="lbl">Reply</span>
+        </button>
+        <button type="button" className="tbtn" aria-label="Reply all" title={tip ?? 'Reply all (Ctrl+Shift+R)'} disabled={!hasAccount} onClick={go('replyAll')}>
+          <Icon name="replyall" size={20} />
+          <span className="lbl">Reply all</span>
+        </button>
+        <button type="button" className="tbtn" aria-label="Forward" title={tip ?? 'Forward (Ctrl+F)'} disabled={!hasAccount} onClick={go('forward')}>
+          <Icon name="fwd" size={20} />
+          <span className="lbl">Forward</span>
+        </button>
+        <span className="tsep" />
+        <button type="button" className="tbtn ico" title="Print (Ctrl+P)" aria-label="Print" onClick={onPrint}>
+          <Icon name="print" size={20} />
+        </button>
+        <button type="button" className="tbtn ico" title="More" aria-label="More actions" aria-haspopup="menu" onClick={(e) => more(e.currentTarget)}>
+          <Icon name="more" size={20} />
+        </button>
+      </div>
     </div>
   );
 }

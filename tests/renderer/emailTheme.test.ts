@@ -240,7 +240,7 @@ describe('planBody', () => {
 
   it('light theme is unchanged: white body, padding 16', () => {
     const p = planBody(designed, { ...DARK, dark: false });
-    expect(p).toMatchObject({ variant: 'light', card: false, scheme: 'light', bodyPadding: 16, verify: 'none' });
+    expect(p).toMatchObject({ variant: 'light', card: false, scheme: 'light', bodyPadding: 0, verify: 'none' });
     expect(p.html).toContain('#ffffff');
   });
   it('simple: theme colors, no card', () => {

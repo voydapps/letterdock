@@ -4,11 +4,11 @@ import { Icon } from '../../components/Icon';
 import { useList } from '../../store/list';
 
 /** Below this width Move, Snooze, Flag and Read live in "More" (the CSS hides their buttons). */
-export const TOOLBAR_FOLDS_BELOW = 520;
+export const TOOLBAR_FOLDS_BELOW = 480;
 
 /** True when the toolbar of this button is too narrow to show the folded buttons. */
 export function toolbarFolded(el: Element): boolean {
-  const w = el.closest<HTMLElement>('.rtool')?.clientWidth ?? 0;
+  const w = el.closest<HTMLElement>('.rtool-in')?.clientWidth ?? 0;
   return w > 0 && w < TOOLBAR_FOLDS_BELOW;
 }
 

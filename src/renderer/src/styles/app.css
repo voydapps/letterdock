@@ -1431,14 +1431,32 @@ mark {
 }
 
 /* ---------- reading ---------- */
+/* The toolbar lines up with the mail (DESIGN-SPEC 0.9 C): the same side padding, the same room for a scroll bar
+   (.rbody below) and the same centred 760px column, so a scroll bar or a wide mail never moves a button. */
 .rtool {
-  height: 44px;
+  height: 48px;
   flex: none;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+}
+.rtool-in {
+  width: 100%;
+  max-width: 760px;
+  height: 100%;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border);
+  container: rtool / inline-size;
+}
+/* The first button's icon sits on the left edge of the subject; a last icon button reaches the right edge. */
+.rtool-in > .tbtn:first-child {
+  margin-left: -10px;
+}
+.rtool-in > .tbtn.ico:last-child {
+  margin-right: -6px;
 }
 .tbtn {
   height: 32px;
@@ -1477,6 +1495,15 @@ mark {
   --rbody-pb: 32px;
   padding: 20px 24px var(--rbody-pb);
   min-height: 0;
+  scrollbar-gutter: stable both-edges;
+}
+/* A narrow reading pane or window. */
+@container (max-width: 599px) {
+  .rtool,
+  .rbody {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
 }
 .rin {
   max-width: 760px;
@@ -1523,6 +1550,21 @@ mark {
   text-align: right;
   line-height: 16px;
   flex: none;
+}
+/* Narrow: the date gets its own line, so the name and address are not squeezed. */
+@container (max-width: 479px) {
+  .rhead {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .rhead .who {
+    flex-basis: calc(100% - 52px);
+  }
+  .rhead .dt {
+    flex-basis: 100%;
+    padding-left: 52px;
+    text-align: left;
+  }
 }
 .rdetails {
   margin-top: 6px;
@@ -1649,7 +1691,6 @@ mark {
   border: 0;
   display: block;
   background: #fff;
-  border-radius: 8px;
   color-scheme: light;
 }
 /* The viewer focuses the message body box (.mbody) by code when a window opens, so the arrow keys
@@ -1672,7 +1713,6 @@ mark {
 /* Dark theme: Simple mail and the dark transform sit on the pane itself (DESIGN-SPEC 3.6.1). */
 .mbody iframe.themed {
   background: transparent;
-  border-radius: 0;
   color-scheme: dark;
 }
 /* Original colors on a light "paper" card. The frame has no min-height; the card wraps it. */
@@ -1682,9 +1722,6 @@ mark {
   border-radius: 8px;
   overflow: hidden;
   margin: 0 0 16px;
-}
-.mcard iframe {
-  border-radius: 0;
 }
 .mtoggle {
   display: flex;
@@ -3017,19 +3054,24 @@ kbd {
   }
 }
 
-/* Delete keeps its word at every width. */
-@container (max-width: 699px) {
+/* Folding, by the width of the button row. Delete (and "Edit draft") keep their words at every width. */
+@container rtool (max-width: 759px) {
+  .rtool .back .lbl {
+    display: none;
+  }
+}
+@container rtool (max-width: 739px) {
+  .rtool-in.draft .lbl:not(.keep) {
+    display: none;
+  }
+}
+@container rtool (max-width: 629px) {
   .rtool .lbl:not(.keep) {
     display: none;
   }
 }
-@container (max-width: 719px) {
-  .vwin .rtool .lbl:not(.keep) {
-    display: none;
-  }
-}
 /* Narrow: Move, Snooze, Flag and Read are in "More". */
-@container (max-width: 519px) {
+@container rtool (max-width: 479px) {
   .rtool .fold {
     display: none;
   }

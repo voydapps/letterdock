@@ -379,93 +379,95 @@ export function ConversationView({
 
   return (
     <>
-      <div className="rtool" role="toolbar" aria-label="Conversation actions" style={{ overflow: 'hidden' }} onKeyDown={toolbarKeys}>
-        {onBack ? (
-          <button type="button" className="tbtn" onClick={onBack}>
-            <Icon name="back" size={20} />
-            <span className="lbl">Back to message</span>
+      <div className="rtool" role="toolbar" aria-label="Conversation actions" onKeyDown={toolbarKeys}>
+        <div className="rtool-in">
+          {onBack ? (
+            <button type="button" className="tbtn back" title="Back to message" aria-label="Back to message" onClick={onBack}>
+              <Icon name="back" size={20} />
+              <span className="lbl">Back to message</span>
+            </button>
+          ) : null}
+          {row ? (
+            <>
+              <DeleteButton name="Delete conversation" disabled={gone} onClick={() => deleteMessages([row.id])} />
+              <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
+                <Icon name="archive" size={20} />
+              </button>
+              <span className="tsep" />
+            </>
+          ) : null}
+          <button type="button" className="tbtn" title="Reply (Ctrl+R)" disabled={!data} onClick={() => reply('reply')}>
+            <Icon name="reply" size={20} />
+            <span className="lbl">Reply</span>
           </button>
-        ) : null}
-        {row ? (
-          <>
-            <DeleteButton name="Delete conversation" disabled={gone} onClick={() => deleteMessages([row.id])} />
-            <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
-              <Icon name="archive" size={20} />
-            </button>
-            <span className="tsep" />
-          </>
-        ) : null}
-        <button type="button" className="tbtn" title="Reply (Ctrl+R)" disabled={!data} onClick={() => reply('reply')}>
-          <Icon name="reply" size={20} />
-          <span className="lbl">Reply</span>
-        </button>
-        <button type="button" className="tbtn" title="Reply all (Ctrl+Shift+R)" aria-label="Reply all" disabled={!data} onClick={() => reply('replyAll')}>
-          <Icon name="replyall" size={20} />
-          <span className="lbl">Reply all</span>
-        </button>
-        <button type="button" className="tbtn" title="Forward (Ctrl+F)" disabled={!data} onClick={() => reply('forward')}>
-          <Icon name="fwd" size={20} />
-          <span className="lbl">Forward</span>
-        </button>
-        {row ? (
-          <>
-            <span className="tsep fold" />
-            <button type="button" className="tbtn fold" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
-              <Icon name="folder" size={20} />
-              <span className="lbl">Move</span>
-              <Icon name="chev-d" />
-            </button>
-            {canSnooze ? (
+          <button type="button" className="tbtn" title="Reply all (Ctrl+Shift+R)" aria-label="Reply all" disabled={!data} onClick={() => reply('replyAll')}>
+            <Icon name="replyall" size={20} />
+            <span className="lbl">Reply all</span>
+          </button>
+          <button type="button" className="tbtn" title="Forward (Ctrl+F)" disabled={!data} onClick={() => reply('forward')}>
+            <Icon name="fwd" size={20} />
+            <span className="lbl">Forward</span>
+          </button>
+          {row ? (
+            <>
+              <span className="tsep fold" />
+              <button type="button" className="tbtn fold" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
+                <Icon name="folder" size={20} />
+                <span className="lbl">Move</span>
+                <Icon name="chev-d" />
+              </button>
+              {canSnooze ? (
+                <button
+                  type="button"
+                  className="tbtn ico fold"
+                  title="Snooze (H)"
+                  aria-label="Snooze"
+                  aria-haspopup="menu"
+                  disabled={gone}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openSnoozeMenu([row.id], r.left, r.bottom + 2);
+                  }}
+                >
+                  <Icon name="alarm" size={20} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className={`tbtn ico fold ${flagged ? 'flagged' : ''}`}
+                title={flagged ? 'Unflag conversation' : 'Flag conversation'}
+                aria-label={flagged ? 'Unflag conversation' : 'Flag conversation'}
+                aria-pressed={flagged}
+                disabled={gone}
+                onClick={() => void applyToMessages([row.id], { type: 'flag', flagged: !flagged })}
+              >
+                <Icon name="flag" size={20} filled={flagged} />
+              </button>
               <button
                 type="button"
                 className="tbtn ico fold"
-                title="Snooze (H)"
-                aria-label="Snooze"
+                title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
+                aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
+                disabled={gone}
+                onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
+              >
+                <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
+              </button>
+              <span style={{ marginLeft: 'auto' }} />
+              <button
+                type="button"
+                className="tbtn ico"
+                title="More"
+                aria-label="More actions"
                 aria-haspopup="menu"
                 disabled={gone}
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  openSnoozeMenu([row.id], r.left, r.bottom + 2);
-                }}
+                onClick={(e) => openMenuAt(e.currentTarget, conversationMenu(row, toolbarFolded(e.currentTarget), canSnooze))}
               >
-                <Icon name="alarm" size={20} />
+                <Icon name="more" size={20} />
               </button>
-            ) : null}
-            <button
-              type="button"
-              className={`tbtn ico fold ${flagged ? 'flagged' : ''}`}
-              title={flagged ? 'Unflag conversation' : 'Flag conversation'}
-              aria-label={flagged ? 'Unflag conversation' : 'Flag conversation'}
-              aria-pressed={flagged}
-              disabled={gone}
-              onClick={() => void applyToMessages([row.id], { type: 'flag', flagged: !flagged })}
-            >
-              <Icon name="flag" size={20} filled={flagged} />
-            </button>
-            <button
-              type="button"
-              className="tbtn ico fold"
-              title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
-              aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
-              disabled={gone}
-              onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
-            >
-              <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
-            </button>
-            <span style={{ marginLeft: 'auto' }} />
-            <button
-              type="button"
-              className="tbtn ico"
-              title="More"
-              aria-label="More actions"
-              aria-haspopup="menu"
-              disabled={gone}
-              onClick={(e) => openMenuAt(e.currentTarget, conversationMenu(row, toolbarFolded(e.currentTarget), canSnooze))}
-            >
-              <Icon name="more" size={20} />
-            </button>
-          </>
-        ) : null}
+            </>
+          ) : null}
+        </div>
       </div>
       <div className="rbody conv-scroll" ref={scroller} onKeyDown={onKeyDown}>
         <div className="rin centered cstack">

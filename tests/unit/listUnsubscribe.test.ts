@@ -152,8 +152,8 @@ describe('sender check (Authentication-Results)', () => {
     no('(mx.google.com) evil.example', 'imap.gmail.com');
     yes('atlas-production.v2-mail-prod1-ir2.omega.yahoo.com', 'imap.mail.yahoo.com');
     yes('phl-mx-04.messagingengine.com', 'imap.fastmail.com');
-    yes('gmx.net', 'imap.gmx.com');
-    yes('dkim-verifier.icloud.com', 'imap.mail.me.com');
+    no('gmx.net', 'imap.gmx.com'); // not confirmed that these are always there and on top
+    no('dkim-verifier.icloud.com', 'imap.mail.me.com');
     // Any other server may add no header at all: then this one is the sender's, and its name is easy to guess.
     no('mail.example.it', 'mail.example.it');
     no('example.it', 'mail.example.it');
@@ -186,7 +186,8 @@ describe('sender check (Authentication-Results)', () => {
       'dkim=pass header.s=xheader.d=bank.it header.d=evil.example',
     ]) {
       expect(check(ar(h), 'info@bank.it'), h).not.toBe('verified');
-      expect(authClearlyFailed(ar(`${h}; dmarc=fail`), 'info@bank.it') || /open;/.test(h), h).toBe(true);
+      expect(authClearlyFailed(ar(`${h}; dmarc=fail`), 'info@bank.it'), h).toBe(true);
+      expect(check(ar(`${h}; dmarc=fail`), 'info@bank.it'), h).toBe('failed');
     }
     // An injected good result does not hide a real bad one.
     expect(authClearlyFailed(ar(`spf=fail smtp.mailfrom="${inject}"@evil.example`), 'info@bank.it')).toBe(true);

@@ -84,7 +84,7 @@ describe('style sheets that hold a "<"', () => {
       const css = [...doc.body.querySelectorAll('style')].map((s) => s.textContent).join('');
       const label = `${dark} ${override}`;
       expect(css, label).toMatch(/p\.MsoNormal,li\.MsoNormal,div\.MsoNormal\{margin:0cm;font-size:11\.0?pt/);
-      expect(css, label).not.toMatch(/<|-->|behavior/);
+      expect(css, label).not.toMatch(/<|-->|behavior|@page|page:/);
       expect(doc.querySelector('#one')!.textContent).toContain('Good morning');
     }
   });

@@ -40,7 +40,8 @@ describe('links in a message (real Chromium; skipped when it is not installed)',
       });
       await server.listen();
       base = server.resolvedUrls!.local[0]!.replace(/\/$/, '');
-    } catch {
+    } catch (e) {
+      if (process.env.CI) throw e; // on CI Chromium is installed: fail, never skip
       browser = null;
     }
   }, 60_000);
@@ -124,6 +125,19 @@ describe('links in a message (real Chromium; skipped when it is not installed)',
       expect(page.context().pages()).toHaveLength(1);
     } finally {
       await close();
+    }
+  });
+
+  it('Chromium understands the turned size conditions', async (ctx) => {
+    if (!browser) return ctx.skip();
+    const page = await browser.newPage({ viewport: { width: 600, height: 400 } });
+    try {
+      const ask = (q: string) => page.evaluate((x) => [matchMedia(x).media !== 'not all', matchMedia(x).matches], q);
+      expect(await ask('(600px>width)')).toEqual([true, false]);
+      expect(await ask('(600px>=width)')).toEqual([true, true]);
+      expect(await ask('(700px>width>=400px)')).toEqual([true, true]);
+    } finally {
+      await page.close();
     }
   });
 

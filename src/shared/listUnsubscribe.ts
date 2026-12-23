@@ -228,6 +228,16 @@ export function parseAuthResults(value: string | undefined): AuthResults {
       out.dkim.push({ verdict: v, domain });
     }
   }
+  if (suspicious) {
+    // An open quote or bracket can swallow the rest of the header. A bad result in there still counts: a sender who
+    // writes one himself only harms himself.
+    for (const m of value.matchAll(/(?:^|[\s;(")])(dkim|spf|dmarc)\s*=\s*fail\b/gi)) {
+      const method = m[1]!.toLowerCase();
+      if (method === 'spf') out.spf.push('fail');
+      else if (method === 'dmarc') out.dmarc.push('fail');
+      else out.dkim.push({ verdict: 'fail', domain: null });
+    }
+  }
   return out;
 }
 
@@ -246,23 +256,18 @@ export function authServerId(value: string): string | null {
   return id || null;
 }
 
-const GMX = ['gmx.net', 'gmx.com', 'gmx.de', 'mail.com'];
 const MICROSOFT = ['outlook.com', 'office365.com', 'microsoft.com', 'hotmail.com'];
-const ZOHO = ['zoho.com', 'zohomail.com', 'zoho.eu', 'zohomail.eu'];
-/** Names the big providers write into the header, by the owner of the account's incoming server. */
+/**
+ * Names that providers write into the header, by the owner of the account's incoming server. Only providers known to
+ * put their own header on top of every message belong here. iCloud, GMX, mail.com and Zoho are left out: not confirmed.
+ */
 const PROVIDER_AUTH_SERVERS: Record<string, string[]> = {
   'gmail.com': ['google.com'],
   'office365.com': MICROSOFT,
   'outlook.com': MICROSOFT,
-  'me.com': ['icloud.com', 'apple.com'],
   'yahoo.com': ['yahoo.com'],
   'aol.com': ['yahoo.com', 'aol.com'],
   'fastmail.com': ['messagingengine.com', 'fastmail.com'],
-  'gmx.com': GMX,
-  'gmx.net': GMX,
-  'mail.com': GMX,
-  'zoho.com': ZOHO,
-  'zoho.eu': ZOHO,
 };
 
 /** The account that received the message. */
@@ -271,8 +276,8 @@ export interface ReceivingAccount {
 }
 
 /**
- * Was this header written by the server that received the mail for this account? Only for the big providers, which
- * always put their own header on top. Any other server may add none, or only to some mail; then the topmost header is
+ * Was this header written by the server that received the mail for this account? Only for providers that always
+ * put their own header on top. Any other server may add none, or only to some mail; then the topmost header is
  * the sender's own, and the name of the server is easy to guess. Nothing in the message tells the two apart, so the
  * answer for such a server is always no.
  */

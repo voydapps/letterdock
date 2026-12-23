@@ -118,6 +118,11 @@ function cleanCss(css: string, blockRemote: boolean, asDeclarations: boolean): s
         item: csstree.ListItem<csstree.CssNode>,
         list: csstree.List<csstree.CssNode>,
       ) {
+        // Paper size and margins of the sender's own document (Word writes them) must not change our printed page.
+        if (node.type === 'Atrule' && node.name.toLowerCase() === 'page') {
+          list.remove(item);
+          return;
+        }
         if (node.type === 'Atrule' && node.name.toLowerCase() === 'import') {
           remote = true;
           list.remove(item);
@@ -128,6 +133,7 @@ function cleanCss(css: string, blockRemote: boolean, asDeclarations: boolean): s
           const text = csstree.generate(node.value).toLowerCase();
           if (
             prop === 'behavior' ||
+            prop === 'page' ||
             prop === '-moz-binding' ||
             text.includes('expression(') ||
             text.includes('javascript:')

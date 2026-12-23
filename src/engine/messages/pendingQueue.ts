@@ -391,12 +391,13 @@ export class PendingQueue {
    * still use the old name. Waiting renames are undone, newest first.
    */
   serverPath(accountId: string, path: string, delimiter: string | null): string {
-    const renames = (this.ops.get(accountId) ?? []).filter(
-      (o): o is FolderRenameOp => o.kind === 'folderRename',
-    );
+    const ops = this.folderOps(accountId);
     let cur = path;
-    for (let i = renames.length - 1; i >= 0; i--) {
-      const { fromPath, toPath } = renames[i]!.p;
+    for (let i = ops.length - 1; i >= 0; i--) {
+      const o = ops[i]!;
+      if (o.kind === 'folderCreate' && o.p.path === cur) break; // what had this name before was another folder
+      if (o.kind !== 'folderRename') continue;
+      const { fromPath, toPath } = o.p;
       if (cur === toPath) cur = fromPath;
       else if (delimiter && cur.startsWith(toPath + delimiter)) {
         cur = fromPath + cur.slice(toPath.length);

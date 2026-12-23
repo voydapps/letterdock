@@ -138,15 +138,16 @@ export class FolderService {
       );
     }
     const leaf = validateFolderName(req.newName, row.delimiter);
-    const newPath = joinPath(parentOf(row.path, row.delimiter), row.delimiter, leaf);
-    if (newPath === row.path) return this.ctx.folders.get(row.id)!;
-    if (this.ctx.folders.rowByPath(row.account_id, newPath)) {
-      throw new AppException('INVALID_INPUT', 'A folder with this name already exists.');
-    }
     await this.actions.settleRunning(row.account_id);
     const fresh = this.ctx.folders.row(req.folderId);
     if (!fresh) throw new AppException('NOT_FOUND', 'Folder not found.');
-    this.actions.folderOps.renameLocal(fresh, newPath, leaf);
+    const newPath = joinPath(parentOf(fresh.path, fresh.delimiter), fresh.delimiter, leaf);
+    if (newPath === fresh.path) return this.ctx.folders.get(fresh.id)!;
+    // (Also when only folders in it are left.)
+    if (this.actions.folderOps.takenHere(fresh.account_id, newPath, fresh.delimiter)) {
+      throw new AppException('INVALID_INPUT', 'A folder with this name already exists.');
+    }
+    this.actions.folderOps.renameLocal(fresh, newPath);
     await this.settle(row.account_id);
     const err = this.actions.folderOps.takeError(row.id);
     if (err) throw new AppException(err.code, err.message, { retryable: false });

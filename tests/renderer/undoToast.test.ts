@@ -166,9 +166,9 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 3 }]);
     answer = async () => ({ restored: [], asked: 3, gone: 3, later: 0, unsure: 0 });
     await act(async () => t.undo.undoLast());
-    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
-      "It's too late to undo this.",
-    ]);
+    expect(t.text()).toBe('0 of 3 restored. 3 are no longer in Trash.');
+    expect(t.toasts.getState().items).toEqual([]);
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
   });
 
   it('says that mail is still in Trash when that is known', async () => {
@@ -216,13 +216,17 @@ describe('one growing toast', () => {
     await t.click(t.button()!);
     await t.tick(0);
     expect(t.text()).toBe('3 messages restored.');
-    await act(async () => t.undo.undoRefused([{ undoToken: 'a-3', count: 2, maybe: 0 }]));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'a-3', count: 2, maybe: 0 }] }),
+    );
     expect(t.text()).toBe('1 of 3 restored. 2 are still in Trash.');
     expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 2 }]);
     await act(async () => t.undo.undoLast());
     expect(calls).toEqual(['a-3', 'a-3']);
     // Not one that this window took back.
-    await act(async () => t.undo.undoRefused([{ undoToken: 'x', count: 2, maybe: 0 }]));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'x', count: 2, maybe: 0 }] }),
+    );
     expect(t.text()).toBe('3 messages restored.');
   });
 
@@ -233,7 +237,7 @@ describe('one growing toast', () => {
     );
     const early = { undoToken: 'b-2', count: 2, maybe: 2 };
     answer = async (token) => {
-      if (token === 'a-3') void t.undo.undoRefused([early]);
+      if (token === 'a-3') void t.undo.undoChanged({ refused: [early] });
       return { restored: Array.from({ length: Number(token.split('-')[1]) }, (_, i) => i) };
     };
     await t.click(t.button()!);
@@ -242,7 +246,9 @@ describe('one growing toast', () => {
       '3 of 5 restored. 2 may still be where they were moved to. Please look there.',
     );
     await t.push('c-1');
-    await act(async () => t.undo.undoRefused([{ undoToken: 'a-3', count: 3, maybe: 0 }]));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'a-3', count: 3, maybe: 0 }] }),
+    );
     expect(t.text()).toBe('1 message deleted');
     expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
       '0 of 5 restored. 3 are still where they were moved to. 2 may still be where they were moved to. Please look there.',
@@ -256,16 +262,50 @@ describe('one growing toast', () => {
     await act(async () => root!.unmount());
     root = null;
     await act(async () => void (await t.undo.undoWithToken('w-1')));
-    await act(async () => t.undo.undoRefused([{ undoToken: 'w-1', count: 1, maybe: 0 }]));
+    await act(async () => t.undo.undoChanged({ refused: [{ undoToken: 'w-1', count: 1, maybe: 0 }] }));
     expect(t.toasts.getState().items).toHaveLength(1);
-    expect(t.toasts.getState().items[0]!.message).toContain('0 of 1 restored.');
+    expect(t.toasts.getState().items[0]!.message).toBe(
+      'The message was not restored. It is still where it was moved to.',
+    );
+    // A copy the server kept takes the same place.
+    await act(async () => void (await t.undo.undoWithToken('w-2')));
+    await act(async () => t.undo.undoChanged({ copies: [{ undoToken: 'w-2', count: 1 }] }));
+    expect(t.toasts.getState().items).toHaveLength(1);
+    expect(t.toasts.getState().items[0]!.message).toContain('A copy also stays');
+  });
+
+  it('the server kept a copy: the line says so, and nothing is offered again', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    await t.click(t.button()!);
+    await t.tick(0);
+    await act(async () => t.undo.undoChanged({ copies: [{ undoToken: 'a-3', count: 1 }] }));
+    const why = 'because the mail server does not let Letterdock delete';
+    expect(t.text()).toBe(`3 messages restored. A copy also stays in Trash, ${why} it there.`);
+    await t.tick(60_000);
+    expect(t.text()).toContain('A copy also stays'); // (it stays until it is closed)
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
+    // One that this window did not take back: only the main window says it.
+    const others = {
+      copies: [
+        { undoToken: 'cleanup:7', count: 2 },
+        { undoToken: null, count: 1 },
+      ],
+    };
+    await act(async () => t.undo.undoChanged(others));
+    expect(t.toasts.getState().items).toEqual([]);
+    await act(async () => t.undo.undoChanged(others, true));
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      `2 messages restored. 2 copies also stay in Trash, ${why} them there.`,
+      `1 message restored. A copy also stays where it was moved to, ${why} it there.`,
+    ]);
   });
 
   it('a window of its own: "nothing to restore" is not "too late"', async () => {
     const t = await setup();
     answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });
     await act(async () => t.undo.undoWithToken('v-1'));
-    expect(t.text()).toBe('Nothing to restore. The messages are where they were before.');
+    expect(t.text()).toBe('Nothing to restore. Your mail is where it was before.');
     expect(t.toasts.getState().items).toEqual([]);
   });
 
@@ -275,9 +315,78 @@ describe('one growing toast', () => {
     answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });
     await t.click(t.button()!);
     await t.tick(0);
-    expect(t.text()).toBe('Nothing to restore. The messages are where they were before.');
+    expect(t.text()).toBe('Nothing to restore. Your mail is where it was before.');
     expect(t.toasts.getState().items).toEqual([]);
     expect(t.undo.useUndo.getState().steps).toEqual([]);
+  });
+
+  it.each([
+    [{ unsure: 1, still: 1 }, 'delete', 'It is still in Trash.'],
+    [{ unsure: 1, still: 1 }, 'archive', 'It is still where it was moved to.'],
+    [{ unsure: 1, maybe: 1 }, 'delete', 'It may still be in Trash. Please look there.'],
+    [{ gone: 1 }, 'delete', 'It is no longer in Trash.'],
+    [{ unsure: 1 }, 'delete', 'It could not be checked yet.'],
+    [{ later: 1 }, 'delete', null],
+  ] as const)('one message, not back (%o, %s)', async (what, kind, words) => {
+    const t = await setup();
+    expect(
+      t.undo.restoreWords({ asked: 1, restored: 0, ...what, notTrash: kind !== 'delete' }),
+    ).toBe(
+      words
+        ? `The message was not restored. ${words}`
+        : 'The message can be restored when you are online.',
+    );
+  });
+
+  it('one message that was deleted in Trash is not "too late"; a token that is over is', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    answer = async () => ({ restored: [], asked: 1, gone: 1, later: 0, unsure: 0 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('The message was not restored. It is no longer in Trash.');
+    await t.push('b-1');
+    answer = async () => {
+      throw { code: 'NOT_FOUND', message: 'This can no longer be undone.', retryable: false };
+    };
+    await act(async () => t.undo.undoLast());
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      "It's too late to undo this.",
+    ]);
+  });
+
+  it('the message window has no undo toast of its own: the same words in a plain one', async () => {
+    const t = await setup();
+    await act(async () => root?.unmount());
+    root = null;
+    await act(async () =>
+      t.undo.useUndo.getState().push({ tokens: ['w-1'], count: 1, kind: 'delete' }),
+    );
+    answer = async () => ({ restored: [], asked: 1, gone: 1, later: 0, unsure: 0 });
+    await act(async () => t.undo.undoWithToken('w-1'));
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      'The message was not restored. It is no longer in Trash.',
+    ]);
+  });
+
+  it('one message that the server refuses to put back', async () => {
+    const t = await setup();
+    await t.push('a-1');
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('1 message restored.');
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'a-1', count: 1, maybe: 0 }] }),
+    );
+    expect(t.text()).toBe('The message was not restored. It is still in Trash.');
+    // The History: of one message, and of one of many.
+    expect(t.undo.stillThereText(1, 0, 1)).toBe(t.text());
+    expect(t.undo.stillThereText(1, 1, 1)).toBe(
+      'The message was not restored. It may still be in Trash. Please look there.',
+    );
+    expect(t.undo.stillThereText(1, 0, 3)).toBe(
+      '1 message could not be put back. It is still in Trash.',
+    );
   });
 
   it('counts what the engine was asked for: a mail that was never moved is not missing', async () => {

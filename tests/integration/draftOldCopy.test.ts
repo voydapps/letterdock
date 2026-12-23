@@ -3,9 +3,9 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { ComposeDraft, OutboxItem, SendReq } from '../../src/shared/ipc';
-import { startCrashEngine, type CrashEngine } from '../fakes/crashEngine';
+import { BUILD_MS, bundled, startCrashEngine, type CrashEngine } from '../fakes/crashEngine';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
@@ -160,6 +160,7 @@ describe('editing a server draft without a Message-ID', () => {
 });
 
 describe('killed in between', () => {
+  beforeAll(bundled, BUILD_MS);
   for (const [name, command, serverDid] of [
     ['while the new copy is uploaded (the server kept it)', 'APPEND', true],
     ['while the new copy is uploaded (the server did not get it)', 'APPEND', false],

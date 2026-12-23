@@ -2,11 +2,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { openDatabase } from '../../src/engine/db/connection';
 import type { AppEvent, CleanupLogRes, CleanupPreview, CleanupServerRes, JobProgress, SenderUnsubscribe, SendersListRes, UndoRes } from '../../src/shared/ipc';
 import { KNOWN_PROVIDERS } from '../../src/shared/providers';
-import { startCrashEngine } from '../fakes/crashEngine';
+import { BUILD_MS, bundled, startCrashEngine } from '../fakes/crashEngine';
 import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
@@ -318,17 +318,22 @@ describe('clean up, with a server', () => {
     expect(on('All Mail')).toContain('Bob');
     expect(await look('g2')).toMatchObject({ found: 1 }); // "One" is still listed there: this test server is no Gmail
   }
+});
 
-  it('a crash in the middle: the History holds exactly what was moved, and its undo restores exactly that', async () => {
+describe('a crash of the engine', () => {
+  beforeAll(bundled, BUILD_MS);
+
+  it('a crash in the middle: the History holds exactly what was moved, and its undo restores exactly that', { timeout: 90_000 }, async () => {
     const dir = await mkdtemp(join(tmpdir(), 'letterdock-sender-'));
     dirs.push(dir);
     const file = join(dir, 'mail.db');
     const total = 6000;
     let box = offlineMailbox({ db: openDatabase(file) });
     box.addAccount('a'); // its server does not exist: everything waits in the queue
-    box.db.transaction(() => {
-      for (let i = 0; i < total; i++) box.add('a', i % 3 ? 'INBOX' : 'Projects', { messageId: `<c${i}@x>`, subject: `C${i}`, from: { name: 'News', address: NEWS }, dateMs: Date.now() - i });
-    })();
+    box.addAll('a', Array.from({ length: total }, (_, i) => ({
+      path: i % 3 ? 'INBOX' : 'Projects',
+      h: { messageId: `<c${i}@x>`, subject: `C${i}`, from: { name: 'News', address: NEWS }, dateMs: Date.now() - i },
+    })));
     const before = box.state();
     await box.close();
     const engine = await startCrashEngine({ dataDir: dir, passwords: {}, imapCa: '', smtpCa: '' });

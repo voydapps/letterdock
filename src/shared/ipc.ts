@@ -886,7 +886,8 @@ export interface UndoRes {
    * `restored` is what this PC did; the server is told after that. When it refuses, `undo:changed` follows.
    * A message that is already where it was (the server refused the move, the user took it back) is not counted. So
    * `asked` 0 = there was nothing to put back.
-   * When there was, and not one message came back, the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
+   * When some are `later` or `unsure` and not one message came back, the call fails instead (mostly `retryable`).
+   * NOT_FOUND: this token is over. All `gone` is an answer, not an error.
    */
   asked?: number;
   gone?: number;
@@ -1923,8 +1924,15 @@ export type AppEvent =
    * `refused`: the server did not put these back, they are still where the action put them (`maybe` of them: a message
    * that is the same but for its size is there, and another undo does not help). The token can be used again. Correct
    * what was said; `action:failed` with the reason comes too.
+   * `copies`: these are back, and a copy also stays where the action had put them, because the server does not let
+   * Letterdock delete it there. Say it. The undo is done. `undoToken` null: an undo from before a restart.
    */
-  | { type: 'undo:changed'; notBack: number; refused?: { undoToken: string; count: number; maybe: number }[] }
+  | {
+      type: 'undo:changed';
+      notBack: number;
+      refused?: { undoToken: string; count: number; maybe: number }[];
+      copies?: { undoToken: string | null; count: number }[];
+    }
   /** Conversations changed (new mail, move, flag, merge). Re-fetch these rows. */
   | { type: 'conversations:changed'; accountId: AccountId; threadIds: string[] }
   /** Scheduled messages changed (added, rescheduled, sent, held, ...). Re-fetch `scheduled.list` / `scheduled.count`. */

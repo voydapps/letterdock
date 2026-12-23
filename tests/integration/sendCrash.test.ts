@@ -5,10 +5,10 @@ import { randomBytes } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { SendPoint } from '../../src/engine/context';
 import type { ComposeDraft, OutboxItem, SendReq } from '../../src/shared/ipc';
-import { startCrashEngine, type CrashEngine } from '../fakes/crashEngine';
+import { BUILD_MS, bundled, startCrashEngine, type CrashEngine } from '../fakes/crashEngine';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpOptions, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
@@ -120,6 +120,16 @@ async function expectFinished(h: Harness, w: World, deliveries = 1): Promise<voi
 }
 
 describe('killed between two steps of a send', () => {
+  beforeAll(bundled, BUILD_MS);
+
+  it('(this test itself: when the process ends by itself, a call says so at once, with what it wrote)', async () => {
+    const c = await startChild(await world());
+    const open = expect(c.call('compose.prepare', { mode: 'new' })).rejects.toThrow('the engine process ended');
+    process.kill(c.pid, 'SIGKILL');
+    await open;
+    await expect(c.call('compose.prepare', { mode: 'new' })).rejects.toThrow('the engine process ended');
+  });
+
   it('before the connection: sent after the restart, once', async () => {
     const w = await world();
     await reply(await startChild(w, 'beforeConnect'), w);

@@ -425,10 +425,68 @@ describe('polling while IDLE is healthy', () => {
 
     server.onLogin(() => null);
     clock.advance(30 * SEC);
-    await waitFor('fetched', () => h.inboxMessages(acc.id).length === 2);
+    await waitFor('fetched', () => {
+      clock.advance(1); // the sync after the test login is a timer of 0 ms
+      return h.inboxMessages(acc.id).length === 2;
+    });
     expect(inside(acc.id).idleClient).toBe(idle);
     expect(idle!.usable).toBe(true);
     expect(h.eventsOfType('account:authRequired')).toEqual([]);
+  });
+
+  it('losing IDLE while the one test login runs opens a new IDLE connection', async () => {
+    await boot();
+    const acc = await upAndIdle();
+    const idle = inside(acc.id).idleClient as unknown as { close(): void };
+    inside(acc.id).pool!.dropIdle();
+    server.onLogin(() => TOO_MANY);
+    const logins = server.loginCount();
+    clock.advance(10 * MIN);
+    await waitFor('refused', () => server.loginCount() === logins + 1 && inside(acc.id).activeSyncs === 0);
+    server.onLogin(() => null);
+    const hold = server.holdCommands(['AUTHENTICATE PLAIN']);
+    clock.advance(30 * SEC);
+    await waitFor('test login', () => hold.held() === 1);
+    idle.close();
+    await waitFor('lost', () => status(acc.id).state === 'retrying');
+    clock.advance(1 * SEC); // the planned reconnect cannot start while the login runs
+    hold.release();
+    await settled(acc.id);
+    expect(inside(acc.id).idleClient).not.toBe(idle);
+    expect(inside(acc.id).idleClient?.usable).toBe(true);
+  });
+
+  it('a folder that fails in the first pass is tried again soon', async () => {
+    await boot();
+    const failed = { n: 0 };
+    const acc = await upAndIdle();
+    const session = inside(acc.id) as unknown as { syncFolderRow: (f: { path: string }, p: string) => Promise<void> };
+    const real = session.syncFolderRow;
+    session.syncFolderRow = function (f, p) {
+      if (f.path === 'Projects' && failed.n++ === 0) {
+        return Promise.reject(Object.assign(new Error('slow'), { code: 'ETIMEOUT' }));
+      }
+      return real.call(this, f, p);
+    };
+    await h.engine.sessions.setOnline(false);
+    await h.engine.sessions.setOnline(true);
+    await waitFor('failed', () => failed.n === 1 && inside(acc.id).activeSyncs === 0);
+    await settle();
+    expect(inside(acc.id).needBootstrap).toBe(true);
+    clock.advance(30 * SEC);
+    await settled(acc.id);
+    expect(failed.n).toBe(2);
+  });
+
+  it('opening messages while the account asks for a sign-in causes no login', async () => {
+    await boot();
+    const { acc, logins } = await parked();
+    clock.advance(10 * MIN);
+    const session = h.engine.sessions.get(acc.id);
+    for (let i = 0; i < 3; i++) {
+      await expect(session.run('user', (c) => c.noop())).rejects.toMatchObject({ appError: { code: 'AUTH_FAILED' } });
+    }
+    expect(server.loginCount()).toBe(logins);
   });
 
   it('a poll whose password is refused twice asks the user but still keeps IDLE', async () => {

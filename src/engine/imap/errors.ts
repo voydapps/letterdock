@@ -154,7 +154,7 @@ export function mapNetworkError(e: unknown, protocol: 'imap' | 'smtp' = 'imap'):
   if (code === 'ETHROTTLE' || classifyLoginError(e, protocol)?.kind === 'busy') {
     return makeError(
       'SERVER_REJECTED',
-      'The mail server is busy or limits connections right now. Letterdock will try again later.',
+      'The mail server is busy or limits connections right now. Try again in a few minutes.',
       { details, retryable: true },
     );
   }

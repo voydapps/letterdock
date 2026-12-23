@@ -1152,12 +1152,15 @@ export class ComposeService implements DraftsApi {
         void this.purgeServerDrafts(row.account_id);
         continue;
       }
+      const restored = this.repo.draftsByMessageId(row.account_id, row.message_id).find((d) => d.check_mid);
+      if (restored) {
+        // Restored from a backup, and an earlier repair uploaded it already: that copy may be newer.
+        this.dropState(restored);
+        continue;
+      }
       for (const d of this.repo.draftsByMessageId(row.account_id, row.message_id)) {
         if (d.local_message_pk === id) continue;
-        if (d.check_mid) {
-          // Restored from a backup, and an earlier repair uploaded it already: that copy may be newer.
-          this.dropState(d);
-        } else if (d.server_dirty === 1) {
+        if (d.server_dirty === 1) {
           // Our newer text has not reached the server yet: the server copy is an older version.
           this.ctx.messages.deleteById(id);
           removed.push(id);

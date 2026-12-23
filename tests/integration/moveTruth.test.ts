@@ -274,7 +274,7 @@ describe('the server did the move and its answer was lost', () => {
       await waitFor('the server has it', () => on('Trash').length === 2);
       await waitFor('the engine noticed', () => !h!.engine.actions.queue.hasInFlight(acc, h!.engine.ctx.messages.idsForAccount(acc)));
       await offline();
-      expect(await undoLog(end.logId)).toEqual({ restored: 2, gone: 0, later: 0 });
+      expect(await undoLog(end.logId)).toEqual({ asked: 2, restored: 2, gone: 0, later: 0 });
       expect(here('INBOX')).toEqual(['One', 'Two']);
       await online();
       await sent();
@@ -318,7 +318,7 @@ describe('the server did the move and its answer was lost', () => {
     await waitFor('here too', () => here('Trash').length === 2);
     rowsAreTrue('Trash');
     expect((await history())[0]).toMatchObject({ count: 2, gone: 0 });
-    expect(await undoLog(end.logId)).toEqual({ restored: 2, gone: 0, later: 0 });
+    expect(await undoLog(end.logId)).toEqual({ asked: 2, restored: 2, gone: 0, later: 0 });
     await sent();
     expect(on('INBOX')).toEqual(['NoId', 'One']);
   });

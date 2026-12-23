@@ -99,6 +99,7 @@ const ORPHAN_FILE_MS = 24 * 3600 * 1000;
 
 const NOT_CONFIRMED = 'The connection to the mail server was lost before it confirmed the message.';
 const NOT_CONFIRMED_CLOSED = 'Letterdock closed before the mail server confirmed the message.';
+const NOT_LOOKED = 'Letterdock could not look into your Sent folder, so it was not sent again.';
 const DAMAGED = 'This message is damaged and cannot be sent. Delete it and write it again.';
 
 /** The same message? (Addresses and attachments are cleaned the same way on both sides.) */
@@ -155,6 +156,11 @@ export class ComposeService implements DraftsApi {
   private accepted = new Set<number>();
   /** How often the Sent folder was searched for a message that may have been sent (`failed`: could not look, in a row). */
   private checks = new Map<number, { looks: number; failed: number }>();
+  /**
+   * Unclear messages that may be sent again although nobody can look into Sent: the user was told that and chose
+   * "Send again" once more, or a look before an earlier try did not find them. Until sent, or failed for good.
+   */
+  private sendAnyway = new Set<number>();
   /** OAuth sends that were refused once and get one try with a brand-new access token. */
   private forceRefresh = new Set<number>();
   private refreshTried = new Set<number>();
@@ -1716,6 +1722,7 @@ export class ComposeService implements DraftsApi {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
     this.checks.delete(id);
+    this.sendAnyway.delete(id);
     this.dropRow(row);
     this.ctx.hub.emit({ type: 'outbox:changed' });
     const meta = parseColumn(outboxMeta, row.meta_json);
@@ -1849,10 +1856,21 @@ export class ComposeService implements DraftsApi {
     const id = row.id;
     const meta = parseColumn(outboxMeta, row.meta_json);
     if (!meta) return this.setAside(row);
-    if (row.maybe_sent === 1 && (await this.sent.has(row.account_id, meta.messageId)) === true) {
-      this.ctx.log.info({ outboxId: id }, 'not sent again: the message is in the Sent folder');
-      this.setAccepted(id, null);
-      return this.finishSent(id, meta, { note: null, announce: true, lookFirst: true });
+    if (row.maybe_sent === 1) {
+      const there = await this.sent.has(row.account_id, meta.messageId);
+      if (there === true) {
+        this.ctx.log.info({ outboxId: id }, 'not sent again: the message is in the Sent folder');
+        this.setAccepted(id, null);
+        return this.finishSent(id, meta, { note: null, announce: true, lookFirst: true });
+      }
+      // (Without a Sent folder there is nothing to look into, today or later.)
+      if (there === null && !this.sendAnyway.has(id) && this.ctx.folders.rowByRole(row.account_id, 'sent')) {
+        this.ctx.log.info({ outboxId: id }, 'not sent again yet: could not look into the Sent folder');
+        this.setUnclear(row, NOT_LOOKED);
+        this.sendAnyway.add(id);
+        return;
+      }
+      this.sendAnyway.add(id);
     }
     this.repo.updateOutbox(id, { state: 'sending', data_at: null }); // maybe_sent stays until it is accepted
     this.ctx.hub.emit({ type: 'outbox:changed' });
@@ -1895,6 +1913,7 @@ export class ComposeService implements DraftsApi {
   /** Write down that the server has the message. If even that fails, the row stays 'sending' and is never sent again. */
   private setAccepted(id: number, note: string | null): void {
     this.accepted.add(id);
+    this.sendAnyway.delete(id);
     try {
       this.repo.updateOutboxDurable(id, { state: 'sent', accepted_at: this.ctx.now(), maybe_sent: 0, last_error: note });
     } catch (e) {
@@ -1912,6 +1931,7 @@ export class ComposeService implements DraftsApi {
     this.ctx.hub.emit({ type: 'outbox:changed' });
     this.ctx.hub.emit({ type: 'send:result', outboxId: row.id, ok: false, maybeSent: true, error: makeError('TIMEOUT', reason) });
     this.checks.delete(row.id);
+    this.sendAnyway.delete(row.id);
     this.schedule(row.id, this.ctx.now());
   }
 
@@ -1932,6 +1952,7 @@ export class ComposeService implements DraftsApi {
     this.checks.set(row.id, c);
     if (there === null) {
       if (!this.online(row.account_id)) return; // `flush` starts anew when the account is back
+      // (It does so too when the server takes logins again after it refused them for a while.)
       // Nobody has looked, so it is not one of the tries. (But when it never works, it must end.)
       const pause = (this.ctx.sentLookRetryMs ?? SENT_LOOK_RETRY_MS)[c.failed];
       if (pause !== undefined) {
@@ -2099,6 +2120,7 @@ export class ComposeService implements DraftsApi {
       this.repo.updateOutbox(row.id, { state: 'failed', attempts, last_error: err.message, data_at: null });
       this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'failed', err);
     })();
+    this.sendAnyway.delete(row.id);
     // An earlier try may still have worked: this one was "Send again".
     const unclear = row.maybe_sent === 1;
     this.ctx.hub.emit({ type: 'outbox:changed' });

@@ -699,8 +699,12 @@ export class AccountSession {
     }
     const wasSignedOut = this.signIn !== null;
     this.connected();
-    if (wasSignedOut || this.needBootstrap) void this.afterOnline(gen);
-    else this.scheduleInboxSync(0);
+    if (wasSignedOut || this.needBootstrap) return void this.afterOnline(gen);
+    // Logins work again: what waited for one goes on (looks into Sent for unclear mail, copies, drafts). After
+    // the Inbox, over the same connection: a server that just had too many must not get a second one now.
+    void this.syncInbox()
+      .then(() => (this.stopped || gen !== this.connectGeneration ? undefined : this.ctx.drafts?.flush(this.account.id)))
+      .catch((e) => this.ctx.log.warn({ accountId: this.account.id, err: errText(e) }, 'uploading waiting drafts failed'));
   }
 
   /** Signed in and ready: clear every problem and say so in the log. */

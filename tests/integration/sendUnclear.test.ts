@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ComposeDraft, OutboxItem, ScheduledItem, SendReq } from '../../src/shared/ipc';
-import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
+import { createHarness, waitFor, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
 
@@ -27,13 +27,13 @@ const outbox = (h: Harness) => call<OutboxItem[]>(h, 'outbox.list');
 const quiet = (ms = 400) => new Promise((r) => setTimeout(r, ms));
 const midOf = (raw: unknown) => /^Message-ID:\s*(<[^>]+>)/im.exec(String(raw))![1]!;
 
-async function boot(o: { settings?: Record<string, unknown> } = {}) {
+async function boot(o: { settings?: Record<string, unknown>; connTimings?: HarnessOptions['connTimings'] } = {}) {
   imap = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'Hello', messageId: '<hello@x>' }) }] });
   smtp = await startFakeSmtp();
   const dir = await mkdtemp(join(tmpdir(), 'letterdock-unclear-'));
   dirs.push(dir);
   const extra = { dbFile: join(dir, 'mail.db'), dataDir: dir, secrets: new Map<string, string>() };
-  const h = await createHarness(imap, { smtp, settings: o.settings, ...extra });
+  const h = await createHarness(imap, { smtp, settings: o.settings, connTimings: o.connTimings, ...extra });
   harnesses.push(h);
   h.engine.ctx.draftPushDelayMs = 0;
   h.engine.ctx.sentCheckDelaysMs = [0, 150, 150, 150];
@@ -155,6 +155,68 @@ describe('no answer after the whole message', () => {
     expect(looks).toBe(6); // two tries, each repeated twice
     expect(smtp!.mails).toHaveLength(1);
     expect((await outbox(h))[0]!.maybeSent).toBe(true);
+  });
+
+  it('"Send again" when Sent cannot be searched: not sent, the Outbox says why; the second time it is sent', async () => {
+    const { h, acc } = await boot();
+    h.engine.ctx.sentCheckDelaysMs = [0];
+    h.engine.ctx.sentLookRetryMs = [];
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    const item = await waitFor('asks', async () => (await outbox(h)).find((o) => o.maybeSent));
+    await quiet();
+    imap!.rejectCommands(['UID SEARCH']);
+    await call(h, 'outbox.retry', { outboxId: item.id });
+    await waitFor('asks again', async () => (await outbox(h)).some((o) => o.maybeSent && /could not look into your Sent folder/.test(o.lastError ?? '')));
+    await quiet();
+    expect(smtp!.mails).toHaveLength(1);
+    // The user knows it now. A passing problem in between does not ask a third time.
+    let once = true;
+    const real = h.engine.ctx.secrets.getCredential;
+    h.engine.ctx.secrets.getCredential = async (id, f) => {
+      if (once) {
+        once = false;
+        throw Object.assign(new Error('connect ECONNRESET'), { code: 'ECONNRESET' });
+      }
+      return real(id, f);
+    };
+    await call(h, 'outbox.retry', { outboxId: item.id });
+    await waitFor('sent', () => smtp!.mails.length === 2);
+    expect(once).toBe(false);
+    expect(midOf(smtp!.mails[1]!.raw)).toBe(midOf(smtp!.mails[0]!.raw));
+    await waitFor('outbox empty', async () => (await outbox(h)).length === 0);
+  });
+
+  it('logins are held back for a long time: no look is used up, and none costs a login', async () => {
+    const { h, acc } = await boot({ connTimings: { busyDelaysMs: [3000], busyGapMs: { auto: 100, user: 100 } } });
+    h.engine.ctx.sentCheckDelaysMs = [0]; // one try
+    h.engine.ctx.sentLookRetryMs = [20, 20];
+    smtp!.onMail = (m) => void imap!.deliver('Sent', { raw: m.raw.toString('utf8') });
+    // The main connection stays up; a new work connection is refused.
+    const session = h.engine.sessions.get(acc.id) as unknown as {
+      pool: { dropIdle(): void; active: number };
+      needBootstrap: boolean;
+      hold: unknown;
+      run(p: 'user', f: (c: { noop(): Promise<void> }) => Promise<void>): Promise<void>;
+    };
+    await quiet();
+    await waitFor('first sync over', () => !session.needBootstrap && session.pool.active === 0);
+    imap!.onLogin(() => ({ code: 'ALERT', text: 'Too many simultaneous connections. (Failure)' }));
+    session.pool.dropIdle();
+    await session.run('user', (c) => c.noop()).catch(() => undefined);
+    expect(session.hold).not.toBeNull();
+    const before = imap!.loginCount();
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('asks', async () => (await outbox(h)).some((o) => o.maybeSent));
+    await quiet(800);
+    expect(h.engine.sessions.statuses()[0]!.state).toBe('online');
+    expect(imap!.loginCount()).toBe(before);
+    imap!.onLogin(() => null);
+    // The next login that the account planned by itself works.
+    await waitFor('settled', async () => (await outbox(h)).length === 0, 8000);
+    expect(imap!.loginCount()).toBe(before + 1);
+    expect(smtp!.mails).toHaveLength(1);
   });
 
   it('a scheduled message ends in the same state, and Delete really ends it', async () => {

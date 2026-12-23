@@ -9,8 +9,9 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { attachmentDir } from '../messages/bodyCache';
 import type { FetchedLike } from './parse';
+import { fetchPatiently } from './badMail';
 import { chunk, FETCH_BATCH } from './syncDiff';
-import { addSnippets, answered, fetchHeaders, learnContacts, upsertFetched } from './syncFolder';
+import { addSnippets, answered, learnContacts, upsertFetched } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** Most messages one widening fetches per folder (a very large window continues with "load older"). */
@@ -95,7 +96,7 @@ export async function widenFolder(
   let fetched = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     if (cancelled()) return fetched;
-    const rows: FetchedLike[] = await fetchHeaders(client, batch);
+    const rows: FetchedLike[] = await fetchPatiently(ctx, client, folder.id, 'sync', batch);
     const { added, updated } = upsertFetched(ctx, folder, rows);
     fetched += added.length;
     learnContacts(ctx, added);

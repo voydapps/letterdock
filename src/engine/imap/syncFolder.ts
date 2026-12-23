@@ -5,8 +5,9 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { fillSnippets } from './snippets';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
+import { clearTries, fetchPatiently, goOnAfter } from './badMail';
 import { noteGaps } from './gapCheck';
-import { checkStoredRows, syncedRange } from './rowCheck';
+import { checkStoredRows, joinTwins, syncedRange } from './rowCheck';
 import {
   checkUidValidity,
   chunk,
@@ -157,6 +158,7 @@ export async function syncFolder(
   } finally {
     emitIdle(ctx, folder);
   }
+  if (result.kind !== 'unchanged') clearTries(ctx, folder.id, 'sync');
   ctx.folders.recomputeCounts(folder.id);
   ctx.hub.touchCounts();
   return result;
@@ -215,7 +217,7 @@ async function initialSync(
   const next = nextUid(mb, [...picks, top]);
   let done = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
-    const fetched = await fetchHeaders(client, batch);
+    const fetched = await fetchPatiently(ctx, client, folder.id, 'sync', batch);
     const { added, updated } = upsertFetched(ctx, folder, fetched);
     learnContacts(ctx, added);
     res.added.push(...added);
@@ -235,6 +237,7 @@ async function initialSync(
       total: picks.length,
     });
   }
+  res.removed.push(...joinTwins(ctx, folder.id));
   // Only now do we persist cursors, so an interrupted sync restarts cleanly.
   ctx.folders.saveSyncState(folder.id, {
     uidvalidity: Number(mb.uidValidity),
@@ -283,13 +286,20 @@ async function incrementalSync(
 
   // 1. New messages. (A server that does not tell UIDNEXT is always asked.)
   if (mb.exists > 0 && (!mb.uidNext || mb.uidNext > fromUid)) {
-    const rows = (
-      (await client.fetchAll(`${fromUid}:*`, HEADER_QUERY, {
-        uid: true,
-      })) as unknown as FetchedLike[]
-    ).filter((m) => m.uid >= fromUid);
+    const rows = (await fetchFrom(fromUid)).filter((m) => m.uid >= fromUid);
     next = Math.max(next, nextUid(mb, rows.map((m) => m.uid)));
     await takeNew(rows);
+  }
+
+  async function fetchFrom(from: number): Promise<FetchedLike[]> {
+    try {
+      return (await client.fetchAll(`${from}:*`, HEADER_QUERY, { uid: true })) as unknown as FetchedLike[];
+    } catch (e) {
+      if (!goOnAfter(ctx, client, folder.id, 'sync', e)) throw e;
+    }
+    const uids = answered(await client.search({ uid: `${from}:*` }, { uid: true })).filter((uid) => uid >= from);
+    next = nextUid({ ...mb, uidNext: next }, uids); // also behind the mail that is left out
+    return fetchPatiently(ctx, client, folder.id, 'sync', uids);
   }
 
   async function takeNew(rows: FetchedLike[]): Promise<void> {
@@ -369,7 +379,7 @@ async function incrementalSync(
   // Exactly these UIDs are fetched: what comes in now is not in the list, and must not move the cursor.
   const late = [...(serverUids ?? [])].filter((uid) => uid >= next);
   for (const part of chunk(late, FETCH_BATCH)) {
-    await takeNew((await fetchHeaders(client, part)).filter((m) => part.includes(m.uid)));
+    await takeNew((await fetchPatiently(ctx, client, folder.id, 'sync', part)).filter((m) => part.includes(m.uid)));
   }
   next = nextUid({ ...mb, uidNext: next }, late);
   if (serverUids) {
@@ -430,7 +440,7 @@ export async function loadOlder(
   const picks = pickInitialUids(older, OLDER_PAGE);
   let fetched = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
-    const rows = await fetchHeaders(client, batch);
+    const rows = await fetchPatiently(ctx, client, folder.id, 'sync', batch);
     const { added, updated } = upsertFetched(ctx, folder, rows);
     fetched += added.length;
     learnContacts(ctx, added);

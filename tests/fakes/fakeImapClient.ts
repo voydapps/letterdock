@@ -22,6 +22,10 @@ export class FakeImap {
   /** Mail that cannot be read: the whole FETCH is answered with NO, or this mail is left out of the answer. */
   refuses = new Set<number>();
   silent = new Set<number>();
+  /** SEARCH HEADER works, or is refused together with the slow way (reading the list). */
+  byMessageId: boolean | 'refused' = false;
+  /** Mails with this subject all have the same Message-ID. */
+  sameId = new Set<string>();
   /** Every question that was asked, with the UIDs it named. */
   asked: string[] = [];
   /** The range of every FETCH. */
@@ -104,12 +108,23 @@ export class FakeImap {
     return out;
   }
 
-  async search(q: { since?: Date; uid?: string }) {
+  private idOf(m: FakeMsg): string {
+    return this.sameId.has(m.subject) ? `<${m.subject}@x>` : `<${m.subject.replace('msg ', '')}@x>`;
+  }
+
+  // eslint-disable-next-line require-yield
+  async *fetch(): AsyncGenerator<never> {
+    throw Object.assign(new Error('Command failed'), { responseStatus: 'NO' });
+  }
+
+  async search(q: { since?: Date; before?: Date; uid?: string; header?: Record<string, string> }): Promise<number[]> {
+    if (q.header && this.byMessageId === 'refused') return false as never;
     this.asked.push(`search ${q.uid ?? ''}${q.since ? ' since' : ''}`.replace('  ', ' '));
     return this.answer('search', () => {
       let list = this.msgs;
       // (A whole day, as on a real server.)
       if (q.since) list = list.filter((m) => m.internalDate.getTime() >= Math.floor(q.since!.getTime() / 86_400_000) * 86_400_000);
+      if (q.header) list = list.filter((m) => this.idOf(m) === q.header!['message-id']);
       if (q.uid) {
         const set = this.expand(q.uid);
         list = list.filter((m) => set.has(m.uid));
@@ -154,7 +169,7 @@ export class FakeImap {
         ? {
             envelope: {
               subject: m.subject,
-              messageId: `<${m.uid}@x>`,
+              messageId: this.idOf(m),
               date: m.internalDate,
               from: [{ name: 'A', address: 'a@x.com' }],
               to: [{ address: 'me@example.com' }],

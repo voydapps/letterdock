@@ -16,9 +16,10 @@
 import type { ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
+import { clearTries, countTry, fetchPatiently, MAX_TRIES } from './badMail';
 import { fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, findMissing, toSequenceSet } from './syncDiff';
-import { addSnippets, answered, fetchHeaders, learnContacts, stillConnected, upsertFetched } from './syncFolder';
+import { addSnippets, answered, learnContacts, stillConnected, upsertFetched } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 const AGAIN_MS = 7 * DAY_MS;
@@ -26,8 +27,6 @@ const AGAIN_MS = 7 * DAY_MS;
 const STEP = 50;
 /** UIDs in one command (a very long line is refused by some servers). */
 const UID_BATCH = 500;
-/** So often the server may send nothing for mail that it lists, before that mail is left alone. */
-const MAX_TRIES = 3;
 
 /** What is written down per folder (table kv; it is not in the backups, so a repaired database checks again). */
 interface Note {
@@ -40,7 +39,6 @@ interface Note {
   at: number;
   /** Something is missing, or the check did not finish. */
   open?: boolean;
-  tries?: number;
 }
 
 const keyOf = (folderId: number): string => `gap_check:${folderId}`;
@@ -189,6 +187,7 @@ export async function gapStep(
     stillConnected(client);
     if (!same()) return 'later';
     writeNote(ctx, folder, { uidvalidity: folder.uidvalidity, scope, left: toSequenceSet(missing), at: ctx.now() });
+    clearTries(ctx, folderId, 'gap');
     // Always in the log, also when nothing was missing. Numbers only.
     ctx.log.info(
       {
@@ -210,16 +209,12 @@ export async function gapStep(
 
   // 2. Download, newest first.
   picks = picks.sort((a, b) => b - a).slice(0, STEP);
-  const got = (await fetchHeaders(client, picks)).filter((m) => picks.includes(m.uid));
+  const got = (await fetchPatiently(ctx, client, folderId, 'gap', picks)).filter((m) => picks.includes(m.uid));
   const silent = picks.filter((u) => !got.some((m) => m.uid === u));
   if (silent.length > 0) {
     const there = answered(await client.search({ uid: toSequenceSet(silent) }, { uid: true }));
     if (got.length === 0 && there.length > 0) {
-      const tries = (note?.tries ?? 0) + 1;
-      if (tries < MAX_TRIES) {
-        writeNote(ctx, folder, { uidvalidity: folder.uidvalidity, scope, left: note?.left ?? '', at: note?.at ?? 0, open: true, tries });
-        throw new Error('the server did not send the missing mail');
-      }
+      if (countTry(ctx, folderId, 'gap') < MAX_TRIES) throw new Error('the server did not send the missing mail');
       ctx.log.warn({ folderId, count: there.length }, 'the server lists mail that it does not send; left out');
     }
     for (const u of silent) work.left.add(u);

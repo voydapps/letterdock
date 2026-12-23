@@ -26,6 +26,9 @@ import { asAppError, call } from '../../lib/api';
 import { fileKind, fileSize, fullDate, initials, senderName } from '../../lib/format';
 import { buildSrcdoc, cidRefs, loadTrackerLib, sanitizeEmailHtml, trackerLibIfLoaded, type SanitizedHtml, type TrackerApi } from '../../lib/sanitize';
 import { showClippedContent } from '../../lib/frameFit';
+import { isLinkMismatch, linkTargetText, safeHref, shortenMiddle } from '../../lib/links';
+import { hideLinkTarget, watchLinks } from '../../lib/linkLine';
+import { stripInvisible } from '../../../../shared/safety';
 import { planBody, verifyContrast, type RenderPlan } from '../../lib/emailTheme';
 import { QUOTE_HIDE, QUOTE_SHOW, QUOTE_TOGGLE_ATTR, foldQuotedHtml, setQuoteOpen, splitQuotedText } from '../../lib/quotes';
 import { reportActionError, toast, toastError } from '../../store/toasts';
@@ -779,6 +782,7 @@ function BodyView({
   const file = useFileMode();
   const darkTheme = useThemeState((s) => s.dark);
   const showTrackerNotice = useApp((s) => s.settings?.showTrackerNotice ?? true);
+  const remoteImages = useApp((s) => s.settings?.remoteImages ?? 'block');
   // The tracker list loads the first time an HTML message opens (DESIGN-SPEC 3.13.7). Until then the message waits a moment.
   const [trk, setTrk] = useState<TrackerApi | null>(trackerLibIfLoaded);
   useEffect(() => {
@@ -846,7 +850,14 @@ function BodyView({
     [sanitized, imagesOn, darkTheme, emailDarkMode, colorOverride, autoFallback],
   );
   // Quoted parts of replies sit behind a "..." button (DESIGN-SPEC 3.6, 3.10.4).
-  const frameHtml = useMemo(() => (plan ? foldQuotedHtml(plan.html).html : ''), [plan]);
+  const frameHtml = useMemo(
+    () =>
+      plan
+        ? buildSrcdoc(foldQuotedHtml(plan.html).html, imagesLoaded, { css: plan.css, scheme: plan.scheme, bodyPadding: plan.bodyPadding })
+        : '',
+    [plan, imagesLoaded],
+  );
+  const verifiedSender = body.senderAuth === 'verified' ? (body.header.from?.address.split('@').pop() ?? null) : null;
   // Print always uses the light variant, never the dark-theme transform.
   useEffect(() => {
     printRef.current = () => {
@@ -876,6 +887,8 @@ function BodyView({
   }
 
   const showBanner = !!sanitized?.hasRemote && !imagesLoaded && !bannerDismissed;
+  // The sender is on the "always load" list, but the mail server says the message is not from them.
+  const heldBack = !!body.imagesHeldBack && !!senderAddress && remoteImages === 'allowKnownSenders';
   const trackerText = trk && trackerNote && showTrackerNotice && sanitized ? trk.trackerNoticeText(sanitized.trackers) : '';
   const trackerLine = trackerText ? (
     <span className="rtxt" title={sanitized!.trackers.domains.join(', ') || undefined}>
@@ -888,10 +901,14 @@ function BodyView({
         <div className="rbanner" role="status">
           <span className="ic"><Icon name="info" size={20} /></span>
           <div style={{ flex: 1 }}>
-            <div>Images in this message are blocked to protect your privacy.</div>
+            <div>
+              {heldBack
+                ? `This message may not really be from ${senderAddress}, so its images did not load by themselves.`
+                : 'Images in this message are blocked to protect your privacy.'}
+            </div>
             <div className="acts">
               <Button size="sm" variant="primary" onClick={onLoadImages}>Load images</Button>
-              {senderAddress ? (
+              {senderAddress && !heldBack ? (
                 <button type="button" className="link" onClick={onAlways}>
                   Always load from {senderAddress}
                 </button>
@@ -926,8 +943,9 @@ function BodyView({
                 </div>
               ) : null}
               <HtmlFrame
-                html={buildSrcdoc(frameHtml, imagesLoaded, { css: plan.css, scheme: plan.scheme, bodyPadding: plan.bodyPadding })}
+                html={frameHtml}
                 plan={plan}
+                verifiedSender={verifiedSender}
                 onReject={onAutoFallback}
               />
             </>
@@ -973,7 +991,21 @@ function dropColumnNeed(col: HTMLElement | null, root: HTMLElement | null, frame
 }
 const FRAME_KEYS: ShortcutId[] = ['back', 'closeWindow', 'print', 'reply', 'replyAll', 'forward', 'delete', 'archive', 'markUnread', 'move', 'nextPane', 'prevPane'];
 
-function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; onReject: () => void }) {
+/** Message documents whose links are taken care of (a document is prepared once, before or when it has loaded). */
+const linkDocs = new WeakSet<Document>();
+
+function HtmlFrame({
+  html,
+  plan,
+  verifiedSender,
+  onReject,
+}: {
+  html: string;
+  plan: RenderPlan;
+  /** Domain of the sender when the mail server confirmed it. */
+  verifiedSender: string | null;
+  onReject: () => void;
+}) {
   const ref = useRef<HTMLIFrameElement>(null);
   // Wide email: a scrollbar pinned to the bottom of the visible pane (the wrapper's own bar sits at the end of the message).
   const barRef = useRef<HTMLDivElement>(null);
@@ -981,6 +1013,7 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
   const [confirmLink, setConfirmLink] = useState<{ url: string; text: string } | null>(null);
   const planRef = useRef(plan);
   const rejectRef = useRef(onReject);
+  const senderRef = useRef(verifiedSender);
   // Quotes the reader opened (by their number). The frame is built again when images load or the theme
   // changes; the quotes stay open then. State is per message because a message has its own frame.
   const openQuotes = useRef<Set<string>>(new Set());
@@ -988,6 +1021,7 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
   useEffect(() => {
     planRef.current = plan;
     rejectRef.current = onReject;
+    senderRef.current = verifiedSender;
   });
 
   useEffect(() => {
@@ -995,6 +1029,45 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
     if (!frame) return;
     let ro: ResizeObserver | null = null;
     let revealTimer: ReturnType<typeof setTimeout> | undefined;
+    let measureNow: () => void = () => undefined;
+    // The "..." button of a quoted part: the frame has no scripts, so this window opens and closes it.
+    const toggleQuote = (btn: Element) => {
+      const idx = btn.getAttribute(QUOTE_TOGGLE_ATTR) ?? '';
+      if (setQuoteOpen(btn)) openQuotes.current.add(idx);
+      else openQuotes.current.delete(idx);
+      measureNow();
+    };
+    // Every click on a link or on a part of a picture (image map) comes here: nothing in the frame navigates.
+    const onClick = (ev: MouseEvent) => {
+      const target = ev.target as Element | null;
+      const quoteBtn = target?.closest?.(`[${QUOTE_TOGGLE_ATTR}]`);
+      if (quoteBtn) {
+        ev.preventDefault();
+        if (ev.type === 'click') toggleQuote(quoteBtn);
+        return;
+      }
+      const link = target?.closest?.('a,area');
+      if (!link) return;
+      ev.preventDefault();
+      const href = safeHref(link.getAttribute('href'));
+      if (href === null) return;
+      const text = stripInvisible((link.tagName.toUpperCase() === 'AREA' ? link.getAttribute('alt') : link.textContent) ?? '').trim();
+      if (isLinkMismatch(text, href, senderRef.current)) setConfirmLink({ url: href, text });
+      else call('app.openExternal', { url: href }).catch((e) => reportActionError(e));
+    };
+    const bindLinks = (doc: Document) => {
+      if (linkDocs.has(doc)) return;
+      linkDocs.add(doc);
+      doc.addEventListener('click', onClick);
+      doc.addEventListener('auxclick', onClick);
+      watchLinks(doc, () => frame.closest('.rbody') ?? frame);
+    };
+    // The load event waits for every picture. The text can be read (and clicked) before that, so the links are
+    // prepared as soon as the document is there.
+    const early = setInterval(() => {
+      const doc = frame.contentDocument;
+      if (doc?.URL === 'about:srcdoc' && doc.body) bindLinks(doc);
+    }, 50);
     const reveal = () => {
       frame.style.visibility = '';
       if (revealTimer) clearTimeout(revealTimer);
@@ -1006,8 +1079,10 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
       revealTimer = setTimeout(reveal, 1500);
     } else frame.style.visibility = '';
     const attach = () => {
+      clearInterval(early);
       const doc = frame.contentDocument;
       if (!doc) return;
+      bindLinks(doc);
       // The frame follows the content in both directions (DESIGN-SPEC 3.6.1 G). Height: shrink to 0, measure, set.
       // Width: a very wide email (a statement with fixed 1000 px tables) cannot fit the pane, and the frame
       // cannot scroll by itself. So the frame gets the width of its content and the wrapper (.mscroll)
@@ -1052,6 +1127,7 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
         frame.style.height = `${Math.max(MIN_FRAME_HEIGHT, Math.ceil(h))}px`;
         syncBar();
       };
+      measureNow = measure;
       for (const idx of openQuotes.current) {
         const t = doc.querySelector(`[${QUOTE_TOGGLE_ATTR}="${idx}"]`);
         if (t) setQuoteOpen(t, true);
@@ -1078,13 +1154,6 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
       // Images change the height when they finish loading (load/error do not bubble: use capture).
       doc.addEventListener('load', measure, true);
       doc.addEventListener('error', measure, true);
-      // The "..." button of a quoted part: the frame has no scripts, so this window opens and closes it.
-      const toggleQuote = (btn: Element) => {
-        const idx = btn.getAttribute(QUOTE_TOGGLE_ATTR) ?? '';
-        if (setQuoteOpen(btn)) openQuotes.current.add(idx);
-        else openQuotes.current.delete(idx);
-        measure();
-      };
       // Arrow keys inside the frame scroll the wrapper sideways when the email is wider than the pane.
       doc.addEventListener('keydown', (ev) => {
         if ((ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') || ev.ctrlKey || ev.altKey || ev.metaKey || ev.shiftKey) return;
@@ -1100,35 +1169,6 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
         ev.stopPropagation();
         toggleQuote(btn);
       });
-      const onClick = (ev: MouseEvent) => {
-        const quoteBtn = (ev.target as Element | null)?.closest?.(`[${QUOTE_TOGGLE_ATTR}]`);
-        if (quoteBtn) {
-          ev.preventDefault();
-          if (ev.type === 'click') toggleQuote(quoteBtn);
-          return;
-        }
-        const a = (ev.target as Element | null)?.closest?.('a');
-        if (!a) return;
-        ev.preventDefault();
-        const href = a.getAttribute('href') ?? '';
-        if (!/^(https?:|mailto:)/i.test(href)) return;
-        const text = (a.textContent ?? '').trim();
-        const looksLikeUrl = /^(https?:\/\/|www\.)/i.test(text);
-        let mismatch = false;
-        if (looksLikeUrl) {
-          try {
-            const shown = new URL(/^www\./i.test(text) ? 'https://' + text : text).hostname.replace(/^www\./, '');
-            const real = new URL(href).hostname.replace(/^www\./, '');
-            mismatch = shown !== real;
-          } catch {
-            mismatch = true;
-          }
-        }
-        if (mismatch) setConfirmLink({ url: href, text });
-        else call('app.openExternal', { url: href }).catch((e) => reportActionError(e));
-      };
-      doc.addEventListener('click', onClick);
-      doc.addEventListener('auxclick', onClick);
       // Keys typed inside the message frame never reach the window. The message window forwards its own
       // shortcuts (reply, print, close...) so they work while the body has focus.
       if (document.documentElement.dataset.window === 'message') {
@@ -1193,6 +1233,8 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
     wrapEl?.addEventListener('scroll', onWrapScroll, { passive: true });
     barEl?.addEventListener('scroll', onBarScroll, { passive: true });
     return () => {
+      clearInterval(early);
+      hideLinkTarget();
       wrapEl?.removeEventListener('scroll', onWrapScroll);
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('mousedown', onMouse, true);
@@ -1231,8 +1273,8 @@ function HtmlFrame({ html, plan, onReject }: { html: string; plan: RenderPlan; o
       {confirmLink ? (
         <Dialog title="Open this link?" size="sm" onClose={() => setConfirmLink(null)} initialFocus=".foot .btn:not(.primary)">
           <p>The link says it goes to a different place than it really does.</p>
-          <p style={{ marginTop: 8 }}>It says: <b>{confirmLink.text}</b></p>
-          <p style={{ overflowWrap: 'anywhere' }}>It goes to: <b>{confirmLink.url}</b></p>
+          <p style={{ marginTop: 8, overflowWrap: 'anywhere' }}>It says: <b>{shortenMiddle(confirmLink.text, 200)}</b></p>
+          <p style={{ overflowWrap: 'anywhere' }}>It goes to: <b>{linkTargetText(confirmLink.url, 300)}</b></p>
           <div className="foot">
             <Button onClick={() => setConfirmLink(null)}>Cancel</Button>
             <Button
@@ -1291,8 +1333,14 @@ function Linkified({ text }: { text: string }) {
 function TextBody({ text }: { text: string }) {
   const parts = useMemo(() => splitQuotedText(text), [text]);
   const [open, setOpen] = useState<Set<number>>(new Set());
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (el) watchLinks(el, () => el.closest('.rbody'));
+    return () => hideLinkTarget();
+  }, []);
   return (
-    <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: '21px' }}>
+    <div ref={box} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: '21px' }}>
       {parts.map((p, i) =>
         !p.quoted ? (
           <div key={i}>

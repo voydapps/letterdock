@@ -1421,6 +1421,26 @@ mark {
 .mbar > div {
   height: 1px;
 }
+/* Where a link goes: a small line at the bottom left of the message area, like in a browser (lib/linkLine.ts). */
+.linkline {
+  position: fixed;
+  z-index: 50;
+  box-sizing: border-box;
+  padding: 3px 10px 4px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t2);
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-bottom: 0;
+  border-radius: 0 6px 0 0;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.linkline[hidden] {
+  display: none;
+}
 .mbody iframe {
   width: 100%;
   height: 24px;

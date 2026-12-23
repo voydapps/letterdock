@@ -5,6 +5,7 @@
 //   planBody()  -> chooses a variant: light | simple | transform | darkaware | card
 //   verifyContrast() runs later on the loaded iframe document (see ReadingPane).
 import * as csstree from 'css-tree';
+import { printCss } from './cssText';
 
 // ---------- theme constants (same values as the dark tokens in app.css) ----------
 export const SURFACE = '#2b2b2b';
@@ -486,7 +487,7 @@ function stripBodyHeights(root: Document): void {
         });
       },
     });
-    if (changed) st.textContent = csstree.generate(ast);
+    if (changed) st.textContent = printCss(ast);
   });
 }
 
@@ -532,7 +533,7 @@ function rewriteCss(css: string, inline: boolean, mapper: Mapper, stats: Rewrite
   const ast = inline ? parseInline(css) : parseSheet(css);
   if (!ast) return null;
   for (const { node } of declsOf(ast)) rewriteDeclaration(node, mapper, stats);
-  return csstree.generate(ast);
+  return printCss(ast);
 }
 
 function rewriteAttrColor(el: Element, attr: string, role: ColorRole, mapper: Mapper, stats: RewriteStats): void {
@@ -648,7 +649,7 @@ export function transformSimple(html: string): string {
         if ((d as csstree.Declaration).property.toLowerCase() === 'color') list.remove(item);
       },
     });
-    a.setAttribute('style', csstree.generate(ast));
+    a.setAttribute('style', printCss(ast));
   });
   return doc.body.innerHTML;
 }

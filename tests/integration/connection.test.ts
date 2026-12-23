@@ -37,7 +37,7 @@ async function boot(o: { timings?: Partial<ConnTimings> } & HarnessOptions = {})
     log: pino({ level: 'debug' }, { write: (l: string) => void lines.push(JSON.parse(l) as LogLine) }),
     ...rest,
     // rand 0.5: the "busy" waits are exactly the listed ones. No watchdog: when the clock jumps by minutes,
-    // its question and the end of the 10 seconds for the answer would fall into the same moment.
+    // its question and the end of the time for the answer would fall into the same moment.
     connTimings: { watchdogMs: 1e12, timers: clock.timers, rand: () => 0.5, authConfirmMs: 5 * SEC, ...timings },
   });
 }
@@ -331,7 +331,9 @@ describe('reconnecting', () => {
     const hold = server.holdCommands(['NOOP']);
     clock.advance(10 * MIN);
     await waitFor('asked', () => hold.held() > 0);
-    clock.advance(10 * SEC);
+    clock.advance(39 * SEC); // a slow server is not a dead one
+    expect(isUp(acc.id)).toBe(true);
+    clock.advance(1 * SEC);
     await waitFor('lost', () => status(acc.id).state === 'retrying');
     hold.release();
     clock.advance(1 * SEC);

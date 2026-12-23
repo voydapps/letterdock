@@ -16,7 +16,7 @@ async function boot(text: string, timings: Partial<ConnTimings> = {}) {
   server = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'One', text }) }] });
   proxy = await startSlowProxy(server.port);
   h = await createHarness(server, {
-    connTimings: { workSilenceMs: SILENCE, aliveTimeoutMs: 300, lostRetryMs: 50, recheckMs: [50, 100], ...timings },
+    connTimings: { workSilenceMs: SILENCE, watchdogTimeoutMs: 300, lostRetryMs: 50, recheckMs: [50, 100], ...timings },
   });
   acc = await h.addAccount({ imap: { host: server.host, port: proxy.port, security: 'ssl' } });
   await waitForInboxCursors(h, [acc.id]);

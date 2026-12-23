@@ -70,6 +70,8 @@ export interface ConnTimings {
 
   /** After sleep: an IDLE connection that does not answer within this time is replaced. */
   aliveTimeoutMs: number;
+  /** The same for the regular watchdog, and after a work connection went silent: a slow server is not dead. */
+  watchdogTimeoutMs: number;
   /** Waits before a failed Inbox sync or folder discovery is tried again (the last one repeats). */
   recheckMs: number[];
   /** Accounts connect one after the other: `staggerMs` apart plus a random part up to `jitterMs`. */
@@ -102,6 +104,7 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   loginTimeoutMs: 40 * SEC,
   staleAttemptMs: 15 * SEC,
   aliveTimeoutMs: 10 * SEC,
+  watchdogTimeoutMs: 40 * SEC,
   recheckMs: [5 * SEC, 30 * SEC, MIN, 2 * MIN, 5 * MIN],
   staggerMs: 200,
   jitterMs: 300,

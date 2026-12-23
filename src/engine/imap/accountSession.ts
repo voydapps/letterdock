@@ -254,7 +254,7 @@ export class AccountSession {
       () => Math.min(4, Math.max(1, this.ctx.settings().maxWorkConnectionsPerAccount)),
       this.shared.semaphore,
       () => (this.usesIdle ? this.t.workIdleCloseMs : this.t.workIdleCloseNoIdleMs),
-      () => void this.pingIdle(),
+      () => void this.pingIdle(this.t.watchdogTimeoutMs, false),
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');
@@ -902,11 +902,14 @@ export class AccountSession {
       if (by === 'resume') this.pool?.dropAll(); // only work connections: open them again when needed
       return;
     }
-    await this.pingIdle();
+    await this.pingIdle(this.t.aliveTimeoutMs, true);
   }
 
-  /** Ask the main connection for a sign of life; without one it is replaced. */
-  private async pingIdle(): Promise<void> {
+  /**
+   * Ask the main connection for a sign of life; without one it is replaced. `dropWork`: running work
+   * connections are most likely dead too (after sleep). Otherwise they have their own silence limit.
+   */
+  private async pingIdle(limitMs: number, dropWork: boolean): Promise<void> {
     const c = this.idleClient;
     if (!c || this.aliveCheck) return;
     this.aliveCheck = true;
@@ -915,12 +918,12 @@ export class AccountSession {
       await Promise.race([
         c.noop(),
         new Promise((_, reject) => {
-          timer = this.t.timers.set(() => reject(new Error('no answer')), this.t.aliveTimeoutMs);
+          timer = this.t.timers.set(() => reject(new Error('no answer')), limitMs);
         }),
       ]);
     } catch {
       if (this.idleClient === c) {
-        this.pool?.dropAll();
+        if (dropWork) this.pool?.dropAll();
         this.idleLost(c);
       }
     } finally {
@@ -965,7 +968,7 @@ export class AccountSession {
     };
     every(this.t.tickMs, 'ticker', () => this.tick());
     if (this.usesIdle) {
-      every(this.t.watchdogMs, 'watchdog', () => void this.pingIdle());
+      every(this.t.watchdogMs, 'watchdog', () => void this.pingIdle(this.t.watchdogTimeoutMs, false));
     }
   }
 

@@ -330,10 +330,10 @@ describe('a job of the user, and a connection that dies or hangs meanwhile', () 
     expect(runs).toBe(1);
   });
 
-  it('a click does not wait for background jobs that hang, also when both connections have one', async () => {
-    const ids = await boot({ connTimings: FAST });
+  for (const lane of ['background', 'sync'] as const) it(`a click does not wait for ${lane} jobs that hang, also when both connections have one`, async () => {
+    const ids = await boot({ connTimings: { ...FAST, readSilenceMs: 500 } });
     const held = imap.holdCommands(['STATUS']); // (the main connection still answers)
-    const jobs = [1, 2].map(() => session().run('background', (c) => c.status('INBOX', { messages: true })).catch(() => undefined));
+    const jobs = [1, 2].map(() => session().run(lane, (c) => c.status('INBOX', { messages: true })).catch(() => undefined));
     await waitFor('both hang', () => held.held() === 2);
     await quiet(600);
     const t0 = Date.now();

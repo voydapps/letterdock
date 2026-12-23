@@ -287,7 +287,7 @@ export class AccountSession {
       this.t.workRest,
       this.t.workKeepMs,
       this.t.backgroundLongMs,
-      { ms: this.t.openSilenceMs, ask: () => void this.pingIdle(this.t.aliveTimeoutMs, true, true) },
+      { ms: this.t.openSilenceMs, endMs: this.t.readSilenceMs, ask: () => void this.pingIdle(this.t.aliveTimeoutMs, true, true) },
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');

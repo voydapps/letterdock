@@ -499,3 +499,126 @@ it('the limit over all accounts: a job of a user goes before the ones that waite
   await Promise.all(all);
   expect(order).toEqual(['user 1', 'user 2', 'sync 1', 'sync 2']);
 });
+
+describe('a click has no place because other jobs are silent', () => {
+  const END = 200;
+  /** Connections that answer after the time that is asked for; `Infinity`: never. A closed one ends its command. */
+  function slowServer(size = 2) {
+    let logins = 0;
+    type C = { usable: boolean; got: number; cut: Set<() => void> };
+    const pool = new WorkPool(
+      async () => {
+        logins++;
+        const c: C & Record<string, unknown> = { usable: true, got: 0, cut: new Set(), stats: () => ({ sent: 0, received: c.got }) };
+        c.noop = async () => undefined;
+        c.close = () => {
+          c.usable = false;
+          for (const cut of c.cut) cut();
+        };
+        c.logout = async () => (c.close as () => void)();
+        return c as unknown as ImapFlow;
+      },
+      () => size, new Semaphore(12), () => 60_000, undefined, { afterMs: 60_000, checkMs: 100, graceMs: 200 }, 0, END / 4,
+      { ms: END / 4, endMs: END, ask: () => undefined },
+    );
+    const command = (client: ImapFlow, ms: number) =>
+      new Promise<void>((res, rej) => {
+        const c = client as unknown as C;
+        const cut = () => rej(new Error('connection closed'));
+        c.cut.add(cut);
+        if (ms < Infinity) setTimeout(() => c.usable && (c.got++, c.cut.delete(cut), res()), ms);
+      });
+    const click = async () => {
+      const t0 = performance.now();
+      await pool.run('user', (c) => command(c, 5));
+      return performance.now() - t0;
+    };
+    return { pool, command, click, logins: () => logins };
+  }
+
+  it('two syncs that hang: one of them gives its place back, and is done again', async () => {
+    const s = slowServer();
+    const runs = [0, 0];
+    const jobs = runs.map((_, i) => s.pool.run('sync', (c) => s.command(c, runs[i]!++ === 0 && runs[0]! > 0 ? Infinity : 5)));
+    void jobs[1]!.catch(() => undefined);
+    const took = await s.click();
+    expect(took).toBeGreaterThan(END * 0.8);
+    expect(took).toBeLessThan(END * 2.5);
+    await jobs[0];
+    expect(runs).toEqual([2, 1]); // one job for one click
+    expect(s.logins()).toBe(3);
+    await s.pool.close();
+  });
+
+  it('a background job goes before a sync', async () => {
+    const s = slowServer();
+    const ended: string[] = [];
+    for (const lane of ['sync', 'background'] as const) {
+      let runs = 0;
+      void s.pool.run(lane, (c) => s.command(c, runs++ === 0 ? Infinity : 5).catch((e) => (ended.push(lane), Promise.reject(e)))).catch(() => undefined);
+    }
+    await s.click();
+    expect(ended).toEqual(['background']);
+    await s.pool.close();
+  });
+
+  it('jobs that are only slow get through, however often the user clicks', async () => {
+    const s = slowServer(1);
+    for (const lane of ['background', 'sync'] as const) {
+      let runs = 0;
+      let done = false;
+      const job = s.pool.run(lane, (c) => (runs++, s.command(c, END * 1.25))).then(() => (done = true));
+      const clicks: Promise<number>[] = [];
+      while (!done && clicks.length < 100) {
+        clicks.push(s.click());
+        await quiet(END / 5);
+      }
+      await job;
+      expect(runs).toBe(2);
+      await Promise.all(clicks);
+    }
+    await s.pool.close();
+  });
+
+  it('random jobs and clicks: every one is done, none is ended more than three times', async () => {
+    let seed = 7;
+    const rand = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const s = slowServer();
+    let going = true;
+    const waits: Promise<number>[] = [];
+    const clicking = (async () => {
+      while (going) {
+        waits.push(s.click());
+        await quiet(rand() * END * 0.6);
+      }
+    })();
+    let most = 0;
+    await Promise.all(
+      Array.from({ length: 14 }, async () => {
+        await quiet(rand() * END * 8);
+        const parts = Array.from({ length: 1 + Math.floor(rand() * 3) }, () => END * (rand() < 0.4 ? 1 + rand() * 3 : rand() * 0.5));
+        let runs = 0;
+        await s.pool.run(rand() < 0.5 ? 'sync' : 'background', async (c) => {
+          most = Math.max(most, ++runs);
+          for (const ms of parts) await s.command(c, ms);
+        });
+      }),
+    );
+    going = false;
+    await clicking;
+    expect(Math.max(...(await Promise.all(waits)))).toBeLessThan(END * 12);
+    expect(most).toBeGreaterThan(1);
+    expect(most).toBeLessThanOrEqual(4);
+    await s.pool.close();
+  }, 60_000);
+
+  it('the pool closes: a job that was ended for a click is not done again', async () => {
+    const s = slowServer(1);
+    const job = s.pool.run('sync', (c) => s.command(c, Infinity)).catch((e: Error) => e.message);
+    const click = s.click().catch(() => 0);
+    await quiet(END * 1.1);
+    await s.pool.close();
+    expect(await job).toMatch(/closed/);
+    await click;
+  });
+});

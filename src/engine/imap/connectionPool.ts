@@ -214,6 +214,10 @@ interface Job {
   run: (c: ImapFlow) => Promise<unknown>;
   resolve: (v: unknown) => void;
   reject: (e: unknown) => void;
+  /** Of the user: another job was ended to make place for this one. */
+  helped?: boolean;
+  /** Of a sync or background job: how often it was ended for a click. */
+  ends?: number;
 }
 
 /** The pool was closed (stop, going offline): a connection problem, never the fault of the job. */
@@ -266,7 +270,7 @@ export class WorkPool {
   /** Jobs that wait for a place in the limit over all accounts. */
   private turns = new Set<{ job: Job; hurry?: () => void }>();
   /** The running jobs: their connection, and since when it gives nothing. */
-  private running = new Map<Job, { client: ImapFlow; bytes: number; at: number; asked: boolean }>();
+  private running = new Map<Job, { client: ImapFlow; bytes: number; at: number; asked: boolean; ended: boolean }>();
   private lookTimer: ReturnType<typeof setTimeout> | null = null;
   /** When the user opened something last. */
   private userAt = -Infinity;
@@ -285,8 +289,15 @@ export class WorkPool {
     private readonly keepMs = 0,
     /** A background job that runs longer than this does not hold up the others any more. */
     private readonly backgroundLongMs = DEFAULT_TIMINGS.backgroundLongMs,
-    /** The user waits, and a connection gives nothing for this long: `ask` whether the line is dead. */
-    private readonly quiet: { ms: number; ask: () => void } = { ms: DEFAULT_TIMINGS.openSilenceMs, ask: () => undefined },
+    /**
+     * The user waits, and a connection gives nothing for `ms`: `ask` whether the line is dead. After `endMs` a sync
+     * or background job gives its place to a click that has none.
+     */
+    private readonly quiet: { ms: number; endMs: number; ask: () => void } = {
+      ms: DEFAULT_TIMINGS.openSilenceMs,
+      endMs: DEFAULT_TIMINGS.readSilenceMs,
+      ask: () => undefined,
+    },
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -369,10 +380,18 @@ export class WorkPool {
     }
     const quiet = [...this.running].filter(([, r]) => now - r.at >= this.quiet.ms);
     const queued = this.queues.user.length > 0;
-    // A click has no place: a background job that hangs gives its own back. (They only read, and are done again later.)
-    if (queued && this.active >= this.maxSize()) {
-      const hangs = quiet.find(([job]) => job.priority === 'background');
-      if (hangs) this.discard(hangs[1].client);
+    // A click has no place: a sync or background job that hangs gives its own back, one for one click. They only
+    // read, and are done again (see `execute`). It may only be slow, so each time it gets twice as long as before.
+    const click = this.active >= this.maxSize() ? this.queues.user.find((j) => !j.helped) : undefined;
+    if (click) {
+      const hang = [...this.running].filter(([job, r]) => job.priority !== 'user' && !r.ended && now - r.at >= this.quiet.endMs * 2 ** (job.ends ?? 0));
+      const [job, r] = hang.find(([j]) => j.priority === 'background') ?? hang[0] ?? [];
+      if (job && r) {
+        click.helped = true;
+        r.ended = true;
+        job.ends = (job.ends ?? 0) + 1;
+        this.discard(r.client);
+      }
     }
     // Silence alone proves nothing, a search may take long. The main connection tells whether the line is dead.
     const ask = queued || [...this.running.keys()].some((job) => job.priority === 'user') ? quiet.filter(([, r]) => !r.asked) : [];
@@ -420,7 +439,7 @@ export class WorkPool {
       if (this.closed) throw poolClosed(); // closed while connecting: do not start work
       this.busy.add(client);
       jobStarts.set(client, { queueMs: got - job.since, connectMs: performance.now() - got, newConnection });
-      this.running.set(job, { client, bytes: client.stats?.().received ?? 0, at: performance.now(), asked: false });
+      this.running.set(job, { client, bytes: client.stats?.().received ?? 0, at: performance.now(), asked: false, ended: false });
       if (!this.lookTimer) this.look();
       const result = await job.run(client);
       job.resolve(result);
@@ -431,7 +450,8 @@ export class WorkPool {
         this.dropIdle(); // most likely just as dead: the next job must not wait for them as well
         this.onSilent();
       }
-      job.reject(e);
+      if (this.running.get(job)?.ended && !this.closed) this.queues[job.priority].unshift(job);
+      else job.reject(e);
     } finally {
       if (client) this.busy.delete(client);
       this.running.delete(job);

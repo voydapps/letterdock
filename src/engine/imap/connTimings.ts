@@ -66,6 +66,7 @@ export interface ConnTimings {
   /**
    * A read of the user (a search, "load more", a click on a folder) got nothing for this long, and the main
    * connection still answers: only its own connection is dead. It is ended, and the read is done again, once.
+   * Also when a click has no place: a sync or background job that got nothing for this long gives its own back.
    */
   readSilenceMs: number;
 

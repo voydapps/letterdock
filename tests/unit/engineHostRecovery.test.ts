@@ -49,6 +49,7 @@ class FakeChild extends EventEmitter {
 }
 
 vi.mock('electron', () => ({ utilityProcess: { fork: () => new FakeChild() } }));
+const { STILL_PREPARING } = await import('../../src/shared/errors');
 const { EngineHost, SLOW_START_MS } = await import('../../src/main/engineHost');
 
 const events: string[] = [];
@@ -204,9 +205,9 @@ describe('start', () => {
     let finish!: () => void;
     FakeChild.script = [(_c, ch) => (ch === 'engine.init' ? new Promise<object>((r) => (finish = () => r({}))) : 'pong')];
     start();
-    const early = host.request('x').catch((e: { retryable: boolean }) => e.retryable);
+    const early = host.request('x').catch((e: unknown) => e);
     await pass(SLOW_START_MS + 1000);
-    expect(await early).toBe(true);
+    expect(await early).toMatchObject({ retryable: true, details: STILL_PREPARING }); // (the window says it calmly)
     expect(slowStart).toHaveBeenCalledTimes(1);
     const done = slowStart.mock.calls[0]![0] as AbortSignal;
     await pass(20 * 60_000);

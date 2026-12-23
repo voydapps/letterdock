@@ -20,6 +20,9 @@ const RETRYABLE: Record<ErrorCode, boolean> = {
   INTERNAL: false,
 };
 
+/** `details` of the answer while a slow start still goes on (an update of the database). Nothing is wrong then. */
+export const STILL_PREPARING = 'still preparing';
+
 /** Build a plain AppError object (safe to send over IPC). */
 export function makeError(
   code: ErrorCode,

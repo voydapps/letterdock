@@ -639,7 +639,7 @@ export const useList = create<ListState>((set, get) => ({
     set(dropSticky(get()));
   },
   clearSelection: () => {
-    if (get().selectMode) set({ selectedIds: [] });
+    if (get().selectMode) set({ selectedIds: [], anchorId: null });
     else set(leaveBoxMode(get()));
     set(dropSticky(get()));
   },
@@ -774,6 +774,7 @@ async function loadSearch(
         },
       };
     });
+    set(settle(get()));
   } catch (e) {
     if (mine !== seq) return;
     set({ loading: false, error: asAppError(e) });

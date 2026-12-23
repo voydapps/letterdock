@@ -2679,6 +2679,9 @@ kbd {
   .srow.sel {
     outline: 2px solid Highlight;
   }
+  .row.open {
+    outline: 1px dashed Highlight;
+  }
   .btn.primary {
     forced-color-adjust: none;
     background: ButtonText;

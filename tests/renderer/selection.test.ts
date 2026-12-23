@@ -515,6 +515,38 @@ describe('rows and the reading pane while ticking', () => {
   });
 });
 
+describe('command box and narrow window', () => {
+  it('Delete in the command box sends the ticked row, not the open mail', async () => {
+    const { list } = await setup();
+    const { useApp } = await import('../../src/renderer/src/store/app');
+    useApp.setState({
+      accounts: [{ id: 'a1', email: 's@example.com', displayName: 'A', enabled: true }] as never,
+    });
+    const { buildCommands } = await import('../../src/renderer/src/features/light/commands');
+    const { useUi } = await import('../../src/renderer/src/store/ui');
+    useUi.setState({ view: { kind: 'folder', folderId: 1 }, page: 'mail' });
+    list.getState().selectOnly(1);
+    list.getState().tick(3);
+    buildCommands()
+      .find((c) => c.id === 'delete')!
+      .run();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls.find((c) => c.channel === 'messages.apply')!.req.messageIds).toEqual([3]);
+    expect(sel(list)).toEqual([1]);
+  });
+
+  it('deleting a ticked row keeps the reader of the open mail', async () => {
+    const { list, actions } = await setup();
+    const { useUi } = await import('../../src/renderer/src/store/ui');
+    useUi.setState({ mode: 'narrow', readerOpen: true });
+    list.getState().selectOnly(1);
+    list.getState().tick(3);
+    await actions.applyToMessages(sel(list), { type: 'delete' });
+    expect(useUi.getState().readerOpen).toBe(true);
+    expect(sel(list)).toEqual([1]);
+  });
+});
+
 describe('copying', () => {
   it('falls back to the copy command when the clipboard is refused', async () => {
     const { copyText } = await import('../../src/renderer/src/lib/clipboard');

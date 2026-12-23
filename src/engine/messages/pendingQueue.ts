@@ -461,11 +461,6 @@ export class PendingQueue {
     return (this.ops.get(accountId) ?? []).filter((o): o is FolderOp => isFolderOp(o));
   }
 
-  /** The newest folder op of the account (only a waiting one may be merged into). */
-  lastFolderOp(accountId: string): FolderOp | undefined {
-    return this.folderOps(accountId).at(-1);
-  }
-
   private insertStmt?: Statement;
   private deleteStmt?: Statement;
 

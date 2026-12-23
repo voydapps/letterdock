@@ -152,6 +152,8 @@ export interface SecretsClient {
 export interface PendingOpsApi {
   /** Number of changes of this account that are not on the server yet. */
   count(accountId: string): number;
+  /** What was said at the last try of a change that waits (AccountStatus.pendingReason). */
+  waitingReason?(accountId: string): string | null;
   /** Send the waiting changes now. Resolves when the queue is empty or cannot go on. */
   flush(accountId: string): Promise<void>;
   /** Waits for a send that is running right now (does not start one). */
@@ -357,6 +359,12 @@ export interface EngineContext {
 }
 
 /** Everything of one account that waits for the server: queued changes plus draft uploads. */
+/** The part of the account status about changes that are not on the server yet. */
+export function pendingStatus(ctx: EngineContext, accountId: string): { pendingCount: number; pendingReason?: string } {
+  const why = ctx.pendingOps?.waitingReason?.(accountId);
+  return { pendingCount: pendingTotal(ctx, accountId), ...(why ? { pendingReason: why } : {}) };
+}
+
 export function pendingTotal(ctx: EngineContext, accountId: string): number {
   return (ctx.pendingOps?.count(accountId) ?? 0) + (ctx.drafts?.queuedCount(accountId) ?? 0);
 }

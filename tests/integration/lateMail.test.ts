@@ -7,7 +7,7 @@ import { rowKey } from '../../src/engine/messages/identity';
 import type { AppEvent, CleanupLogRes, CleanupPreview, JobProgress, SenderChoiceValue } from '../../src/shared/ipc';
 import { KNOWN_PROVIDERS } from '../../src/shared/providers';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
-import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
+import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
 
 const DAY = 86_400_000;
 const NEWS = 'news@shop.example';
@@ -420,6 +420,59 @@ describe('a folder is deleted before its check for missing mail ever ended', () 
     await expect(remove()).rejects.toThrow('cannot check');
     expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
     expect(h!.eventsOfType('folder:conflict')).toMatchObject([{ op: 'delete', reason: 'notChecked' }]);
+  });
+});
+
+describe('a mail in Trash that was not shown while a move waited, and that is older than the "keep mail" days', () => {
+  const twin = mail('Old', 200);
+  async function old(o: FakeImapOptions): Promise<void> {
+    await boot({ inbox: [twin, mail('Two')], ...o }, { syncDays: 365 });
+    await waitFor('both are here', () => here('INBOX').length === 2);
+    db().prepare('UPDATE folder SET history_complete = 0, oldest_synced_uid = 1').run();
+  }
+  /** As after a restart: what was only planned is not done. */
+  const forget = () => ((h!.engine.actions as unknown as { fetchNow(): void }).fetchNow = () => undefined);
+  const trash = () => h!.engine.sessions.get(acc).syncFolderById(folder('Trash'));
+
+  it('the first one stays in the end: the copy is found by the next check', async () => {
+    await old({ plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'INUSE', times: 1e6 });
+    await call('messages.apply', { messageIds: [idOf('INBOX', 'Old')], action: { type: 'delete' } });
+    await h!.engine.actions.drain();
+    await trash();
+    expect([on('Trash'), here('Trash')]).toEqual([['Old'], ['Old']]);
+    forget();
+    server!.allowCommands();
+    server!.rejectNext(['UID STORE', 'UID EXPUNGE'], { code: 'NOPERM', times: 1e6 });
+    await sent();
+    server!.allowCommands();
+    expect([here('INBOX'), here('Trash')]).toEqual([['Old', 'Two'], []]);
+    await check('Trash');
+    expect(here('Trash')).toEqual(['Old']);
+  });
+
+  it('it was another one that is the same: both are shown', async () => {
+    await old({});
+    server!.dropOnCommands(['UID MOVE']);
+    await call('messages.apply', { messageIds: [idOf('INBOX', 'Old')], action: { type: 'delete' } });
+    await waitFor('sent, no answer', () => {
+      const [op] = h!.engine.actions.queue.forAccount(acc);
+      return op?.kind === 'move' && op.p.sent !== undefined && !op.inFlight;
+    });
+    const hold = server!.holdCommands(['UID MOVE']);
+    server!.deliver('Trash', twin);
+    await waitFor('seen', async () => {
+      await trash().catch(() => undefined);
+      const [op] = h!.engine.actions.queue.forAccount(acc);
+      return op?.kind === 'move' && op.p.sent?.copy !== undefined;
+    });
+    hold.release();
+    server!.allowCommands();
+    await sent();
+    await h!.engine.actions.drain();
+    expect(on('Trash')).toEqual(['Old', 'Old']);
+    await check('Trash');
+    expect(here('Trash')).toEqual(['Old', 'Old']);
   });
 });
 

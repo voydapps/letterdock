@@ -1,6 +1,6 @@
 import type { Account, AccountStatus } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
-import { pendingTotal, type EngineContext } from '../context';
+import { pendingStatus, type EngineContext } from '../context';
 import { AccountSession, type RetryReason, type SessionShared } from './accountSession';
 import { IdleBudget, Semaphore } from './connectionPool';
 import { HostBudgets } from './loginBudget';
@@ -159,7 +159,7 @@ export class SessionManager {
           lastSyncAt: null,
           error: null,
           nextRetryAt: null,
-          pendingCount: pendingTotal(this.ctx, a.id),
+          ...pendingStatus(this.ctx, a.id),
         }
       );
     });

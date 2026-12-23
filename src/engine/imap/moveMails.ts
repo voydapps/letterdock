@@ -53,7 +53,8 @@ export type MoveOutcome =
   | { is: 'moved'; uid: number | null; was: number | null }
   | { is: 'home'; uid: number; why: 'flagged' | 'looked' }
   /** (`uid` null: it was looked for, and its number is not known.) */
-  | { is: 'home'; uid: number | null; why: 'refused'; error: AppError }
+  /** `notSure`: one that looks almost the same is there (`notToldError`). */
+  | { is: 'home'; uid: number | null; why: 'refused'; error: AppError; notSure?: true }
   | { is: 'later'; uid: number; error: AppError }
   | { is: 'gone' };
 
@@ -367,7 +368,7 @@ export async function moveMails<T extends MoveItem>(
       if (!at.has(i)) {
         if (hit) res.of.set(i, { is: 'moved', uid: hit.uid, was: null });
         // (Sent before, and it is not in the target: then it is this one here.)
-        else if (here.unsure.has(i) && !(i.sent && found.unsure.has(i))) res.of.set(i, { is: 'home', uid: null, why: 'refused', error: notToldError(o.what) });
+        else if (here.unsure.has(i) && !(i.sent && found.unsure.has(i))) res.of.set(i, { is: 'home', uid: null, why: 'refused', notSure: true, error: notToldError(o.what) });
         else res.of.set(i, i.sent || (knownBy(i) && found.unsure.has(i)) ? { is: 'moved', uid: null, was: null } : { is: 'gone' });
       }
       // Without the MOVE command a move is "copy, then delete": here only the copy was made.

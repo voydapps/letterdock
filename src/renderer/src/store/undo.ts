@@ -95,6 +95,7 @@ export const useUndo = create<UndoState>((set) => ({
   },
   drop: (token) =>
     set((s) => {
+      taken.delete(token);
       const gone = new Set(s.steps.filter((x) => x.tokens.includes(token)).map((x) => x.seq));
       if (gone.size === 0) return {};
       const shown = s.shown.filter((x) => !gone.has(x));
@@ -141,6 +142,16 @@ export function restoreWords(r: {
   ]
     .filter(Boolean)
     .join(' ');
+}
+
+/** The server refused what the History had said. */
+export function stillThereText(count: number, maybe: number): string {
+  const it = count === 1 ? 'It' : 'They';
+  const where =
+    maybe > 0
+      ? 'may still be in Trash. Please look there.'
+      : `${count === 1 ? 'is' : 'are'} still in Trash.`;
+  return `${countMessages(count)} could not be put back. ${it} ${where}`;
 }
 
 const KIND_WORDS: Record<UndoKind, string> = {
@@ -205,6 +216,9 @@ function showResult(result: UndoResult): void {
   else useUndo.setState((c) => ({ shown: [], result, stamp: c.stamp + 1, announce: result.text }));
 }
 
+/** What was taken back last, by token: the server may still refuse it. */
+const taken = new Map<string, { step: UndoStep; out: Outcome }>();
+
 // Undo calls run one after the other: a second Ctrl+Z must not overtake the first.
 let chain: Promise<unknown> = Promise.resolve();
 function queued<T>(fn: () => Promise<T>): Promise<T> {
@@ -258,6 +272,8 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
       try {
         const r = await call('messages.undo', { undoToken: token });
         restored += r.restored.length;
+        taken.delete(token);
+        if (r.restored.length > 0) taken.set(token, { step, out });
         asked += r.asked ?? r.restored.length;
         if (r.asked === undefined) told = false;
         out.gone += r.gone ?? 0;
@@ -285,8 +301,9 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
     if (step.kind !== 'other') {
       out.failed += asked - restored;
       out.asked += asked;
-    } else if (restored === 0) out.failed += step.count;
+    } else if (restored === 0 && (!told || asked > 0)) out.failed += step.count;
   }
+  for (const k of taken.keys()) if (taken.size > UNDO_MAX_STEPS) taken.delete(k);
   return out;
 }
 
@@ -302,6 +319,53 @@ function keepForLater(o: Outcome): void {
   useUndo.setState((s) => ({
     steps: [...s.steps, ...o.again].sort((a, b) => a.seq - b.seq).slice(-UNDO_MAX_STEPS),
   }));
+}
+
+/**
+ * The server refused what an undo had said (`undo:changed`): correct the words, and offer the step again. Waits for an
+ * undo that is running, because its words come first.
+ */
+export function undoRefused(
+  list: readonly { undoToken: string; count: number; maybe: number }[],
+): Promise<void> {
+  return queued(async () => {
+    const outs = new Set<Outcome>();
+    for (const { undoToken, count, maybe } of list) {
+      const t = taken.get(undoToken);
+      if (!t) continue; // (another window, or the History)
+      const { out, step } = t;
+      const n = Math.min(count, out.restored);
+      out.asked = Math.max(out.asked, out.restored);
+      out.restored -= n;
+      out.failed += n;
+      out.unsure += n;
+      out.maybe += Math.min(maybe, n);
+      out.still += n - Math.min(maybe, n);
+      outs.add(out);
+      if (step.kind !== 'other') offerAgain({ ...step, tokens: [undoToken], count: n });
+    }
+    for (const out of outs) {
+      const result = resultOf(out);
+      if (!result) continue;
+      // A new action in the meantime owns the toast.
+      if (useUndo.getState().shown.length === 0) showResult(result);
+      else toast(result.text, { duration: 0 });
+    }
+  });
+}
+
+function offerAgain(step: UndoStep): void {
+  useUndo.setState((s) => {
+    const cur = s.steps.find((x) => x.seq === step.seq);
+    if (!cur)
+      return { steps: [...s.steps, step].sort((a, b) => a.seq - b.seq).slice(-UNDO_MAX_STEPS) };
+    const tokens = [...new Set([...step.tokens, ...cur.tokens])];
+    return {
+      steps: s.steps.map((x) =>
+        x === cur ? { ...cur, tokens, count: cur.count + step.count } : x,
+      ),
+    };
+  });
 }
 
 /** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */

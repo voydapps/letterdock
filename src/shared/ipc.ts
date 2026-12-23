@@ -99,6 +99,11 @@ export interface AccountStatus {
    */
   pendingCount: number;
   /**
+   * Why a change still waits, in plain words: what was said at its last try. A folder change goes first, because it
+   * holds up other folder changes. Missing when nothing was tried in vain. (Also after a restart.)
+   */
+  pendingReason?: string;
+  /**
    * Background download of mail bodies (Settings > Mail). Only present while an initial backfill of
    * more than 20 messages is running; absent for single new messages, when done, paused, offline or
    * stopped by the cache size limit. The status bar sums it over all accounts.
@@ -876,6 +881,7 @@ export interface UndoRes {
    *   still : of `unsure`: known to be still in the folder where the action put them. Missing = 0.
    *   maybe : of `unsure`: a message that is the same but for its size is there. Another undo does not help. Missing = 0.
    * The same token works again for `later` and `unsure`.
+   * `restored` is what this PC did; the server is told after that. When it refuses, `undo:changed` follows.
    * A message that is already where it was (the server refused the move, the user took it back) is not counted. So
    * `asked` 0 = there was nothing to put back.
    * When there was, and not one message came back, the call fails instead: `retryable` when it is not sure yet, else NOT_FOUND.
@@ -1902,8 +1908,11 @@ export type AppEvent =
   /**
    * An undo (of the toast or of the History) said that mail was restored, and the server did not have it any more when
    * the change was sent: `notBack` messages are not back. Show one quiet line.
+   * `refused`: the server did not put these back, they are still where the action put them (`maybe` of them: a message
+   * that is the same but for its size is there, and another undo does not help). The token can be used again. Correct
+   * what was said; `action:failed` with the reason comes too.
    */
-  | { type: 'undo:changed'; notBack: number }
+  | { type: 'undo:changed'; notBack: number; refused?: { undoToken: string; count: number; maybe: number }[] }
   /** Conversations changed (new mail, move, flag, merge). Re-fetch these rows. */
   | { type: 'conversations:changed'; accountId: AccountId; threadIds: string[] }
   /** Scheduled messages changed (added, rescheduled, sent, held, ...). Re-fetch `scheduled.list` / `scheduled.count`. */

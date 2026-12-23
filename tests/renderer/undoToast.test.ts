@@ -210,6 +210,54 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps).toEqual([]);
   });
 
+  it('the server refuses the way back: the line is corrected, and Ctrl+Z tries again', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('3 messages restored.');
+    await act(async () => t.undo.undoRefused([{ undoToken: 'a-3', count: 2, maybe: 0 }]));
+    expect(t.text()).toBe('1 of 3 restored. 2 are still in Trash.');
+    expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 2 }]);
+    await act(async () => t.undo.undoLast());
+    expect(calls).toEqual(['a-3', 'a-3']);
+    // Not one that this window took back.
+    await act(async () => t.undo.undoRefused([{ undoToken: 'x', count: 2, maybe: 0 }]));
+    expect(t.text()).toBe('3 messages restored.');
+  });
+
+  it('that answer comes before the last part is undone, and after a new action', async () => {
+    const t = await setup();
+    await act(async () =>
+      t.undo.useUndo.getState().push({ tokens: ['a-3', 'b-2'], count: 5, kind: 'archive' }),
+    );
+    const early = { undoToken: 'b-2', count: 2, maybe: 2 };
+    answer = async (token) => {
+      if (token === 'a-3') void t.undo.undoRefused([early]);
+      return { restored: Array.from({ length: Number(token.split('-')[1]) }, (_, i) => i) };
+    };
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe(
+      '3 of 5 restored. 2 may still be where they were moved to. Please look there.',
+    );
+    await t.push('c-1');
+    await act(async () => t.undo.undoRefused([{ undoToken: 'a-3', count: 3, maybe: 0 }]));
+    expect(t.text()).toBe('1 message deleted');
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      '0 of 5 restored. 3 are still where they were moved to. 2 may still be where they were moved to. Please look there.',
+    ]);
+    expect(t.undo.useUndo.getState().steps.map((s) => s.tokens)).toEqual([['a-3', 'b-2'], ['c-1']]);
+  });
+
+  it('a window of its own: "nothing to restore" is not "too late"', async () => {
+    const t = await setup();
+    answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });
+    await act(async () => t.undo.undoWithToken('v-1'));
+    expect(t.text()).toBe('Nothing to restore. The messages are where they were before.');
+    expect(t.toasts.getState().items).toEqual([]);
+  });
+
   it('nothing had to be restored: that is not "too late"', async () => {
     const t = await setup();
     await t.push('a-3');

@@ -10,14 +10,13 @@ import type {
 } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
-import { notYet, type ActionService, type MovedMail, type MoveEntry } from '../messages/actionService';
+import { CLEANUP_TOKEN as TOKEN, notYet, type ActionService, type MovedMail, type MoveEntry } from '../messages/actionService';
 import { DAY_MS, type SenderMail } from './senderMail';
 
 const KEEP_MS = 30 * DAY_MS;
 const MAX_ENTRIES = 1000;
 const MAX_ITEMS = 100_000;
 const SUBJECTS = 50;
-const TOKEN = 'cleanup:';
 
 interface LogRow {
   id: number;

@@ -47,21 +47,25 @@ export interface FolderOpsHost {
   kick(accountId: string): void;
 }
 
-/** After this many tries (more than an hour) words alone do not count any more. */
-const MAX_WORD_TRIES = 20;
+/** A change that is refused only in words, without a code, waits this long. Then it is taken back. */
+const WORDS_WAIT_MS = 10 * 60_000;
 
 /**
  * Does this refusal of a folder change pass? A change that waits holds up every other folder change, so only clear
  * answers count: "too many folders" does not pass, "too many requests" does. `names`: of the folder. The answer may
  * repeat them, and they say nothing about the refusal.
  */
-function isNotNow(text: string, names: readonly string[], tries: number): boolean {
-  let said = text.toLowerCase();
-  for (const n of names) if (n !== '') said = said.replaceAll(n.toLowerCase(), '');
-  const code = /^\[([A-Z-]+)/i.exec(said)?.[1]?.toUpperCase() ?? '';
-  if (/^(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG|THROTTLED)$/.test(code)) return true;
-  if (tries >= MAX_WORD_TRIES || (code !== '' && code !== 'LIMIT')) return false;
-  return /too many (\w+ ){0,2}(requests|commands|operations|connections)|rate.?limit|throttl|(try|retry)( again)? (later|in )|temporarily|temporary (error|failure|problem)|(server|system|mailbox|is|too) busy\b|(server|service) (is )?unavailable/i.test(said);
+function isNotNow(text: string, names: readonly string[]): 'code' | 'words' | null {
+  const code = /^\[([A-Z-]+)/i.exec(text)?.[1]?.toUpperCase() ?? '';
+  if (/^(INUSE|UNAVAILABLE|TRYAGAIN|SERVERBUG|THROTTLED)$/.test(code)) return 'code';
+  if (code !== '' && code !== 'LIMIT') return null;
+  let said = text;
+  for (const n of names) {
+    const name = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (n !== '') said = said.replace(new RegExp(`(?<![\\p{L}\\p{N}])${name}(?![\\p{L}\\p{N}])`, 'giu'), '');
+  }
+  const passes = /too many (\w+ ){0,2}(requests|commands|operations|connections)|rate.?limit|throttl|(try|retry)( again)? (later|in )|temporarily|temporary (error|failure|problem)|(server|system|mailbox|is|too) busy\b|(server|service) (is )?unavailable/i.test(said);
+  return passes ? 'words' : null;
 }
 
 const leafOf = (path: string, delimiter: string | null): string =>
@@ -239,8 +243,8 @@ export class FolderOps {
         const newOp = oldOp.slice(0, oldOp.length - leafOf(oldOp, row.delimiter).length) + leaf;
         this.rewritePaths(accountId, oldOp, newOp, row.delimiter);
       } else {
-        const last = this.queue.lastFolderOp(accountId);
-        if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id) {
+        const last = this.openRename(row, newPath);
+        if (last) {
           if (last.p.fromPath === newPath) this.queue.remove(last); // renamed back
           else {
             last.p = { ...last.p, toPath: newPath };
@@ -277,15 +281,14 @@ export class FolderOps {
     this.host.leaveFolder(row);
     let key = '';
     this.queue.atomic(() => {
-      const last = this.queue.lastFolderOp(accountId);
+      // Rename then delete = delete the original. Only when nothing is between the two: a folder that was made since
+      // can have the old name. Else the rename is sent, and then the folder is deleted under its new name.
+      const last = this.openRename(row);
       let path = row.path;
-      const below = row.delimiter ? row.path + row.delimiter : null;
-      const hasChildren = below !== null && this.ctx.folders.rowsForAccount(accountId).some((r) => r.path.startsWith(below));
-      if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id && !hasChildren) {
-        // Rename then delete = delete the original. Only when nothing is between the two: a folder that was made since
-        // can have the old name. Else the rename is sent, and then the folder is deleted under its new name.
+      if (last) {
         path = last.p.fromPath;
         this.queue.remove(last);
+        this.ctx.folders.renamePath(accountId, row.path, path, row.delimiter); // (also the folders in it)
       }
       key = `del:${accountId}:${path}`;
       this.errors.delete(key);
@@ -405,16 +408,46 @@ export class FolderOps {
     } catch (e) {
       const err = toAppError(e);
       // (imapflow throws when a folder command is refused, also for a passing reason.)
-      const notNow = err.code === 'SERVER_REJECTED' && isNotNow(err.details ?? '', this.namesIn(op), op.attempts);
-      return this.failed(accountId, op, notNow ? { ...err, retryable: true } : err);
+      const notNow = err.code === 'SERVER_REJECTED' ? isNotNow(err.details ?? '', this.namesIn(op)) : null;
+      const waits = notNow === 'code' || (notNow === 'words' && this.mayWait(op));
+      return this.failed(accountId, op, waits ? { ...err, retryable: true } : err);
     }
+  }
+
+  /** When a change was refused in words for the first time (since the app started, performance.now()). */
+  private wordsSince = new WeakMap<FolderOp, number>();
+  private mayWait(op: FolderOp): boolean {
+    const since = this.wordsSince.get(op) ?? performance.now();
+    this.wordsSince.set(op, since);
+    return performance.now() - since < WORDS_WAIT_MS * (this.ctx.actionPauseScale ?? 1);
   }
 
   /** The paths and names that this change sends to the server. */
   private namesIn(op: FolderOp): string[] {
     const d = this.delimiterFor(op.accountId);
-    const paths = op.kind === 'folderRename' ? [op.p.toPath, op.p.fromPath] : 'path' in op.p ? [op.p.path] : [];
+    const paths = this.pathsIn(op);
     return [...paths, ...paths.map((p) => leafOf(p, d))];
+  }
+  private pathsIn(op: FolderOp): string[] {
+    if (op.kind === 'folderRename') return [op.p.toPath, op.p.fromPath];
+    if (op.kind !== 'folderEmpty') return [op.p.path];
+    const row = this.ctx.folders.row(op.p.folderId);
+    return row ? [row.path] : [];
+  }
+
+  /**
+   * The rename of this folder that waits, when it can still be changed or cancelled: no folder change behind it is
+   * about one of its paths (or `newPath`).
+   */
+  private openRename(row: FolderRow, newPath?: string): FolderRenameOp | null {
+    const ops = this.queue.folderOps(row.account_id);
+    const i = ops.findLastIndex((o) => o.kind === 'folderRename' && o.p.folderId === row.id);
+    const op = ops[i];
+    if (op?.kind !== 'folderRename' || op.inFlight) return null;
+    const mine = [op.p.fromPath, op.p.toPath, ...(newPath === undefined ? [] : [newPath])];
+    const d = row.delimiter;
+    const near = (a: string, b: string) => a === b || (d !== null && (a.startsWith(b + d) || b.startsWith(a + d)));
+    return ops.slice(i + 1).some((o) => this.pathsIn(o).some((p) => mine.some((m) => near(p, m)))) ? null : op;
   }
 
   /** Read the folder list from the server again, in the background. `back`: a folder that comes back, with its mail. */

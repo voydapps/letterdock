@@ -34,10 +34,11 @@ import { remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import { fetchMails, isNeverSynced } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
-import { askGapCheck } from '../imap/gapCheck';
+import { askGapCheck, wantMail } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
 import { locate, moveMails, notToldError, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
 import {
+  isFolderOp,
   PendingQueue,
   shouldKeep,
   type DeleteOp,
@@ -121,6 +122,9 @@ export interface MoveEntry {
   /** `unsure`: a mail that is the same but for its size is there. Another try does not tell more. */
   maybe?: boolean;
 }
+
+/** An undo token of a clean-up is this and the id of its History entry. */
+export const CLEANUP_TOKEN = 'cleanup:';
 
 /** What an undo could not bring back yet, for the answer. `still` and `maybe` are only there when they say something. */
 export function notYet(open: readonly MoveEntry[]): { later: number; unsure: number; still?: number; maybe?: number } {
@@ -296,6 +300,11 @@ export class ActionService implements PendingOpsApi {
     return this.queue.count(accountId);
   }
 
+  waitingReason(accountId: string): string | null {
+    const ops = this.queue.forAccount(accountId).filter((o) => o.lastError !== null);
+    return (ops.find(isFolderOp) ?? ops[0])?.lastError ?? null;
+  }
+
   /** Moves that were sent, but the server did not answer: of these clean-ups, or of these messages. */
   unanswered(of: ReadonlySet<number>, by: 'logId' | 'msgId' = 'logId'): number {
     let n = 0;
@@ -433,9 +442,12 @@ export class ActionService implements PendingOpsApi {
     if (this.queue.count(accountId) === 0 || (!all && this.slowDown.has(accountId))) return Promise.resolve();
     this.slowDown.delete(accountId);
     const p: Promise<void> = this.runLoop(accountId, all).finally(() => {
-      const notBack = this.notBack.get(accountId) ?? 0;
+      const n = this.notBack.get(accountId);
       this.notBack.delete(accountId);
-      if (notBack > 0) this.ctx.hub.emit({ type: 'undo:changed', notBack });
+      if (n && n.gone + n.refused.size > 0) {
+        const refused = [...n.refused].map(([undoToken, r]) => ({ undoToken, ...r }));
+        this.ctx.hub.emit({ type: 'undo:changed', notBack: n.gone, ...(refused.length > 0 ? { refused } : {}) });
+      }
       if (this.runners.get(accountId) === p) this.runners.delete(accountId);
       this.background.delete(p);
       const again = this.rerun.get(accountId);
@@ -774,7 +786,9 @@ export class ActionService implements PendingOpsApi {
     if (p.sent?.copy === undefined || p.sent.copy === uid) return;
     const dest = p.destPath === undefined ? this.ctx.folders.row(p.destFolderId) : undefined;
     if (!dest) return;
-    askGapCheck(this.ctx, dest); // (it finds the mail also when another one there looks the same)
+    // A check finds it also after a restart, and when another one there looks the same.
+    if (this.ctx.folders.syncState(dest.id)?.uidvalidity === p.sent.uv) wantMail(this.ctx, dest.id, [p.sent.copy]);
+    askGapCheck(this.ctx, dest);
     this.fetchAgain(dest, { accountId: dest.account_id, mid: p.mid, key: p.key, date: p.date, size: p.size });
   }
 
@@ -1199,8 +1213,27 @@ export class ActionService implements PendingOpsApi {
     return this.sessions.has(accountId) && this.sessions.get(accountId).isReady();
   }
 
-  /** Mail that an undo said was restored, but that is gone: told once, at the end of a pass. */
-  private notBack = new Map<string, number>();
+  /** Mail that an undo said was restored, and it is not: told once, at the end of a pass. */
+  private notBack = new Map<string, { gone: number; refused: Map<string, { count: number; maybe: number }> }>();
+  /** Messages on their way back because of an undo, by the message id of the move. A refused one can be undone again. */
+  private undoing = new Map<MessageId, { token: string; entry: MoveEntry }>();
+
+  private noteNotBack({ accountId, p }: MoveOp, isGone: boolean, maybe: boolean): void {
+    const u = this.undoing.get(p.msgId);
+    let n = this.notBack.get(accountId);
+    if (!n) this.notBack.set(accountId, (n = { gone: 0, refused: new Map() }));
+    if (isGone) {
+      n.gone++;
+      return;
+    }
+    const token = p.undoOf !== undefined ? `${CLEANUP_TOKEN}${p.undoOf}` : u?.token;
+    if (token === undefined) return; // (undone before a restart)
+    const c = n.refused.get(token) ?? { count: 0, maybe: 0 };
+    n.refused.set(token, { count: c.count + 1, maybe: c.maybe + (maybe ? 1 : 0) });
+    if (p.undoOf !== undefined || !u) return; // (the History knows its mail)
+    const rec = this.undoStore.get(token);
+    this.undoStore.set(token, { createdAt: this.ctx.now(), entries: [...(rec?.entries ?? []), { ...u.entry, id: p.msgId }] });
+  }
 
   /** What the server refused for now in the pass over the queue that is running (per account). */
   private held = new Map<string, HeldOps>();
@@ -1267,6 +1300,7 @@ export class ActionService implements PendingOpsApi {
     this.ctx.log.info({ code: err.code, kind: ops[0]!.kind, ops: ops.length }, 'change kept for later');
     this.queue.noteFailure(ops, err.message, err.code);
     const { accountId } = ops[0]!;
+    if (this.sessions.has(accountId)) this.sessions.get(accountId).refreshStatus(); // (it has the reason)
     const tooMuch = isTooMuch(err.details ?? err.message);
     if (tooMuch) this.slowDown.add(accountId);
     if (err.code !== 'SERVER_REJECTED' || tooMuch || !this.canRun(accountId)) return 'stalled';
@@ -1716,7 +1750,7 @@ export class ActionService implements PendingOpsApi {
       /** The mail did not get to where this move takes it. */
       const didNotHappen = (op: MoveOp, isGone: boolean) => {
         const { key, date, size, logId, undo, undoOf } = op.p;
-        if (undo && isGone) this.notBack.set(accountId, (this.notBack.get(accountId) ?? 0) + 1);
+        if (undo && isGone) this.noteNotBack(op, true, false);
         if (logId !== undefined) undone.push({ accountId, key, date, size, logId });
         if (undoOf !== undefined) notBack.push({ accountId, key, date, size, logId: undoOf, gone: isGone });
       };
@@ -1787,6 +1821,7 @@ export class ActionService implements PendingOpsApi {
           continue;
         }
         if (out.why === 'refused') {
+          if (op.p.undo) this.noteNotBack(op, false, out.notSure === true);
           refused.push(op.p.msgId);
           error ??= out.error;
         }
@@ -1805,6 +1840,7 @@ export class ActionService implements PendingOpsApi {
         this.showAgain(row);
         updated.push(row.id);
       }
+      for (const { op } of list) if (op.p.undo) this.undoing.delete(op.p.msgId);
       if (undone.length > 0) this.watcher?.refused(undone);
       if (notBack.length > 0) this.watcher?.notRestored(notBack);
     });
@@ -1918,7 +1954,7 @@ export class ActionService implements PendingOpsApi {
     };
     let r: Awaited<ReturnType<ActionService['moveBack']>>;
     try {
-      r = await this.moveBack(left);
+      r = await this.moveBack(left, undefined, undefined, token);
     } catch (e) {
       keep(left);
       throw e;
@@ -1944,12 +1980,14 @@ export class ActionService implements PendingOpsApi {
    *   - A row that is gone (the folder was rebuilt, an old mail) is looked for, on the server too.
    *   - `lost`: not in the folder it was moved to any more (or `unsure`: could not be looked for).
    * Every message ends in exactly one of these lists or in `restored`.
-   * `inTx` runs in the transaction of every part with the entries that are back.
+   * `inTx` runs in the transaction of every part with the entries that are back. `token`: of the undo, when the server
+   * refuses the way back.
    */
   async moveBack(
     left: MoveEntry[],
     inTx?: (back: MoveEntry[]) => void,
     undoOf?: number,
+    token?: string,
   ): Promise<{ restored: MessageId[]; inPlace: MoveEntry[]; elsewhere: MoveEntry[]; lost: MoveEntry[] }> {
     const restored: MessageId[] = [];
     const inPlace: MoveEntry[] = [];
@@ -2007,6 +2045,7 @@ export class ActionService implements PendingOpsApi {
             ...(undoOf !== undefined ? { undoOf } : {}),
             accept: (row) => row.folder_id === found.get(row.id)!.destFolderId,
             inTx: (moved, back) => {
+              if (token !== undefined) for (const m of moved) this.undoing.set(m.id, { token, entry: found.get(m.id)! });
               for (const id of [...moved.map((m) => m.id), ...back]) done.add(id);
               for (const id of done) {
                 const e = found.get(id)!;

@@ -11,7 +11,7 @@ import type {
 } from '../../shared/ipc';
 import { AppException, makeError } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
-import { pendingTotal, type EngineContext } from '../context';
+import { pendingStatus, type EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import {
   createImapClient,
@@ -229,7 +229,7 @@ export class AccountSession {
       lastSyncAt: this.lastSyncAt,
       error: this.error,
       nextRetryAt: this.nextRetryAt,
-      pendingCount: pendingTotal(this.ctx, this.account.id),
+      ...pendingStatus(this.ctx, this.account.id),
       ...(prefetch ? { prefetch } : {}),
     };
   }

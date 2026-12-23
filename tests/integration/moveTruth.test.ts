@@ -264,19 +264,20 @@ describe('a folder that is renamed or made offline, cleaned up and deleted', () 
     expect([on('Trash'), exists('Projects'), exists('Moved')]).toEqual([['In', 'One', 'Two'], false, false]);
   });
 
-  it('a mail that could not come out of it keeps it, also when the rename comes after that move', async () => {
+  // "Projects" was made since: the rename has to go first. "Fresh" has nothing to do with it: no rename is sent.
+  it.each([['Projects', 'Moved'], ['Fresh', 'Projects']])('a mail that could not come out of it keeps it, also when the rename comes after that move (then: %s)', async (made, name) => {
     await three();
     server!.rejectNext(['UID MOVE'], { times: 1, text: 'No.' });
     await offline();
     await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
     await rename('Projects', 'Moved');
-    await create('Fresh');
+    await create(made);
     await remove('Moved');
     await online();
     await sent();
-    expect(on('Moved')).toEqual(['One', 'Person', 'Two']);
-    expect(conflicts()).toEqual([['delete', 'Moved']]);
-    await waitFor('it is back', () => here('Moved').length === 3);
+    expect(on(name)).toEqual(['One', 'Person', 'Two']);
+    expect(conflicts()).toEqual([['delete', name]]);
+    await waitFor('it is back', () => h!.engine.ctx.folders.rowByPath(acc, name) !== null && here(name).length === 3);
   });
 
   it('made, filled, cleaned up and deleted: the server never sees it', async () => {
@@ -532,8 +533,21 @@ describe('Trash was rebuilt, and the server counts the sizes in another way now'
     expect([on('INBOX'), on('Trash')]).toEqual([[], ['First', 'One', 'Two']]);
     await waitFor('they are shown where they are', () => here('INBOX').length === 0 && here('Trash').length === 3);
     expect(h!.eventsOfType('action:failed').flatMap((e) => e.messageIds)).toHaveLength(2);
-    expect(h!.eventsOfType('undo:changed')).toEqual([]); // (it would say: moved or deleted on another device)
+    const { undoToken } = end;
+    expect(h!.eventsOfType('undo:changed')).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 2 }] }]);
     expect((await history())[0]).toMatchObject({ restored: 0, gone: 0, unsure: 2 });
+  });
+
+  it('undo before the next sync: what it said is corrected, and a second one says where to look', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const { undoToken } = await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    await sent();
+    longer();
+    await undo(undoToken);
+    await waitFor('told', () => h!.eventsOfType('undo:changed').length > 0);
+    expect(h!.eventsOfType('undo:changed')).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 2 }] }]);
+    await waitFor('they are shown where they are', () => here('INBOX').length === 0 && here('Trash').length === 3);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { message: expect.stringContaining('may still be in Trash') } });
   });
 });
 
@@ -746,6 +760,40 @@ describe('Resting', () => {
     expect(r.next()).toBe(5000);
     r.finish([]);
     expect(r.any).toBe(false);
+  });
+});
+
+describe('a change that was refused many times before the restart', () => {
+  it('is sent once in a pass', async () => {
+    await boot({ inbox: [mail('One')] });
+    let sentTimes = 0;
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1e6, before: () => sentTimes++ });
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    h!.engine.actions.queue.forAccount(acc)[0]!.attempts = 7;
+    await online();
+    await h!.engine.actions.drain();
+    expect([sentTimes, count()]).toEqual([1, 1]);
+  });
+});
+
+describe('an undo said "restored", and the server refused the way back', () => {
+  const told = () => h!.eventsOfType('undo:changed');
+  it.each(['delete', 'clean-up'])('the user is told, and the same undo works again (%s)', async (what) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const undoToken = (what === 'delete' ? await act(rows('INBOX').map((m) => m.id), { type: 'delete' }) : await clean()).undoToken!;
+    await sent();
+    await sync('Trash');
+    server!.rejectNext(['UID MOVE'], { code: 'NOPERM', times: 1 });
+    expect((await undo(undoToken)).restored).toHaveLength(2);
+    await waitFor('told', () => told().length > 0);
+    expect(told()).toEqual([{ type: 'undo:changed', notBack: 0, refused: [{ undoToken, count: 2, maybe: 0 }] }]);
+    expect([here('INBOX'), here('Trash')]).toEqual([[], ['One', 'Two']]);
+    expect(await undo(undoToken)).toMatchObject({ asked: 2, unsure: 0 });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], []]);
+    expect(told()).toHaveLength(1);
+    await expect(undo(undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
   });
 });
 
@@ -1335,12 +1383,68 @@ describe('the server says "not now" to one change', () => {
     expect([exists('Fresh'), exists('Projects'), conflicts()]).toEqual([what !== 'delete', what === 'create', []]);
   });
 
-  it.each(['Too many folders.', 'Cannot create "Temporary, Busy" here', 'Folder Rate limits not allowed', 'Mailbox name not allowed, try again with another one', 'too many requests'])('a folder change does not wait for ever ("%s")', async (text) => {
+  it.each(['A', 'Un', 'e'])('the new name of the folder (%s) does not change what the server said', async (newName) => {
+    await boot({ folders: { Projects: [] } });
+    server!.rejectNext(['RENAME'], { times: 1000, ...(newName === 'e' ? { text: 'Please try again later.' } : { code: 'UNAVAILABLE', text: 'No' }) });
+    await offline();
+    await call('folders.rename', { folderId: folder('Projects'), newName });
+    await online();
+    await tried();
+    expect([count(), conflicts()]).toEqual([1, []]);
+  });
+
+  it.each(['Temporary failure, try again later', 'too many requests'])('a folder change waits about ten minutes ("%s"), then it is taken back, and the reason was there', async (text) => {
+    const SCALE = 0.002; // (1.2 seconds)
+    await boot({ folders: { Projects: [] } }, { actionPauseScale: SCALE });
+    server!.rejectNext(['RENAME'], { times: 1e6, text });
+    const t = performance.now();
+    await offline();
+    await call('folders.rename', { folderId: folder('Projects'), newName: 'Fresh' });
+    await online();
+    await waitFor('tried', () => h!.engine.sessions.statuses()[0]?.pendingReason !== undefined);
+    expect(h!.eventsOfType('account:status').at(-1)!.status.pendingReason).toBeTruthy();
+    await waitFor('told', () => conflicts().length === 1, 10_000);
+    const minutes = (performance.now() - t) / SCALE / 60_000;
+    expect(minutes).toBeGreaterThan(9);
+    expect(count()).toBe(0);
+    expect(h!.engine.sessions.statuses()[0]!.pendingReason).toBeUndefined();
+    await waitFor('the old name is back', () => h!.engine.ctx.folders.rowByPath(acc, 'Projects') !== null);
+  });
+
+  it.each(['renamed back', 'deleted'])('a folder change that waits holds up another one until the folder is %s', async (how) => {
+    await boot({ folders: { Projects: [], 'Projects/Sub': [] } });
+    server!.rejectNext(['RENAME'], { times: 1e6, text: 'Temporary failure, try again later' });
+    await offline();
+    const id = folder('Projects');
+    await call('folders.rename', { folderId: id, newName: 'Fresh' });
+    await call('folders.create', { accountId: acc, name: 'Other', parentPath: null });
+    await online();
+    await tried();
+    expect([count(), exists('Other')]).toEqual([2, false]);
+    if (how === 'deleted') await call('folders.delete', { folderId: id });
+    else await call('folders.rename', { folderId: id, newName: 'Projects' });
+    await waitFor('all of it is done', () => count() === 0, 5000);
+    expect([exists('Projects'), exists('Fresh'), exists('Other'), conflicts()]).toEqual([how !== 'deleted', false, true, []]);
+  });
+
+  it('a folder that was made since is about the old name: the rename stays in front', async () => {
+    await boot({ folders: { Projects: [mail('One')] } });
+    await offline();
+    const id = folder('Projects');
+    await call('folders.rename', { folderId: id, newName: 'Fresh' });
+    await call('folders.create', { accountId: acc, name: 'Projects', parentPath: null });
+    await call('folders.create', { accountId: acc, name: 'Other', parentPath: null });
+    await call('folders.delete', { folderId: id });
+    await online();
+    await sent();
+    expect([exists('Projects'), exists('Fresh'), exists('Other'), on('Projects')]).toEqual([true, false, true, []]);
+  });
+
+  it.each(['Too many folders.', 'Cannot create "Temporary, Busy" here', 'Folder Rate limits not allowed', 'Mailbox name not allowed, try again with another one'])('a folder change does not wait for ever ("%s")', async (text) => {
     await boot({});
     server!.rejectNext(['CREATE'], { times: 1000, text });
     await offline();
     await call('folders.create', { accountId: acc, name: text.includes('Rate limits') ? 'Rate limits' : 'Fresh', parentPath: null });
-    if (text === 'too many requests') h!.engine.actions.queue.forAccount(acc)[0]!.attempts = 20; // (it has waited for some time)
     await online();
     await waitFor('told', () => conflicts().length === 1, 5000);
     expect(count()).toBe(0);

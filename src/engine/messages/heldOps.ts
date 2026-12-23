@@ -42,8 +42,9 @@ export class Resting {
     private readonly kindPause: number,
   ) {}
 
+  /** (Later than any rest from now = the clock was set back.) */
   private due(until: number): boolean {
-    return until <= this.at || until - this.at > REST_MAX_MS;
+    return until <= this.at || until - Date.now() > REST_MAX_MS;
   }
 
   /** A pass begins. `all`: everything is due. */

@@ -10,7 +10,7 @@ import { handleOutboxEvent, useOutbox } from '../store/outbox';
 import { toast, toastError, useToasts } from '../store/toasts';
 import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
-import { useUndo } from '../store/undo';
+import { undoRefused, useUndo } from '../store/undo';
 import { useBulk } from './bulk';
 import { showOffer, useCleanup, withdrawOffer } from '../store/cleanup';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
@@ -108,7 +108,8 @@ export function useAppEvents(): void {
       } else if (e.type === 'mail:found') {
         toast(foundMailText(e.count), { duration: 8000 });
       } else if (e.type === 'undo:changed') {
-        toast(notBackText(e.notBack), { duration: 8000 });
+        if (e.notBack > 0) toast(notBackText(e.notBack), { duration: 8000 });
+        if (e.refused) void undoRefused(e.refused);
       } else if (e.type === 'folder:conflict') {
         // A folder change from the offline queue met a difference on the server.
         reportFolderConflict(e);

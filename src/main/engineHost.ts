@@ -4,6 +4,7 @@ import type { AppEvent } from '../shared/ipc';
 import { makeError, toAppError } from '../shared/errors';
 import type { EngineInit } from '../shared/internal';
 import { RpcPeer, type WireMessage } from '../shared/rpcPeer';
+import { JobWatch } from './jobWatch';
 import type { Logger } from './logger';
 
 export interface EngineHostOptions {
@@ -29,6 +30,7 @@ export class EngineHost {
   private restarts: number[] = [];
   private stopping = false;
   private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly jobs = new JobWatch();
 
   constructor(private readonly opts: EngineHostOptions) {}
 
@@ -44,6 +46,7 @@ export class EngineHost {
       (ch, p) => this.opts.handleEngineRequest(ch, p),
       // While it closes the windows are hidden already: nothing to refresh, nothing to ask.
       (e) => {
+        this.jobs.event(e);
         if (!this.stopping) this.opts.onEvent(e);
       },
     );
@@ -64,6 +67,7 @@ export class EngineHost {
 
   private onExit(child: UtilityProcess, peer: RpcPeer, code: number): void {
     if (child !== this.child) return;
+    const cut = this.jobs.engineStopped();
     peer.failAll(
       this.stopping
         ? closingError()
@@ -73,6 +77,7 @@ export class EngineHost {
     this.peer = null;
     if (this.stopping) return;
     this.opts.log.error({ code }, 'engine exited unexpectedly');
+    for (const e of cut) this.opts.onEvent(e);
     const now = Date.now();
     this.restarts = this.restarts.filter((t) => now - t < RESTART_WINDOW_MS);
     if (this.restarts.length >= MAX_RESTARTS) {
@@ -89,7 +94,9 @@ export class EngineHost {
     await this.ready;
     if (!this.peer)
       throw makeError('INTERNAL', 'The mail engine is restarting. Try again.', { retryable: true });
-    return this.peer.request<T>(channel, payload);
+    const answer = this.peer.request<T>(channel, payload);
+    this.jobs.request(channel, payload, answer);
+    return answer;
   }
 
   /**

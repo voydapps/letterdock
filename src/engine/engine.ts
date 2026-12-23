@@ -2,7 +2,6 @@
 import { join } from 'node:path';
 import type { AppEvent, AppSettings, ComposeMode, IpcReq, IpcRes } from '../shared/ipc';
 import type { EngineChannel } from '../shared/channels';
-import { AppException } from '../shared/errors';
 import type { MainToEngineMethods } from '../shared/internal';
 import { makeNetworkDeps, type DiscoverDeps } from './accounts/autodiscover';
 import { AccountService } from './accounts/accountService';
@@ -20,6 +19,8 @@ import { ScheduledService } from './smtp/scheduledService';
 import { SearchService } from './search/searchService';
 import { ActionService } from './messages/actionService';
 import { rowKey } from './messages/identity';
+import { Jobs } from './messages/jobs';
+import { SelectionService } from './messages/selectionService';
 import { MessageService } from './messages/messageService';
 import { EmlService } from './messages/emlService';
 import { ConversationService } from './messages/conversationService';
@@ -72,10 +73,6 @@ export interface EngineOptions {
   online?: boolean;
   /** Test-only: other waits, or another clock, for the connection logic. */
   connTimings?: Partial<ConnTimings>;
-}
-
-function notBuilt(): never {
-  throw new AppException('UNSUPPORTED', 'This is not available yet.');
 }
 
 type Handlers = { [C in EngineChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C> };
@@ -167,6 +164,9 @@ export function createEngine(opts: EngineOptions): Engine {
       await pinMute.onNewMail(folder, res);
     },
   };
+  const jobs = new Jobs(ctx);
+  const selection = new SelectionService(ctx, actions, search, jobs);
+  actions.onSnoozeRestored = () => void snooze.recheck();
   const threadBackfill = new ThreadBackfill(ctx);
   const snippetRepair = new SnippetRepair(ctx);
   ctx.hub.threadSource = {
@@ -208,10 +208,9 @@ export function createEngine(opts: EngineOptions): Engine {
     'eml.compose': (r) => eml.composeFrom(r.token, r.mode),
 
     'folders.empty': (r) => actions.emptyFolder(r.folderId),
-    // Select all over rows that are not loaded: the contract is in shared/ipc.ts, not built yet.
-    'selection.create': () => notBuilt(),
-    'selection.apply': () => notBuilt(),
-    'job.cancel': () => notBuilt(),
+    'selection.create': (r) => selection.create(r),
+    'selection.apply': (r) => selection.apply(r),
+    'job.cancel': (r) => jobs.cancel(r.jobId),
     'messages.undo': (r) => (lightUndo.has(r.undoToken) ? lightUndo.undo(r.undoToken) : actions.undo(r.undoToken)),
     'messages.countFromSender': (r) => unsubscribe.countFromSender(r.accountId, r.address),
     'messages.trashFromSender': (r) => unsubscribe.trashFromSender(r.accountId, r.address),
@@ -485,16 +484,19 @@ export function createEngine(opts: EngineOptions): Engine {
       snippetRepair.stop();
       scheduled.stop();
       snooze.stop();
+      jobs.stop();
+      selection.stop();
       ctx.contacts.stop();
       if (limitMs !== undefined) {
         const end = Date.now() + limitMs;
         const left = (max = Infinity) => Math.max(0, Math.min(max, end - Date.now()));
         // Little patience for work that goes on at the next start anyway, then cut the connections.
+        await within(jobs.drain(), left(1000));
         await compose.shutdown(left(3000));
         actions.stop();
         await within(actions.drain(), left(1000));
         await within(sessions.shutdown(), left());
-        const rest = Promise.allSettled([compose.drain(), actions.drain(), cacheCleaning]);
+        const rest = Promise.allSettled([compose.drain(), jobs.drain(), actions.drain(), cacheCleaning]);
         const finished = (await within(rest, left())) !== undefined;
         ctx.hub.close();
         // Something still runs: leave the database open for it. The process ends now, and what was
@@ -503,6 +505,7 @@ export function createEngine(opts: EngineOptions): Engine {
         else ctx.log.warn('closing with work in progress');
         return;
       }
+      await jobs.drain();
       await compose.shutdown().catch(() => undefined);
       actions.stop();
       await actions.drain().catch(() => undefined);

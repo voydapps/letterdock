@@ -422,8 +422,7 @@ export async function runSelection(
     report(action, opts.permanent, {
       tokens: end_.undoToken ? [end_.undoToken] : [],
       done: end_.done,
-      // The contract: `done` counts messages the job's one token puts back.
-      undoable: end_.done,
+      undoable: end_.undoCount ?? end_.done,
       failed: end_.failed,
       total,
       stopped: !!end_.stopped,

@@ -34,6 +34,41 @@ export class SearchService {
 
   // ---------- local ----------
 
+  /** Every message `local` finds, without its limit (for "Select all"). */
+  allIds(req: Pick<SearchReq, 'query' | 'accountId'>): number[] {
+    const q = parseQuery(req.query);
+    const where = this.criteriaOf(q, req.accountId);
+    if (!where) return [];
+    const run = (match: string | null) => {
+      const s = this.sqlFor(q, match, where.accountIds, where.folderIds);
+      return this.ctx.db.prepare(s.ids).pluck().all(s.params) as number[];
+    };
+    try {
+      return run(buildMatch(q));
+    } catch {
+      return run(buildMatch(q, true)); // the same second try as `local`
+    }
+  }
+
+  /** The account and folder ids of a query. Null: it finds nothing. */
+  private criteriaOf(q: ParsedQuery, accountId?: string): { accountIds: string[] | null; folderIds: number[] | null } | null {
+    const hasCriteria =
+      q.terms.length > 0 ||
+      q.unread !== null ||
+      q.flagged ||
+      q.hasAttachment ||
+      q.after !== null ||
+      q.before !== null ||
+      q.accountTerms.length > 0 ||
+      q.folderTerms.length > 0;
+    if (!hasCriteria) return null; // an empty box lists nothing
+    const accountIds = this.resolveAccounts(q, accountId);
+    if (accountIds !== null && accountIds.length === 0) return null;
+    const folderIds = this.resolveFolders(q, accountIds);
+    if (folderIds !== null && folderIds.length === 0) return null;
+    return { accountIds, folderIds };
+  }
+
   local(req: SearchReq): SearchRes {
     const q = parseQuery(req.query);
     const limit = Math.min(Math.max(req.limit ?? DEFAULT_LIMIT, 1), MAX_LIMIT);
@@ -46,22 +81,9 @@ export class SearchService {
       coverage,
     };
 
-    const hasCriteria =
-      q.terms.length > 0 ||
-      q.unread !== null ||
-      q.flagged ||
-      q.hasAttachment ||
-      q.after !== null ||
-      q.before !== null ||
-      q.accountTerms.length > 0 ||
-      q.folderTerms.length > 0;
-    if (!hasCriteria) return empty; // an empty box lists nothing
-
-    // Account / folder filters resolve to ids first.
-    const accountIds = this.resolveAccounts(q, req.accountId);
-    if (accountIds !== null && accountIds.length === 0) return empty;
-    const folderIds = this.resolveFolders(q, accountIds);
-    if (folderIds !== null && folderIds.length === 0) return empty;
+    const found = this.criteriaOf(q, req.accountId);
+    if (!found) return empty;
+    const { accountIds, folderIds } = found;
 
     const run = (match: string | null) => this.query(q, match, accountIds, folderIds, limit, offset);
     let match = buildMatch(q);
@@ -141,6 +163,19 @@ export class SearchService {
     limit: number,
     offset: number,
   ): { rows: Row[]; total: number } {
+    const s = this.sqlFor(q, match, accountIds, folderIds);
+    const rows = this.ctx.db.prepare(s.page).all({ ...s.params, limit, offset }) as Row[];
+    const total = this.ctx.db.prepare(s.count).get(s.params) as { n: number };
+    return { rows, total: total.n };
+  }
+
+  /** `page`, `count` and `ids` find the same messages. */
+  private sqlFor(
+    q: ParsedQuery,
+    match: string | null,
+    accountIds: string[] | null,
+    folderIds: number[] | null,
+  ): { page: string; count: string; ids: string; params: Record<string, unknown> } {
     const conds = ['m.flag_deleted = 0', 'm.uid > 0'];
     const params: Record<string, unknown> = {};
     if (accountIds) {
@@ -186,20 +221,17 @@ export class SearchService {
                                                  ORDER BY ${preferF}, m.id) END AS rn
                FROM fts JOIN message m ON m.id = fts.id JOIN folder f ON f.id = m.folder_id
               WHERE ${where})`;
-      const rows = this.ctx.db
-        .prepare(
-          `${cte}
+      return {
+        page: `${cte}
            SELECT m.*, x.rank AS rank
              FROM (SELECT id, rank, date_ms FROM hits WHERE rn = 1
                     ORDER BY rank, date_ms DESC, id DESC LIMIT :limit OFFSET :offset) x
              JOIN message m ON m.id = x.id
             ORDER BY x.rank, x.date_ms DESC, x.id DESC`,
-        )
-        .all({ ...params, match, limit, offset }) as Row[];
-      const total = this.ctx.db
-        .prepare(`${cte} SELECT COUNT(*) AS n FROM hits WHERE rn = 1`)
-        .get({ ...params, match }) as { n: number };
-      return { rows, total: total.n };
+        count: `${cte} SELECT COUNT(*) AS n FROM hits WHERE rn = 1`,
+        ids: `${cte} SELECT id FROM hits WHERE rn = 1`,
+        params: { ...params, match },
+      };
     }
 
     // No words: the filters alone pick the rows (newest first). The copy check uses the Message-ID index.
@@ -213,16 +245,13 @@ export class SearchService {
           WHERE ${dup.join(' AND ')}
             AND (${prefer('df')} < ${prefer('f')} OR (${prefer('df')} = ${prefer('f')} AND d.id < m.id))))`;
     const from = 'FROM message m JOIN folder f ON f.id = m.folder_id';
-    const rows = this.ctx.db
-      .prepare(
-        `SELECT m.*, 0 AS rank ${from} WHERE ${where2}
+    return {
+      page: `SELECT m.*, 0 AS rank ${from} WHERE ${where2}
          ORDER BY m.date_ms DESC, m.id DESC LIMIT :limit OFFSET :offset`,
-      )
-      .all({ ...params, limit, offset }) as Row[];
-    const total = this.ctx.db
-      .prepare(`SELECT COUNT(*) AS n ${from} WHERE ${where2}`)
-      .get(params) as { n: number };
-    return { rows, total: total.n };
+      count: `SELECT COUNT(*) AS n ${from} WHERE ${where2}`,
+      ids: `SELECT m.id ${from} WHERE ${where2}`,
+      params,
+    };
   }
 
   // ---------- server ----------

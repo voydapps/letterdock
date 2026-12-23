@@ -1,0 +1,266 @@
+// "Select all" over a whole folder or search (DESIGN-SPEC 0.8 C6): a snapshot of what the list holds now,
+// and one job that changes exactly those messages.
+//
+// Exactly those: for every message the snapshot keeps its id, what tells it from another mail that gets the
+// same id later, and its folder. In the same step as the change each one is checked again. Mail that arrived
+// later, or that was moved in the meantime, is not touched. The same selection can be applied again: what
+// the first job moved is not in its folder any more, so only the rest is left.
+import { randomUUID } from 'node:crypto';
+import type {
+  MessageAction,
+  MessageId,
+  SelectionApplyReq,
+  SelectionCreateReq,
+  SelectionSnapshot,
+} from '../../shared/ipc';
+import { AppException, toAppError } from '../../shared/errors';
+import type { EngineContext } from '../context';
+import { excludedFromUnified } from '../db/repos/accountRepo';
+import { scopeFilter, type MessageRow } from '../db/repos/messageRepo';
+import { chunk } from '../imap/syncDiff';
+import type { SearchService } from '../search/searchService';
+import { breathe, PART, type ActionService, type MoveEntry } from './actionService';
+import { rowKey } from './identity';
+import type { JobControl, JobEnd, Jobs } from './jobs';
+
+export const SELECTION_KEEP_MS = 10 * 60_000;
+/** Selections kept at the same time (one per window is normal). */
+const MAX_SELECTIONS = 5;
+const LEAVING = new Set<MessageAction['type']>(['move', 'archive', 'delete', 'deletePermanent', 'spam', 'notSpam']);
+
+interface Item {
+  id: MessageId;
+  accountId: string;
+  folderId: number;
+  /** The Message-ID, or for mail without one its fingerprint. */
+  mid: string | null;
+  key: string | null;
+  thread: string;
+  dateMs: number;
+}
+
+interface Selection {
+  usedAt: number;
+  grouped: boolean;
+  items: Item[];
+  /** Grouped: the conversation of every message of these accounts, because a list row has the id of the newest message in any folder. */
+  threadOf: Map<MessageId, string> | null;
+}
+
+const threadKey = (accountId: string, threadId: string | null, id: number): string => `${accountId}\n${threadId ?? `m:${id}`}`;
+
+export class SelectionService {
+  private kept = new Map<string, Selection>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(
+    private readonly ctx: EngineContext,
+    private readonly actions: ActionService,
+    private readonly search: SearchService,
+    private readonly jobs: Jobs,
+  ) {}
+
+  create(req: SelectionCreateReq): SelectionSnapshot {
+    if (!req.scope === !req.search) throw new AppException('INVALID_INPUT', 'Give a list or a search.');
+    const db = this.ctx.db;
+    const cols = `m.id, m.account_id, m.folder_id, m.message_id, m.thread_id, m.date_ms, m.flag_flagged, m.pinned_at`;
+    // Inbox first: when Gmail shows one message twice, the Inbox row is the one that moves (and comes back).
+    const order = `ORDER BY CASE f.role WHEN 'inbox' THEN 0 WHEN 'archive' THEN 2 WHEN 'all' THEN 2 ELSE 1 END, m.date_ms DESC, m.id DESC`;
+    let rows: Raw[];
+    if (req.scope) {
+      const f = scopeFilter(req.scope, req.unreadOnly, excludedFromUnified(db));
+      rows = db.prepare(`SELECT ${cols} ${f.from} WHERE ${f.where} ${order}`).raw().all(f.params) as Raw[];
+    } else {
+      const ids = this.search.allIds(req.search!);
+      rows = db
+        .prepare(
+          `SELECT ${cols} FROM message m JOIN folder f ON f.id = m.folder_id
+            WHERE m.id IN (SELECT value FROM json_each(?))${req.unreadOnly ? ' AND m.flag_seen = 0' : ''} ${order}`,
+        )
+        .raw()
+        .all(JSON.stringify(ids)) as Raw[];
+    }
+
+    const items: Item[] = [];
+    const threads = new Set<string>();
+    const per = new Map<string, { messages: number; flaggedPinned: number }>();
+    for (const [id, accountId, folderId, mid, threadId, dateMs, flagged, pinned] of rows) {
+      const thread = req.grouped ? threadKey(accountId, threadId, id) : '';
+      items.push({ id, accountId, folderId, mid, key: mid === null ? rowKey(this.ctx.messages.row(id)!) : null, thread, dateMs });
+      if (req.grouped) threads.add(thread);
+      let a = per.get(accountId);
+      if (!a) per.set(accountId, (a = { messages: 0, flaggedPinned: 0 }));
+      a.messages++;
+      if (flagged === 1 || pinned !== null) a.flaggedPinned++;
+    }
+    let threadOf: Selection['threadOf'] = null;
+    if (req.grouped) {
+      threadOf = new Map();
+      const all = db.prepare('SELECT id, account_id, thread_id FROM message WHERE account_id = ?').raw();
+      for (const a of per.keys()) {
+        for (const [id, acc, t] of all.iterate(a) as Iterable<[number, string, string | null]>) threadOf.set(id, threadKey(acc, t, id));
+      }
+    }
+    const selectionId = randomUUID();
+    this.kept.set(selectionId, { usedAt: this.ctx.now(), grouped: req.grouped, items, threadOf });
+    this.forgetOld();
+    return {
+      selectionId,
+      messages: items.length,
+      conversations: req.grouped ? threads.size : items.length,
+      perAccount: [...per].map(([accountId, n]) => ({ accountId, ...n })),
+      flaggedPinned: [...per.values()].reduce((n, a) => n + a.flaggedPinned, 0),
+      maxId: (db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM message').get() as { n: number }).n,
+    };
+  }
+
+  private forgetOld(): void {
+    const now = this.ctx.now();
+    for (const [id, s] of this.kept) if (now - s.usedAt > SELECTION_KEEP_MS) this.kept.delete(id);
+    for (const id of this.kept.keys()) {
+      if (this.kept.size <= MAX_SELECTIONS) break;
+      this.kept.delete(id);
+    }
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    if (this.kept.size === 0) return;
+    this.timer = setTimeout(() => this.forgetOld(), SELECTION_KEEP_MS);
+    this.timer.unref?.();
+  }
+
+  stop(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    this.kept.clear();
+  }
+
+  apply(req: SelectionApplyReq): { started: true } {
+    void this.jobs.start(req.jobId, (ctl) => this.run(req, ctl));
+    return { started: true };
+  }
+
+  private async run(req: SelectionApplyReq, ctl: JobControl): Promise<JobEnd> {
+    this.forgetOld();
+    const sel = this.kept.get(req.selectionId);
+    if (!sel) throw new AppException('NOT_FOUND', 'This selection is too old. Select the messages again.');
+    sel.usedAt = this.ctx.now();
+    const { action } = req;
+    if (action.type === 'deletePermanent' && req.confirm !== true) {
+      throw new AppException('INVALID_INPUT', 'Deleting permanently must be confirmed first.');
+    }
+    const { items, left } = this.withoutExcluded(sel, req.excludeIds);
+    if (action.type === 'move') this.checkDestination(action.destFolderId, items);
+    const todo = await this.stillToDo(sel.grouped ? this.pickPerConversation(items, action) : items, action);
+
+    const byId = new Map(todo.map((i) => [i.id, i]));
+    const accept = (row: MessageRow): boolean => {
+      const i = byId.get(row.id)!;
+      return (
+        row.folder_id === i.folderId &&
+        (i.mid !== null ? row.message_id === i.mid : row.message_id === null && rowKey(row) === i.key) &&
+        !left(row) &&
+        !(req.keepFlaggedPinned && (row.flag_flagged === 1 || row.pinned_at !== null))
+      );
+    };
+    const moved: MoveEntry[] = [];
+    let total = todo.length;
+    let done = 0;
+    let failed = 0;
+    let error: JobEnd['error'];
+    ctl.progress({ done, total, failed });
+    for (const part of chunk(todo, PART)) {
+      if (ctl.cancelled) break;
+      try {
+        const r = await this.actions.applyPart(part.map((i) => i.id), action, {
+          by: 'user',
+          accept,
+          trashOnly: req.confirm !== true,
+        });
+        moved.push(...r.moved);
+        done += r.res.succeeded.length;
+        failed += r.res.failed.length;
+        total -= r.skipped;
+        error ??= r.res.failed[0]?.error;
+      } catch (e) {
+        // Nothing of this part was changed. The rest would most likely fail the same way.
+        error = toAppError(e);
+        this.ctx.log.warn({ err: error.details ?? error.message }, 'a part of a big change failed');
+        failed = total - done;
+        break;
+      }
+      ctl.progress({ done, total, failed });
+      await breathe();
+    }
+    this.actions.watcher?.userActionDone();
+    sel.usedAt = this.ctx.now();
+    return {
+      done,
+      total,
+      failed,
+      ...(ctl.cancelled && !error && done + failed < total ? { stopped: true } : {}),
+      ...(error ? { error } : {}),
+      ...(moved.length > 0 ? { undoToken: this.actions.rememberUndo(moved), undoCount: moved.length } : {}),
+    };
+  }
+
+  /**
+   * The snapshot without the rows the user unticked. Grouped: a row stands for its whole conversation, as it
+   * was when the snapshot was made and as it is now. An id that cannot be matched to a conversation stops the
+   * job: acting on something the user unticked would be worse than asking again.
+   */
+  private withoutExcluded(sel: Selection, excludeIds: MessageId[]): { items: Item[]; left: (row: MessageRow) => boolean } {
+    if (excludeIds.length === 0) return { items: sel.items, left: () => false };
+    if (!sel.grouped) {
+      const out = new Set(excludeIds);
+      return { items: sel.items.filter((i) => !out.has(i.id)), left: () => false };
+    }
+    const out = new Set<string>();
+    for (const id of excludeIds) {
+      const then = sel.threadOf!.get(id);
+      const row = this.ctx.messages.row(id);
+      if (then === undefined && !row) {
+        throw new AppException('INVALID_INPUT', 'The list changed in the meantime. Select the messages again.');
+      }
+      if (then !== undefined) out.add(then);
+      if (row) out.add(threadKey(row.account_id, row.thread_id, row.id));
+    }
+    return {
+      items: sel.items.filter((i) => !out.has(i.thread)),
+      left: (row) => out.has(threadKey(row.account_id, row.thread_id, row.id)),
+    };
+  }
+
+  private checkDestination(folderId: number, items: Item[]): void {
+    const dest = this.ctx.folders.row(folderId);
+    if (!dest) throw new AppException('NOT_FOUND', 'The destination folder was not found.');
+    if (items.some((i) => i.accountId !== dest.account_id)) {
+      throw new AppException('INVALID_INPUT', 'Messages can only be moved within the same account.');
+    }
+  }
+
+  /** The same as for one conversation: "unread" and "flag" mark only the newest message of each. */
+  private pickPerConversation(items: Item[], action: MessageAction): Item[] {
+    const newestOnly = (action.type === 'markRead' && !action.read) || (action.type === 'flag' && action.flagged);
+    if (!newestOnly) return items;
+    const best = new Map<string, Item>();
+    for (const i of items) {
+      const b = best.get(i.thread);
+      if (!b || i.dateMs > b.dateMs || (i.dateMs === b.dateMs && i.id > b.id)) best.set(i.thread, i);
+    }
+    return [...best.values()];
+  }
+
+  /** Leave out what is not in its folder any more, so the total is right from the start. */
+  private async stillToDo(items: Item[], action: MessageAction): Promise<Item[]> {
+    if (!LEAVING.has(action.type)) return items;
+    const where = this.ctx.db.prepare('SELECT folder_id FROM message WHERE id = ? AND flag_deleted = 0').pluck();
+    const out: Item[] = [];
+    for (const part of chunk(items, 5000)) {
+      for (const i of part) if (where.get(i.id) === i.folderId) out.push(i);
+      if (items.length > part.length) await breathe();
+    }
+    return out;
+  }
+}
+
+type Raw = [number, string, number, string | null, string | null, number, number, number | null];

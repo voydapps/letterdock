@@ -575,16 +575,16 @@ export interface ApplyActionRes {
   /** Messages were deleted for good (`deletePermanent`, or `delete` in Trash). They cannot be undone. */
   permanent?: boolean;
 }
-/*
- * Select all over rows that are not loaded (DESIGN-SPEC 0.8 C6). The engine part is not built yet:
- * `selection.create` rejects with UNSUPPORTED and the list then offers no "Select all N".
- */
+// ---------- select all over rows that are not loaded (DESIGN-SPEC 0.8 C6) ----------
 export interface SelectionCreateReq {
   /** The list on screen. Exactly one of `scope` and `search`. */
   scope?: ListScope;
   search?: { query: string; accountId?: AccountId };
   unreadOnly: boolean;
-  /** Rows are conversations: an action changes each conversation's messages in the folder viewed. */
+  /**
+   * Rows are conversations: an action changes each conversation's messages that are in the view (with
+   * `unreadOnly`: its unread ones, the same as `ConversationRow.folderMessageIds`).
+   */
   grouped: boolean;
 }
 /** A snapshot of the message ids, kept in engine memory for 10 minutes. */
@@ -597,7 +597,7 @@ export interface SelectionSnapshot {
   perAccount: { accountId: AccountId; messages: number; flaggedPinned: number }[];
   /** Messages that are flagged or pinned. */
   flaggedPinned: number;
-  /** The highest message row id in the snapshot. Rows above it arrived later and are not part of it. */
+  /** The highest message row id on this PC at that moment. Rows above it arrived later and are not part of it. */
   maxId: MessageId;
 }
 export interface SelectionApplyReq {
@@ -608,20 +608,28 @@ export interface SelectionApplyReq {
   /** List row ids the user unticked (grouped: the whole conversation of that row is left out). */
   excludeIds: MessageId[];
   keepFlaggedPinned?: boolean;
-  /** Needed for `deletePermanent`. */
+  /**
+   * Needed for `deletePermanent`, and for a `delete` that would be for good (mail that is in Trash, or an
+   * account without a Trash folder): without it those messages count as failed.
+   */
   confirm?: boolean;
 }
+/**
+ * Every job ends with exactly one event with `finished: true`, also after an error, a Stop, or when the
+ * engine stopped (main sends it then).
+ */
 export interface JobProgress {
   jobId: string;
-  /** Messages handled so far, of `total`. */
+  /** Messages handled so far, of `total`. `total` gets smaller when messages were moved or read elsewhere meanwhile. */
   done: number;
   total: number;
   failed: number;
   finished: boolean;
   /** `job.cancel` ended it early (only with `finished`). */
   stopped?: boolean;
-  /** With `finished`: one token that undoes everything the job moved. */
+  /** With `finished`: one token that undoes everything the job moved, and how many messages it puts back. */
   undoToken?: string;
+  undoCount?: number;
   error?: AppError;
 }
 
@@ -1348,11 +1356,14 @@ export interface IpcMethods {
   'messages.saveEml': { req: SaveEmlReq; res: SaveEmlRes };
   'messages.apply': { req: ApplyActionReq; res: ApplyActionRes };
   'messages.undo': { req: UndoReq; res: UndoRes };
-  /** Not built yet (UNSUPPORTED). See `SelectionCreateReq`. */
+  /** Remember every message of a list or search for 10 minutes after the last use. See `SelectionCreateReq`. */
   'selection.create': { req: SelectionCreateReq; res: SelectionSnapshot };
-  /** Starts the job and returns at once; `job:progress` events follow. Not built yet. */
+  /**
+   * Starts the job and returns at once; `job:progress` events follow. The same selection can be applied
+   * again (with the same or a new `jobId`): it takes what is still there.
+   */
   'selection.apply': { req: SelectionApplyReq; res: { started: true } };
-  /** Stops a job between two batches. What is done stays done. Not built yet. */
+  /** Stops a job between two batches of 500. What is done stays done and can be undone. */
   'job.cancel': { req: { jobId: string }; res: void };
   'messages.markAllRead': { req: MarkAllReadReq; res: { count: number } };
   /** Messages from this sender address in the account, not counting Trash, Junk, Drafts and Sent ("Move all from this sender to Trash"). */

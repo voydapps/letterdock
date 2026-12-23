@@ -33,7 +33,9 @@ import {
   type RuleRow,
   type UndoItem,
 } from '../db/repos/rulesRepo';
+import { parseColumn, ruleUndo } from '../db/json';
 import type { ActionService } from './actionService';
+import { rowKey } from './identity';
 
 const DAY_MS = 86_400_000;
 /** Mail older than this is not sorted automatically. */
@@ -581,6 +583,7 @@ export class RulesService implements RulesApi {
           flag,
           undo: {
             id: row.id,
+            key: rowKey(row),
             fromFolderId: row.folder_id,
             movedToFolderId: moved ? h.move!.folder.id : null,
             readChanged: read,
@@ -646,7 +649,7 @@ export class RulesService implements RulesApi {
     // Single entries of the same rule within a minute that add up to more than 5: one entry.
     const recent = this.repo.recentOfRule(first.rule.id, first.accountId, this.ctx.now() - BURST_WINDOW_MS);
     if (recent.reduce((n, r) => n + r.count, 0) > BURST_LIMIT) {
-      const undo: UndoItem[] = recent.flatMap((r) => JSON.parse(r.undo_json) as UndoItem[]);
+      const undo: UndoItem[] = recent.flatMap((r) => parseColumn(ruleUndo, r.undo_json) ?? []);
       const keep = recent[0]!;
       this.repo.updateActivity(keep.id, {
         count: recent.reduce((n, r) => n + r.count, 0),
@@ -665,6 +668,8 @@ export class RulesService implements RulesApi {
   private unchanged(u: UndoItem): boolean {
     const r = this.ctx.messages.row(u.id);
     if (!r || r.flag_deleted === 1) return false;
+    // The id may belong to another mail by now. An entry without a fingerprint (before 0.7) cannot tell.
+    if (u.key !== rowKey(r)) return false;
     if (u.movedToFolderId !== null && r.folder_id !== u.movedToFolderId) return false;
     if (u.readChanged && r.flag_seen !== 1) return false;
     if (u.flagChanged && r.flag_flagged !== 1) return false;
@@ -672,12 +677,7 @@ export class RulesService implements RulesApi {
   }
 
   private toItem(a: ActivityRow, ruleIds: Set<number>): RuleActivityItem {
-    let undo: UndoItem[] = [];
-    try {
-      undo = JSON.parse(a.undo_json) as UndoItem[];
-    } catch {
-      /* nothing to undo */
-    }
+    const undo: UndoItem[] = parseColumn(ruleUndo, a.undo_json) ?? [];
     return {
       id: a.id,
       ts: a.ts,
@@ -712,7 +712,7 @@ export class RulesService implements RulesApi {
     if (!a) throw new AppException('NOT_FOUND', 'That entry is no longer there.');
     if (a.kind !== 'change') throw new AppException('INVALID_INPUT', 'There is nothing to undo here.');
     if (a.undone === 1) throw new AppException('INVALID_INPUT', 'This was undone already.');
-    const undo = JSON.parse(a.undo_json) as UndoItem[];
+    const undo = parseColumn(ruleUndo, a.undo_json) ?? [];
     const todo = undo.filter((u) => this.unchanged(u));
     if (todo.length === 0) {
       throw new AppException('INVALID_INPUT', "Can't undo. The message was changed since.");

@@ -61,8 +61,13 @@ export async function startLoopback(opts: {
 
   const handler = (req: IncomingMessage, res: ServerResponse) => {
     if (req.method !== 'GET') return send(res, 405, PAGE('Not allowed', 'Use the browser to sign in.'));
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    const params = url.searchParams;
+    let params: URLSearchParams;
+    try {
+      params = new URL(req.url ?? '/', 'http://localhost').searchParams;
+    } catch {
+      // Any program on this PC can send a request here; a broken address must not stop the app.
+      return send(res, 400, PAGE('Sign-in not accepted', 'This request did not come from Letterdock.'));
+    }
     // Browsers also ask for /favicon.ico: ignore anything that is not an OAuth answer.
     if (!params.has('state') && !params.has('code') && !params.has('error')) {
       return send(res, 404, PAGE('Not found', 'Nothing here.'));

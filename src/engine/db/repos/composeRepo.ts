@@ -8,11 +8,25 @@ export interface OutboxRow {
   created_at: number;
   attempts: number;
   last_error: string | null;
-  state: 'queued' | 'sending' | 'failed';
+  /** 'sent': the server took it; only follow-up work is left (never shown, never sent again). */
+  state: 'queued' | 'sending' | 'failed' | 'sent';
   subject: string;
   send_after: number;
   meta_json: string | null;
+  /** The whole message was given to the server at this time; its answer is not known yet (migration 020). */
+  data_at: number | null;
+  accepted_at: number | null;
+  settled: number;
+  /** With state 'failed': it may have been sent. */
+  maybe_sent: number;
 }
+
+export type OutboxPatch = Partial<
+  Pick<
+    OutboxRow,
+    'state' | 'attempts' | 'last_error' | 'send_after' | 'data_at' | 'accepted_at' | 'settled' | 'maybe_sent'
+  >
+>;
 
 export interface DraftStateRow {
   draft_id: string;
@@ -33,6 +47,8 @@ export interface DraftStateRow {
   rev: number;
   /** The time a scheduled message had before "Edit" turned it into this draft ("Same time"). */
   paused_send_at?: number | null;
+  /** Fingerprint of the message behind source_message_pk (its id can be used again for another mail). */
+  source_key?: string | null;
 }
 
 export interface ComposeFileRow {
@@ -54,6 +70,8 @@ export class ComposeRepo {
     sendAfter: number;
     metaJson: string;
     createdAt: number;
+    /** The finished message; the file is written before the row. */
+    rawPath: string;
     /** A message that was on its way before (a scheduled one after a restart) keeps its history. */
     attempts?: number;
     lastError?: string | null;
@@ -61,10 +79,11 @@ export class ComposeRepo {
     const res = this.db
       .prepare(
         `INSERT INTO outbox (account_id, raw_path, created_at, attempts, last_error, state, subject, send_after, meta_json)
-         VALUES (?, '', ?, ?, ?, 'queued', ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
       )
       .run(
         r.accountId,
+        r.rawPath,
         r.createdAt,
         r.attempts ?? 0,
         r.lastError ?? null,
@@ -75,10 +94,6 @@ export class ComposeRepo {
     return Number(res.lastInsertRowid);
   }
 
-  setOutboxPath(id: number, path: string): void {
-    this.db.prepare('UPDATE outbox SET raw_path = ? WHERE id = ?').run(path, id);
-  }
-
   outbox(id: number): OutboxRow | null {
     return (this.db.prepare('SELECT * FROM outbox WHERE id = ?').get(id) as OutboxRow) ?? null;
   }
@@ -87,16 +102,29 @@ export class ComposeRepo {
     return this.db.prepare('SELECT * FROM outbox ORDER BY id').all() as OutboxRow[];
   }
 
-  updateOutbox(
-    id: number,
-    p: Partial<Pick<OutboxRow, 'state' | 'attempts' | 'last_error' | 'send_after'>>,
-  ): void {
+  updateOutbox(id: number, p: OutboxPatch): void {
     const cur = this.outbox(id);
     if (!cur) return;
     const n = { ...cur, ...p };
     this.db
-      .prepare('UPDATE outbox SET state=?, attempts=?, last_error=?, send_after=? WHERE id=?')
-      .run(n.state, n.attempts, n.last_error, n.send_after, id);
+      .prepare(
+        `UPDATE outbox SET state=?, attempts=?, last_error=?, send_after=?, data_at=?, accepted_at=?,
+           settled=?, maybe_sent=? WHERE id=?`,
+      )
+      .run(n.state, n.attempts, n.last_error, n.send_after, n.data_at, n.accepted_at, n.settled, n.maybe_sent, id);
+  }
+
+  /**
+   * updateOutbox() for the marks that must survive a power cut: they are on the disk when this returns.
+   * (The database runs with synchronous = NORMAL, which can lose the last writes when the PC loses power.)
+   */
+  updateOutboxDurable(id: number, p: OutboxPatch): void {
+    this.db.pragma('synchronous = FULL');
+    try {
+      this.updateOutbox(id, p);
+    } finally {
+      this.db.pragma('synchronous = NORMAL');
+    }
   }
 
   deleteOutbox(id: number): void {
@@ -113,31 +141,39 @@ export class ComposeRepo {
 
   upsertDraft(row: DraftStateRow): void {
     // `paused_send_at` is not part of a save: only setPausedSendAt() changes it.
-    const { paused_send_at: _paused, ...d } = row;
+    const { paused_send_at: _paused, ...rest } = row;
     void _paused;
+    const d = { ...rest, source_key: rest.source_key ?? null };
     // A live draft owns its Message-ID again: no server copy of it may be deleted any more.
     this.clearTombstone(d.account_id, d.message_id);
     this.db
       .prepare(
         `INSERT INTO draft_state (draft_id, account_id, mode, source_message_pk, in_reply_to, references_h,
-           message_id, content_json, server_folder_id, updated_at, local_message_pk, server_dirty, rev)
+           message_id, content_json, server_folder_id, updated_at, local_message_pk, server_dirty, rev, source_key)
          VALUES (@draft_id,@account_id,@mode,@source_message_pk,@in_reply_to,@references_h,
-           @message_id,@content_json,@server_folder_id,@updated_at,@local_message_pk,@server_dirty,@rev)
+           @message_id,@content_json,@server_folder_id,@updated_at,@local_message_pk,@server_dirty,@rev,@source_key)
          ON CONFLICT(draft_id) DO UPDATE SET account_id=excluded.account_id, mode=excluded.mode,
            source_message_pk=excluded.source_message_pk, in_reply_to=excluded.in_reply_to,
            references_h=excluded.references_h, message_id=excluded.message_id,
            content_json=excluded.content_json, server_folder_id=excluded.server_folder_id,
            updated_at=excluded.updated_at, local_message_pk=excluded.local_message_pk,
-           server_dirty=excluded.server_dirty, rev=excluded.rev`,
+           server_dirty=excluded.server_dirty, rev=excluded.rev, source_key=excluded.source_key`,
       )
       .run(d);
   }
 
-  /** The draft shown by this Drafts-folder row. */
+  /**
+   * The draft shown by this Drafts-folder row. The Message-ID must match: the row the draft pointed at may
+   * be gone, and its id may belong to another mail now.
+   */
   draftByRow(messageId: number): DraftStateRow | null {
     return (
-      (this.db.prepare('SELECT * FROM draft_state WHERE local_message_pk = ?').get(messageId) as
-        DraftStateRow | undefined) ?? null
+      (this.db
+        .prepare(
+          `SELECT d.* FROM draft_state d JOIN message m ON m.id = d.local_message_pk AND m.message_id = d.message_id
+            WHERE d.local_message_pk = ?`,
+        )
+        .get(messageId) as DraftStateRow | undefined) ?? null
     );
   }
 

@@ -4,9 +4,9 @@
 // message is handed to the normal Outbox (no undo delay), so retries and the "failed" state work
 // like for any other message.
 //
-// Not sending twice: a row is marked 'sending' BEFORE the Outbox row is made. After a crash the
-// Outbox row is removed and, 5 minutes later and when the account is online, the Sent folder is
-// searched for the Message-ID. Found: the message went out. Not found: it is sent again.
+// Not sending twice: the row becomes 'sending' in the same transaction that makes the Outbox row. From
+// there on the Outbox decides, with the same rules as for any other message (see composeService.ts, "send &
+// outbox"), also after a crash.
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
@@ -22,10 +22,12 @@ import type {
 import { MAX_SCHEDULED } from '../../shared/ipc';
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext, SchedulerApi } from '../context';
+import { addressList, outboxMeta, parseColumn } from '../db/json';
 import { ScheduledRepo, type ScheduledRow } from '../db/repos/scheduledRepo';
 import type { SessionManager } from '../imap/sessionManager';
 import { makeSnippet } from '../messages/bodyUtils';
 import type { ComposeService, OutboxMeta } from './composeService';
+import { SentFolder } from './sentFolder';
 
 const DAY_MS = 86_400_000;
 /** A message more than this late is not sent by itself (a "see you at 9" that is days old). */
@@ -33,23 +35,21 @@ export const HOLD_AFTER_MS = DAY_MS;
 /** Late by more than this = Letterdock was not running at the time: tell the user. */
 const LATE_NOTICE_MS = 60_000;
 const WATCHDOG_MS = 30_000;
-/** A message that was being sent when the app stopped is checked after this long. */
+/** A message that a version before 0.7 was sending when it stopped is checked after this long. */
 export const RECOVER_AFTER_MS = 5 * 60_000;
 const MAX_AHEAD_MS = 366 * DAY_MS;
 const TIMER_MAX_MS = 6 * 3_600_000;
 
+const DAMAGED = 'The saved message is damaged. Delete it and write it again.';
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function parseAddrs(json: string): Address[] {
-  try {
-    return JSON.parse(json) as Address[];
-  } catch {
-    return [];
-  }
-}
+const parseAddrs = (json: string): Address[] => parseColumn(addressList, json) ?? [];
+const metaOf = (r: ScheduledRow): OutboxMeta | null => parseColumn(outboxMeta, r.meta_json);
 
 export class ScheduledService implements SchedulerApi {
   private readonly repo: ScheduledRepo;
+  private readonly sent: SentFolder;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
   /** Scheduled messages whose Outbox row was made by this process. */
@@ -66,34 +66,45 @@ export class ScheduledService implements SchedulerApi {
     private readonly compose: ComposeService,
   ) {
     this.repo = new ScheduledRepo(ctx.db);
+    this.sent = new SentFolder(ctx, sessions);
     ctx.scheduler = this;
   }
 
   // ---------- lifecycle ----------
 
   /**
-   * Before the Outbox re-arms its rows: a message that was on its way when the app stopped has an
-   * Outbox row that must not be sent again blindly (it may have gone out already).
+   * Before the Outbox goes on with its rows: match the messages that were on their way when the app stopped
+   * with their Outbox rows. The Outbox knows how far each one came.
    */
   recoverOnStart(): void {
-    const sending = new Set(this.repo.byStatus('sending').map((r) => r.id));
-    if (sending.size === 0) return;
-    this.compose.removeScheduledOutbox((sid, row) => {
-      if (!sending.has(sid)) return false;
-      if (row.state === 'failed') {
-        // It reached the Outbox as a failed item: that is where the user deals with it.
-        this.finish(sid);
-        return false;
+    const sending = this.repo.byStatus('sending');
+    if (sending.length === 0) return;
+    const rows = this.compose.scheduledRows();
+    const now = this.ctx.now();
+    for (const r of sending) {
+      const out = rows.get(r.id);
+      if (!out) continue; // left by an older version: see verifyLegacy()
+      const never = out.state === 'queued' || (out.state === 'sending' && out.data_at === null);
+      if (out.state === 'sent' || out.state === 'failed') {
+        // Sent, or a failed item in the Outbox: that is where the user deals with it.
+        this.finish(r.id);
+      } else if (never && now - r.send_at > HOLD_AFTER_MS) {
+        // It never left and is a day late by now: back to the schedule, where it is held for the user.
+        this.ctx.db.transaction(() => {
+          this.compose.dropRow(out);
+          this.repo.update(r.id, { status: 'scheduled', outbox_id: null, sending_since: null });
+        })();
+      } else {
+        this.active.add(r.id);
+        this.repo.update(r.id, { outbox_id: out.id });
       }
-      // The Outbox row is made again later (after the Sent folder was checked). Keep how often it
-      // was tried and why it failed, so the new row does not look like a first try.
-      this.repo.setResume(sid, row.attempts, row.last_error);
-      return true;
-    });
+    }
   }
 
   start(): void {
     this.stopped = false;
+    // A damaged message is shown as failed at once, not only when it is due.
+    for (const r of this.repo.byStatus('scheduled')) if (!metaOf(r)) this.setAside(r);
     this.watchdog = setInterval(() => void this.recheck(), WATCHDOG_MS);
     this.watchdog.unref?.();
     void this.recheck();
@@ -116,21 +127,20 @@ export class ScheduledService implements SchedulerApi {
 
   protectedTokens(): Set<string> {
     const out = new Set<string>();
-    for (const r of this.repo.list()) {
-      try {
-        for (const t of (JSON.parse(r.meta_json) as OutboxMeta).req.attachmentTokens) out.add(t);
-      } catch {
-        /* unreadable: nothing to protect */
-      }
-    }
+    for (const r of this.repo.list()) for (const t of this.tokensOf(r)) out.add(t);
     return out;
   }
 
-  onOutboxFinished(outboxId: number, scheduledId: number | undefined, ok: boolean, error?: AppError): void {
+  onOutboxFinished(
+    outboxId: number,
+    scheduledId: number | undefined,
+    result: 'sent' | 'failed' | 'unclear',
+    error?: AppError,
+  ): void {
     const row = scheduledId !== undefined ? this.repo.get(scheduledId) : this.repo.byOutbox(outboxId);
     if (!row) return;
     this.finish(row.id);
-    if (!ok) {
+    if (result === 'failed') {
       this.ctx.hub.emit({
         type: 'scheduled:failed',
         accountId: row.account_id,
@@ -146,7 +156,8 @@ export class ScheduledService implements SchedulerApi {
     if (!r) return null;
     let draftId: string | null = null;
     try {
-      draftId = this.compose.reattachDraft(JSON.parse(r.meta_json) as OutboxMeta, r.send_at);
+      const meta = metaOf(r);
+      if (meta) draftId = this.compose.reattachDraft(meta, r.send_at);
     } catch (e) {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not restore a cancelled scheduled message');
     }
@@ -187,11 +198,7 @@ export class ScheduledService implements SchedulerApi {
   // ---------- reads ----------
 
   private tokensOf(r: ScheduledRow): string[] {
-    try {
-      return (JSON.parse(r.meta_json) as OutboxMeta).req.attachmentTokens;
-    } catch {
-      return [];
-    }
+    return metaOf(r)?.req.attachmentTokens ?? [];
   }
 
   private waitingOf(r: ScheduledRow, now: number): ScheduledItem['waiting'] {
@@ -236,12 +243,8 @@ export class ScheduledService implements SchedulerApi {
 
   get(id: number): ScheduledDetail {
     const r = this.require(id);
-    let meta: OutboxMeta;
-    try {
-      meta = JSON.parse(r.meta_json) as OutboxMeta;
-    } catch {
-      throw new AppException('INTERNAL', 'This scheduled message cannot be read.');
-    }
+    const meta = metaOf(r);
+    if (!meta) throw new AppException('INTERNAL', DAMAGED);
     return {
       item: this.toItem(r),
       html: meta.req.html,
@@ -290,6 +293,12 @@ export class ScheduledService implements SchedulerApi {
       if (next === null || r.send_at < next) next = r.send_at;
     }
     return { count, nextSendAt: next };
+  }
+
+  /** Messages due within 24 hours that are not in the Outbox yet (asked when the user quits). */
+  dueSoon(): number {
+    const horizon = this.ctx.now() + DAY_MS;
+    return this.repo.byStatus('scheduled').filter((r) => r.send_at <= horizon).length;
   }
 
   // ---------- changes ----------
@@ -354,10 +363,11 @@ export class ScheduledService implements SchedulerApi {
 
   reschedule(id: number, sendAt: number): ScheduledItem {
     const r = this.require(id);
-    if (r.status === 'sending') {
+    if (r.status === 'sending' || this.active.has(id)) {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
     this.checkTime(sendAt);
+    if (!metaOf(r)) throw new AppException('INTERNAL', DAMAGED);
     this.repo.update(id, { send_at: sendAt, status: 'scheduled', last_error: null });
     this.changed();
     return this.toItem(this.require(id));
@@ -365,18 +375,20 @@ export class ScheduledService implements SchedulerApi {
 
   async sendNow(id: number): Promise<ScheduledItem> {
     const r = this.require(id);
-    if (r.status === 'sending') return this.toItem(r);
+    if (r.status === 'sending' || this.active.has(id)) return this.toItem(r);
     await this.dispatch(r);
-    return this.toItem(this.require(id));
+    // A very fast send may have removed the row already.
+    return this.toItem(this.repo.get(id) ?? { ...r, status: 'sending' });
   }
 
   /** Remove the schedule. The message is a normal draft again. */
   cancel(id: number): ScheduledCancelRes {
     const r = this.require(id);
-    if (r.status === 'sending') {
+    if (r.status === 'sending' || this.active.has(id)) {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
-    const meta = JSON.parse(r.meta_json) as OutboxMeta;
+    const meta = metaOf(r);
+    if (!meta) throw new AppException('INTERNAL', DAMAGED);
     const draftId = this.compose.reattachDraft(meta, r.send_at);
     this.repo.delete(id);
     void rm(r.raw_path, { force: true }).catch(() => undefined);
@@ -386,7 +398,7 @@ export class ScheduledService implements SchedulerApi {
 
   async delete(id: number): Promise<void> {
     const r = this.require(id);
-    if (r.status === 'sending') {
+    if (r.status === 'sending' || this.active.has(id)) {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
     this.repo.delete(id);
@@ -407,44 +419,59 @@ export class ScheduledService implements SchedulerApi {
     this.changed();
   }
 
-  /** Mark 'sending' first, then make the Outbox row (see the note at the top). */
-  private async dispatch(r: ScheduledRow): Promise<void> {
-    let raw: Buffer;
-    try {
-      raw = await readFile(r.raw_path);
-    } catch {
-      this.repo.update(r.id, { status: 'failed', last_error: 'The saved message file is missing.' });
-      this.changed();
-      throw new AppException('NOT_FOUND', 'The saved message is missing. Delete it and write it again.');
-    }
-    const now = this.ctx.now();
-    this.repo.update(r.id, {
-      status: 'sending',
-      sending_since: now,
-      attempt: r.attempt + 1,
-      last_error: r.resume_attempts > 0 ? r.resume_error : null,
-      outbox_id: null,
-    });
+  /** Unreadable data: the message stays in the list as failed, and the others go on. */
+  private setAside(r: ScheduledRow): void {
+    this.ctx.log.error({ id: r.id }, 'a scheduled message is damaged; set aside');
+    this.repo.update(r.id, { status: 'failed', last_error: DAMAGED });
+    this.changed();
+  }
+
+  /** Make the Outbox row and mark this one 'sending', together (see the note at the top). */
+  private async dispatch(r: ScheduledRow, unclear = false): Promise<void> {
+    if (this.active.has(r.id)) return; // the timer and "Send now" at the same moment
     this.active.add(r.id);
-    this.lastDispatchAt = now;
-    this.ctx.hub.emit({ type: 'scheduled:changed' });
     try {
-      const outboxId = await this.compose.enqueueScheduled({
+      const meta = metaOf(r);
+      if (!meta) {
+        this.setAside(r);
+        throw new AppException('INTERNAL', DAMAGED);
+      }
+      const raw = await readFile(r.raw_path).catch(() => null);
+      if (!raw || raw.length === 0) {
+        this.repo.update(r.id, { status: 'failed', last_error: 'The saved message file is missing.' });
+        this.changed();
+        throw new AppException('NOT_FOUND', 'The saved message is missing. Delete it and write it again.');
+      }
+      const now = this.ctx.now();
+      this.lastDispatchAt = now;
+      await this.compose.enqueueScheduled({
         scheduledId: r.id,
         accountId: r.account_id,
         subject: r.subject,
-        meta: JSON.parse(r.meta_json) as OutboxMeta,
+        meta,
         raw,
         attempts: r.resume_attempts,
         lastError: r.resume_error,
+        unclear,
+        link: (outboxId) => {
+          if (r.resume_attempts > 0 || r.resume_error) this.repo.setResume(r.id, 0, null);
+          this.repo.update(r.id, {
+            status: 'sending',
+            sending_since: now,
+            attempt: r.attempt + 1,
+            last_error: null,
+            outbox_id: outboxId,
+          });
+        },
       });
-      if (r.resume_attempts > 0 || r.resume_error) this.repo.setResume(r.id, 0, null);
-      // The Outbox may have finished already (a very fast send): then the row is gone.
-      if (this.repo.get(r.id)) this.repo.update(r.id, { outbox_id: outboxId });
+      this.ctx.hub.emit({ type: 'scheduled:changed' });
     } catch (e) {
       this.active.delete(r.id);
-      this.repo.update(r.id, { status: 'failed', last_error: toAppError(e).message });
-      this.changed();
+      const cur = this.repo.get(r.id);
+      if (cur && cur.status !== 'failed') {
+        this.repo.update(r.id, { status: 'failed', last_error: toAppError(e).message });
+        this.changed();
+      }
       throw e;
     }
   }
@@ -462,7 +489,7 @@ export class ScheduledService implements SchedulerApi {
       if (this.active.has(r.id)) continue;
       const since = r.sending_since ?? 0;
       if (now - since < RECOVER_AFTER_MS) continue;
-      await this.verifyAndResume(r);
+      await this.verifyLegacy(r);
     }
 
     // 2. Messages that are due.
@@ -495,29 +522,22 @@ export class ScheduledService implements SchedulerApi {
     }
   }
 
-  /** After a crash: did the message reach the Sent folder? Then it went out. Else send it again. */
-  private async verifyAndResume(r: ScheduledRow): Promise<void> {
+  /**
+   * A version before 0.7 stopped while it sent this message, and did not write down how far it came. In the
+   * Sent folder: it was sent. Else it may have been sent: it goes to the Outbox and the user decides.
+   */
+  private async verifyLegacy(r: ScheduledRow): Promise<void> {
     if (!this.ready(r.account_id)) return; // not online yet: look again later
-    const sent = this.ctx.folders.rowByRole(r.account_id, 'sent');
-    let found = false;
-    if (sent) {
-      try {
-        found = await this.sessions.get(r.account_id).run('user', async (c) => {
-          await c.mailboxOpen(sent.path, { readOnly: true });
-          const uids = (await c.search({ header: { 'message-id': r.message_id } }, { uid: true })) || [];
-          return uids.length > 0;
-        });
-      } catch {
-        return; // could not look: do not guess, try again at the next check
-      }
-    }
+    const hasSent = this.ctx.folders.rowByRole(r.account_id, 'sent') !== null;
+    const found = hasSent ? await this.sent.has(r.account_id, r.message_id) : false;
+    if (found === null) return; // could not look: do not guess, try again at the next check
     if (found) {
       this.ctx.log.info({ id: r.id }, 'scheduled message was sent before the app stopped');
       this.finish(r.id);
       return;
     }
-    await this.dispatch(r).catch((e) =>
-      this.ctx.log.warn({ id: r.id, err: toAppError(e).message }, 'could not send a scheduled message again'),
+    await this.dispatch(r, true).catch((e) =>
+      this.ctx.log.warn({ id: r.id, err: toAppError(e).message }, 'could not hand over a message that may have been sent'),
     );
   }
 

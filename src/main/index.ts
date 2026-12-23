@@ -4,6 +4,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  Menu,
   nativeTheme,
   nativeImage,
   net,
@@ -15,13 +16,7 @@ import {
   session,
   shell,
 } from 'electron';
-import type {
-  Account,
-  AppEvent,
-  AppSettings,
-  PrepareComposeReq,
-  ScheduledNextDue,
-} from '../shared/ipc';
+import type { Account, AppEvent, AppSettings, PrepareComposeReq } from '../shared/ipc';
 import type { EngineInit } from '../shared/internal';
 import { appIconPath } from './appIcon';
 import {
@@ -34,7 +29,8 @@ import { AppTray } from './tray';
 import { UnreadBadge, debugUnreadOverride, type BadgeWindowLike } from './unreadBadge';
 import { HiconOverlay, loadNativeOverlay } from './taskbarOverlay';
 import { badgeStripPath, badgeStripsDir, stripCropRect } from './badgeStrips';
-import { QUIT_BUTTONS, QuitState, quitPromptText, shouldAskBeforeQuit } from './quitGuard';
+import { QUIT_BUTTONS } from './quitGuard';
+import { QuitFlow } from './quitFlow';
 import { relayUndoToMain } from './undoRelay';
 import { APP_NAME, readEnv, resolveAppUserModelId } from './buildConfig';
 import { createComposeWindow } from './composeWindow';
@@ -42,33 +38,35 @@ import { EngineHost } from './engineHost';
 import { DbDialogs } from './dbDialogs';
 import { createEngineBridge } from './engineBridge';
 import { createMainHandlers } from './handlers';
-import { isSafeExternalUrl } from '../shared/safety';
 import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
 import { IMAGE_SCHEME } from '../shared/imageProxy';
 import { ImageDiskCache } from './imageCache/store';
 import { ImageService } from './imageCache/service';
-import { toAppError } from '../shared/errors';
+import { AppException, toAppError } from '../shared/errors';
 import { createLogger, type Logger } from './logger';
 import { Notifier } from './notifications';
 import { buildToastXml } from './toast';
 import { resolveToastIcons, toastIconsDir } from './toastIcons';
 import { WindowsMode, toastIsDark } from './windowsTheme';
-import { onToastActivation } from './toastActions';
+import { onToastActivation, openFromToast } from './toastActions';
 import { MicrosoftOAuth } from './oauth/microsoft';
 import { OAuthService } from './oauth/service';
 import { APP_CSP } from '../shared/appCsp';
 import { TokenManager } from './oauth/tokenManager';
 import { SecretStore } from './secrets/secretStore';
 import { SettingsStore } from './settings';
+import { guardContents } from './navigation';
+import { useSafeWorkingDirectory } from './systemPaths';
 import { createMainWindow } from './window';
 import { AppUpdater, type UpdaterLike } from './updater';
-import { findMailtoArg } from './mailto';
+import { findMailtoArg, mayRegisterWithWindows } from './mailto';
 import { findEmlArgs } from './emlArg';
 import { EmlOpener } from './emlOpener';
 import { cleanPrintTemp } from './print/printWindow';
 import { ViewerWindows } from './viewerWindow';
 import { BoundsStore, COMPOSE_RULES } from './windowBounds';
 
+useSafeWorkingDirectory();
 app.setName(APP_NAME);
 // Development runs use their own data folder (Letterdock-dev), like they use their own
 // AppUserModelID, so they never touch the installed app's data.
@@ -77,6 +75,9 @@ app.setPath(
   'userData',
   dataDirOverride ?? join(app.getPath('appData'), app.isPackaged ? APP_NAME : `${APP_NAME}-dev`),
 );
+const registersWithWindows = mayRegisterWithWindows({ isPackaged: app.isPackaged, dataDirOverride });
+// The first notification makes Electron register its exe with Windows (a CLSID key and a Start menu shortcut).
+const notificationsAllowed = !app.isPackaged || registersWithWindows;
 app.setAppUserModelId(resolveAppUserModelId(app.isPackaged));
 
 // Must run before the app is ready. Remote email images load through this scheme (local cache).
@@ -84,7 +85,9 @@ protocol.registerSchemesAsPrivileged([
   { scheme: IMAGE_SCHEME, privileges: { standard: true, secure: true } },
 ]);
 
-const isDev = !app.isPackaged && !!process.env['ELECTRON_RENDERER_URL'];
+// The address of the development server. An installed app never reads it: it always shows its own files.
+const rendererUrl = app.isPackaged ? undefined : process.env['ELECTRON_RENDERER_URL'] || undefined;
+const isDev = !!rendererUrl;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -101,6 +104,7 @@ async function boot(): Promise<void> {
   if (settings.loadError) log.warn({ err: settings.loadError }, 'could not read the settings; using the defaults');
 
   await app.whenReady();
+  Menu.setApplicationMenu(null); // the app has its own buttons; zoom keys are in navigation.ts
   nativeTheme.themeSource = settings.get().theme;
 
   const secrets = new SecretStore(join(dataDir, 'secrets.bin'), safeStorage);
@@ -181,38 +185,32 @@ async function boot(): Promise<void> {
       .request<{ unifiedInboxUnread: number }>('folders.counts')
       .then((c) => badge.setCountNow(c.unifiedInboxUnread))
       .catch(() => undefined);
-  /** Set when the app is really quitting, so closing the main window then does not hide it. */
-  let isQuitting = false;
-  /** Set once drafts are saved and the engine is stopped; then before-quit lets the app exit. */
-  let quitReady = false;
   /** Windows is signing out or shutting down: never ask, never hold it up. */
   let sessionEnding = false;
-  /** The user answered the scheduled-messages prompt (or none was needed): quitting goes on. */
-  const quit = new QuitState();
-  let asking = false;
 
-  /**
-   * Quit prompt (DESIGN-SPEC 3.11.5): when scheduled messages are due within 24 hours, ask before
-   * Letterdock closes, because it cannot send them while it is closed. Resolves true = go on.
-   */
-  const confirmQuit = async (): Promise<boolean> => {
-    if (quit.confirmed || sessionEnding) return true;
-    if (asking) return false;
-    asking = true;
-    try {
-      let due: ScheduledNextDue | null = null;
-      try {
-        due = await engineRef?.request<ScheduledNextDue>('scheduled.nextDue') ?? null;
-      } catch {
-        due = null; // the engine is not answering: do not trap the user in the app
-      }
-      if (!shouldAskBeforeQuit({ quitConfirmed: quit.confirmed, sessionEnding, due })) return true;
-      const text = quitPromptText(due!.count);
+  /** Quit and "Restart to update" (see quitFlow.ts for the order and the limits). */
+  const quitFlow = new QuitFlow({
+    composeWindows: () =>
+      [...composeWindows].map((w) => ({
+        close: () => w.close(),
+        destroy: () => w.destroy(),
+        crashed: () => w.isDestroyed() || w.webContents.isCrashed(),
+        focus: () => {
+          if (w.isDestroyed()) return;
+          if (w.isMinimized()) w.restore();
+          w.show();
+          w.focus();
+        },
+      })),
+    waitForSaves: () => waitForPendingSaves(3000),
+    quitInfo: () => engine.request('quit.info'),
+    sendNow: (limitMs) => engine.request('quit.sendNow', { limitMs }),
+    ask: async (q) => {
       const opts = {
         type: 'warning' as const,
         title: 'Letterdock',
-        message: text.message,
-        detail: text.detail,
+        message: q.message,
+        detail: q.detail,
         buttons: [...QUIT_BUTTONS],
         defaultId: 0,
         cancelId: 0,
@@ -221,10 +219,46 @@ async function boot(): Promise<void> {
       const parent = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() ? mainWindow : null;
       const res = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
       return res.response === 1;
-    } finally {
-      asking = false;
+    },
+    // The last window may be gone already (no tray): the app that stays open needs one.
+    stay: () => {
+      if (!tray.available || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())) focusMain();
+    },
+    showSending: (n) => {
+      tray.setClosing(n > 0);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('event', { type: 'app:closing', sending: n } satisfies AppEvent);
+      }
+    },
+    hideWindows: () => {
+      for (const w of windows()) if (!w.isDestroyed()) w.hide();
+    },
+    shutdownEngine: () => engine.shutdown(10_000),
+    dispose: () => {
+      badge.dispose();
+      tray.destroy();
+    },
+    log,
+  });
+
+  /** Windows asks whether it may sign out (and later does it): save the open drafts, without closing them. */
+  const saveOpenDrafts = () => {
+    for (const w of composeWindows) {
+      if (!w.isDestroyed()) w.webContents.send('event', { type: 'app:saveDrafts' } satisfies AppEvent);
     }
   };
+  /** Windows ends the session now. What is not finished in the next moments goes on at the next start. */
+  const onSessionEnd = () => {
+    if (sessionEnding) return;
+    sessionEnding = true;
+    log.info('Windows is signing out or shutting down');
+    saveOpenDrafts();
+    setTimeout(() => void waitForPendingSaves(1500).then(() => engine.shutdown(3000)), 300);
+  };
+  app.on('browser-window-created', (_e, w) => {
+    w.on('query-session-end', saveOpenDrafts);
+    w.on('session-end', onSessionEnd);
+  });
 
   // ---- notifications ----
   const accountNames = new Map<string, string>();
@@ -241,6 +275,7 @@ async function boot(): Promise<void> {
     return n ?? 'your account';
   };
   const focusMain = (messageId?: number) => {
+    if (quitFlow.leaving) return; // its engine is closing: too late to show it again
     const w = ensureMainWindow(false);
     if (w.isMinimized()) w.restore();
     w.show();
@@ -262,9 +297,12 @@ async function boot(): Promise<void> {
       !mainWindow.isMinimized() &&
       mainWindow.isFocused(),
     accountName,
-    focusMain,
+    focusMain: (message) =>
+      message
+        ? void openFromToast({ engine: (channel, payload) => engineRef!.request(channel, payload), openMessage: focusMain }, message)
+        : focusMain(),
     show: (t) => {
-      if (!Notification.isSupported()) return;
+      if (!notificationsAllowed || !Notification.isSupported()) return;
       const plain = () => {
         const n = new Notification({ title: t.title, body: t.lines.join('\n'), silent: t.silent, icon: appIconPath() });
         n.on('click', t.onClick);
@@ -300,7 +338,7 @@ async function boot(): Promise<void> {
     },
   });
   // Clicks and button presses on toasts with custom XML (also after a cold start).
-  if (process.platform === 'win32') {
+  if (process.platform === 'win32' && notificationsAllowed) {
     Notification.handleActivation((details) => {
       void onToastActivation(
         {
@@ -312,7 +350,7 @@ async function boot(): Promise<void> {
           },
           openMessage: (id) => focusMain(id),
           showPlain: (title, body) => {
-            if (Notification.isSupported()) new Notification({ title, body, icon: appIconPath() }).show();
+            if (notificationsAllowed && Notification.isSupported()) new Notification({ title, body, icon: appIconPath() }).show();
           },
         },
         details,
@@ -395,10 +433,10 @@ async function boot(): Promise<void> {
       .catch((e) => log.warn({ channel, err: toAppError(e) }, 'the engine did not take a message'));
 
   const preload = join(__dirname, '../preload/index.js');
-  const rendererUrl = process.env['ELECTRON_RENDERER_URL'];
   const composeBounds = new BoundsStore(join(dataDir, 'compose-window-state.json'), COMPOSE_RULES);
   const composeWindows = new Set<BrowserWindow>();
   const openCompose = (req: PrepareComposeReq) => {
+    if (quitFlow.leaving) return; // the engine is closing: it could not be saved any more
     const w = createComposeWindow({
       store: composeBounds,
       remember: () => settings.get().rememberComposeBounds,
@@ -463,16 +501,19 @@ async function boot(): Promise<void> {
       await ses.closeAllConnections();
     },
     emit: (status) => send({ type: 'update:status', status }),
-    // Same wait as a normal quit, done BEFORE the installer starts: a draft that was just saved
-    // reaches the database, then the engine stops. Close-to-tray must not keep the window alive.
+    // The same steps as a normal quit, done BEFORE the installer starts. A message window that does not
+    // close (its draft could not be saved) stops the update; Letterdock stays open and usable.
     prepareInstall: async () => {
-      isQuitting = true;
-      quit.confirm(); // the installer restarts Letterdock, so scheduled mail is not lost
-      await waitForPendingSaves(3000);
-      badge.dispose();
-      tray.destroy();
-      engine.stop();
-      quitReady = true;
+      if (!(await quitFlow.run('install'))) {
+        throw new AppException('CANCELLED', 'The update waits: a message window is still open. Save or close it, then restart again.');
+      }
+      // The engine is closed. If the installer does not end this process, start again instead of
+      // staying behind without a mail engine.
+      setTimeout(() => {
+        log.error('the update did not start; starting Letterdock again');
+        app.relaunch();
+        app.exit(0);
+      }, 30_000);
     },
   });
 
@@ -543,36 +584,19 @@ async function boot(): Promise<void> {
     appWindows.add(w);
     badge.attachWindow(w as unknown as BadgeWindowLike, { main: true });
     w.on('close', (e) => {
-      if (mainCloseAction(settings.get(), isQuitting, tray.available) === 'hide') {
+      const ending = quitFlow.done || sessionEnding;
+      if (mainCloseAction(settings.get(), ending, tray.available) === 'hide') {
         e.preventDefault();
         w.hide();
-      } else if (!isQuitting && !quit.confirmed && !sessionEnding) {
-        // Closing this window ends the app (no tray): ask about scheduled messages first.
+      } else if (!ending && windows().every((x) => x === w || x.isDestroyed())) {
+        // Closing the last window ends the app: go through the quit steps while the window is still there.
         e.preventDefault();
-        void confirmQuit().then((ok) => {
-          if (!ok) {
-            quit.cancel();
-            return;
-          }
-          quit.confirm();
-          if (!w.isDestroyed()) w.close();
-        });
+        app.quit();
       }
-    });
-    // Windows is signing out or shutting down: never hold that up.
-    w.on('session-end', () => {
-      isQuitting = true;
-      sessionEnding = true;
     });
     w.on('closed', () => {
       appWindows.delete(w);
       if (mainWindow === w) mainWindow = null;
-      // The prompt was answered "Quit anyway", but a compose or message window keeps Letterdock
-      // running: the answer is void, the next quit asks again.
-      quit.mainWindowClosed({
-        windowsLeft: BrowserWindow.getAllWindows().filter((x) => x !== w && !x.isDestroyed()).length,
-        quitting: isQuitting,
-      });
     });
     return w;
   }
@@ -595,9 +619,9 @@ async function boot(): Promise<void> {
     send({ type: 'settings:changed', settings: next, oauth: settings.getOAuth() });
   }
 
-  /** Windows start-at-sign-in. Packaged builds only: a dev run must never register itself. */
+  /** Windows start-at-sign-in. Installed builds only: a dev or test run must never register itself. */
   function applyLoginItem(): void {
-    if (!app.isPackaged) return;
+    if (!registersWithWindows) return;
     try {
       app.setLoginItemSettings(loginItemOptions(settings.get()));
     } catch (e) {
@@ -680,30 +704,11 @@ async function boot(): Promise<void> {
   });
   updater.start();
   app.on('before-quit', (e) => {
-    if (!quit.confirmed && !sessionEnding && !quitReady) {
-      e.preventDefault();
-      void confirmQuit().then((ok) => {
-        if (!ok) {
-          quit.cancel();
-          return;
-        }
-        quit.confirm();
-        app.quit();
-      });
-      return;
-    }
-    isQuitting = true;
-    if (!quitReady) {
-      // A draft that was just saved must reach the database before the engine process is stopped.
-      e.preventDefault();
-      quitReady = true;
-      void waitForPendingSaves(3000).finally(() => {
-        badge.dispose();
-        tray.destroy();
-        engine.stop();
-        app.quit();
-      });
-    }
+    if (quitFlow.done || sessionEnding) return;
+    e.preventDefault();
+    void quitFlow.run('quit').then((ok) => {
+      if (ok) app.quit();
+    });
   });
 }
 
@@ -740,12 +745,12 @@ function noopUpdater(): UpdaterLike {
 }
 
 /**
- * Registers Letterdock as a mailto: handler. Packaged builds only (a dev run must never take over
- * mailto: links). Windows still asks the user to choose the default app (Settings > Default apps);
+ * Registers Letterdock as a mailto: handler. Installed builds only (a dev or test run must never take
+ * over mailto: links). The uninstaller removes the entry again (build/installer.nsh). Windows still asks the user to choose the default app (Settings > Default apps);
  * this just makes us a candidate. Done once per installed version and path.
  */
 function registerMailtoHandler(dataDir: string, log: Logger): void {
-  if (!app.isPackaged) return;
+  if (!registersWithWindows) return;
   const marker = join(dataDir, 'mailto-registered.txt');
   const stamp = `${app.getVersion()}|${process.execPath}`;
   try {
@@ -771,19 +776,15 @@ function hardenSessions(dev: boolean): void {
     });
   }
 
-  app.on('web-contents-created', (_e, contents) => {
-    contents.on('will-attach-webview', (ev) => ev.preventDefault());
-    contents.on('will-navigate', (ev, url) => {
-      const allowed = dev ? process.env['ELECTRON_RENDERER_URL'] : undefined;
-      const isApp = url.startsWith('file://') || (allowed !== undefined && url.startsWith(allowed));
-      if (!isApp) {
-        ev.preventDefault();
-        if (/^https?:/i.test(url) && isSafeExternalUrl(url)) void shell.openExternal(url);
-      }
-    });
-    contents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:/i.test(url) && isSafeExternalUrl(url)) void shell.openExternal(url);
-      return { action: 'deny' };
-    });
-  });
+  app.on('web-contents-created', (_e, contents) =>
+    guardContents(contents, {
+      own: { rendererUrl, rendererDir: join(__dirname, '../renderer') },
+      isPackaged: app.isPackaged,
+      openExternal: (url) => shell.openExternal(url),
+      toggleFullScreen: (c) => {
+        const w = BrowserWindow.fromWebContents(c);
+        if (w && !w.isDestroyed()) w.setFullScreen(!w.isFullScreen());
+      },
+    }),
+  );
 }

@@ -74,6 +74,41 @@ describe('installer.nsh: .eml registration', () => {
     expect(macro('customUnInstallCheck')).toContain('ClearErrors');
   });
 
+  it('uninstall removes the mailto: command that the app wrote, only when it starts this install, not on an update', () => {
+    const key = 'HKCU "Software\\Classes\\mailto\\shell\\open\\command"';
+    const at = (line: string) => {
+      const i = uninstall.indexOf(line);
+      expect(i, line).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const order = [
+      at('${ifNot} ${isUpdated}'),
+      at(`ReadRegStr $R0 ${key} ""`),
+      at('StrCpy $R1 \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}"\''),
+      at('StrLen $R2 $R1'),
+      at('StrCpy $R3 $R0 $R2'),
+      at('${if} $R3 == $R1'),
+      at(`DeleteRegKey ${key}`),
+      at('Delete "$APPDATA\\${PRODUCT_NAME}\\mailto-registered.txt"'),
+    ];
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // Everything that touches the shared mailto key is inside that block, and the key itself always stays.
+    const end = uninstall.indexOf('${endIf}', order.at(-1));
+    uninstall.forEach((line, i) => {
+      if (!/Classes\\mailto/.test(line)) return;
+      expect(i > order[0]! && i < end, line).toBe(true);
+      expect(line).not.toMatch(/Classes\\mailto"/);
+    });
+    expect(install.join('\n')).not.toMatch(/Classes\\mailto/); // the installer never takes mailto: over
+  });
+
+  it('the marker file and the data folder have the names that the app uses', () => {
+    const main = readFileSync(join(root, 'src', 'main', 'index.ts'), 'utf8');
+    expect(main).toContain("join(dataDir, 'mailto-registered.txt')");
+    expect(readFileSync(join(root, 'src', 'main', 'buildConfig.ts'), 'utf8')).toMatch(/APP_NAME = 'Letterdock'/);
+    expect(readFileSync(join(root, 'electron-builder.yml'), 'utf8')).toMatch(/^productName: Letterdock$/m);
+  });
+
   it('electron-builder fileAssociations is not used (it can claim the default)', () => {
     const cfg = readFileSync(join(root, 'electron-builder.yml'), 'utf8');
     expect(cfg).not.toMatch(/^\s*fileAssociations\s*:/m);
@@ -89,6 +124,15 @@ describe('scripts/test-installer.ps1', () => {
     expect(ps).toContain('UserChoice');
     expect(ps).toMatch(/_\?=/); // the uninstaller runs in place, so the script can wait for it
     expect(ps).toMatch(/after uninstall/);
+  });
+
+  it('checks that a test run registers nothing, and that uninstall removes only our own mailto: command', () => {
+    expect(ps).toContain('HKCU:\\Software\\Classes\\mailto\\shell\\open\\command');
+    expect(ps).toContain('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run');
+    expect(ps).toContain('the test run changed the mailto: command');
+    expect(ps).toContain('the test run registered itself for notifications');
+    expect(ps).toContain('uninstall removed the mailto: command of another app');
+    expect(ps).toContain('mailto: command of this install still there after uninstall');
   });
 
   it('starts the installed app in a throwaway data folder, on CI only', () => {

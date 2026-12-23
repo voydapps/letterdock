@@ -17,6 +17,7 @@ import resetCodeSnippets from './016_reset_code_snippets.sql?raw';
 import resetHtmlSnippets from './017_reset_html_snippets.sql?raw';
 import resetUrlSnippets from './018_reset_url_snippets.sql?raw';
 import bodyOpenedAt from './019_body_opened_at.sql?raw';
+import sendOnce from './020_send_once.sql?raw';
 import robustBodies from './021_robust_bodies.sql?raw';
 
 export interface Migration {
@@ -45,6 +46,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 17, sql: resetHtmlSnippets },
   { version: 18, sql: resetUrlSnippets },
   { version: 19, sql: bodyOpenedAt },
+  { version: 20, sql: sendOnce },
   { version: 21, sql: robustBodies },
 ];
 

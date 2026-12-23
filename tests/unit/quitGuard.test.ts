@@ -1,26 +1,40 @@
-// The quit prompt for scheduled messages: when it is asked and what it says.
+// The questions before closing: when they are asked and what they say.
 import { describe, expect, it } from 'vitest';
-import { QUIT_BUTTONS, quitPromptText, shouldAskBeforeQuit } from '../../src/main/quitGuard';
+import { QUIT_BUTTONS, quitQuestion, stuckQuestion, unsentQuestion } from '../../src/main/quitGuard';
 
-describe('quit prompt', () => {
-  it('asks only when scheduled messages are due within 24 hours', () => {
-    const due = { count: 2, nextSendAt: 1 };
-    expect(shouldAskBeforeQuit({ quitConfirmed: false, sessionEnding: false, due })).toBe(true);
-    expect(shouldAskBeforeQuit({ quitConfirmed: false, sessionEnding: false, due: { count: 0, nextSendAt: null } })).toBe(false);
-    expect(shouldAskBeforeQuit({ quitConfirmed: false, sessionEnding: false, due: null })).toBe(false);
+describe('quit questions', () => {
+  it('asks only when something cannot leave while Letterdock is closed', () => {
+    expect(quitQuestion(null)).toBeNull(); // the engine does not answer: do not trap the user
+    expect(quitQuestion({ scheduled: 0, waiting: 0 })).toBeNull();
   });
 
-  it('never holds up Windows shutdown or an answer that was already given', () => {
-    const due = { count: 1, nextSendAt: 1 };
-    expect(shouldAskBeforeQuit({ quitConfirmed: false, sessionEnding: true, due })).toBe(false);
-    expect(shouldAskBeforeQuit({ quitConfirmed: true, sessionEnding: false, due })).toBe(false);
+  it('scheduled messages: how many, and why', () => {
+    expect(quitQuestion({ scheduled: 1, waiting: 0 })!.message).toBe('You have a scheduled message.');
+    const q = quitQuestion({ scheduled: 2, waiting: 0 })!;
+    expect(q.message).toBe('You have 2 scheduled messages.');
+    expect(q.detail).toBe("Letterdock can't send scheduled messages while it is closed.");
   });
 
-  it('says how many, and keeps "Keep Letterdock open" as the first (default) button', () => {
-    expect(quitPromptText(1).message).toBe('You have a scheduled message.');
-    expect(quitPromptText(2).message).toBe('You have 2 scheduled messages.');
-    expect(quitPromptText(2).detail).toContain("can't send");
-    expect(QUIT_BUTTONS[0]).toBe('Keep Letterdock open');
-    expect(QUIT_BUTTONS[1]).toBe('Quit anyway');
+  it('messages that wait for the connection are part of the same question', () => {
+    expect(quitQuestion({ scheduled: 0, waiting: 1 })).toEqual({
+      message: 'You have a message that is not sent yet.',
+      detail: 'There is no connection right now. Letterdock sends it the next time it is open and online.',
+    });
+    const both = quitQuestion({ scheduled: 1, waiting: 3 })!;
+    expect(both.message).toBe('You have a scheduled message and 3 messages that are not sent yet.');
+    expect(both.detail.split('\n')).toHaveLength(2);
+  });
+
+  it('after the last try: only what the user does not know yet', () => {
+    expect(unsentQuestion(null, 0)).toBeNull();
+    expect(unsentQuestion({ unsent: 0, failed: 0 }, 0)).toBeNull();
+    expect(unsentQuestion({ unsent: 2, failed: 0 }, 2)).toBeNull();
+    expect(unsentQuestion({ unsent: 1, failed: 0 }, 0)!.message).toBe('A message is not sent yet.');
+    expect(unsentQuestion({ unsent: 0, failed: 2 }, 0)!.message).toBe("2 messages couldn't be sent.");
+  });
+
+  it('"Keep Letterdock open" is the first (default) button', () => {
+    expect(QUIT_BUTTONS).toEqual(['Keep Letterdock open', 'Quit anyway']);
+    expect(stuckQuestion(1).message).toBe('A message window is still open.');
   });
 });

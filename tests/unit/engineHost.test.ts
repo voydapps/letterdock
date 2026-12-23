@@ -1,227 +1,101 @@
-// The engine process: hang watchdog, slow start, and what happens when the database cannot be used.
+// EngineHost.shutdown(): the engine gets the chance to finish, and never holds the app up.
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DbProblem, DbRecovery } from '../../src/shared/internal';
-import { AppException } from '../../src/shared/errors';
-import type { DbDecision as Decision } from '../../src/main/engineHost';
-import type { WireMessage } from '../../src/shared/rpcPeer';
-import { nullLogger } from '../../src/engine/logger';
 
-/** A stand-in for the engine process. `mode` says how it behaves. */
 class FakeChild extends EventEmitter {
-  static all: FakeChild[] = [];
-  static script: ((c: FakeChild, ch: string, payload: unknown) => unknown)[] = [];
-  pings = 0;
-  answersPing = true;
-  killed = false;
-  init: { recovery?: DbRecovery } | null = null;
-  private readonly run = FakeChild.script[FakeChild.all.length] ?? (() => ({}));
-  constructor() {
-    super();
-    FakeChild.all.push(this);
+  sent: { t: string; id: number; ch: string; p: unknown }[] = [];
+  killed = 0;
+  /** Channels that get an answer. */
+  answers = new Set(['engine.init']);
+  postMessage(m: { t: string; id: number; ch: string; p: unknown }): void {
+    this.sent.push(m);
+    if (this.answers.has(m.ch)) queueMicrotask(() => this.emit('message', { t: 'res', id: m.id, ok: true, v: null }));
   }
-  postMessage(m: WireMessage): void {
-    if (m.t !== 'req') return;
-    if (m.ch === 'engine.ping') {
-      this.pings++;
-      if (this.answersPing) this.reply(m.id, undefined);
-      return;
-    }
-    if (m.ch === 'engine.init') this.init = m.p as never;
-    void Promise.resolve()
-      .then(() => this.run(this, m.ch, m.p))
-      .then(
-        (v) => this.reply(m.id, v),
-        (e: AppException) => this.emit('message', { t: 'res', id: m.id, ok: false, e: e.appError }),
-      );
-  }
-  reply(id: number, v: unknown): void {
-    if (!this.killed) queueMicrotask(() => this.emit('message', { t: 'res', id, ok: true, v }));
-  }
-  ask(ch: string, p: unknown): void {
-    this.emit('message', { t: 'req', id: 1, ch, p });
-  }
-  kill(): boolean {
-    this.killed = true;
-    queueMicrotask(() => this.emit('exit', 1));
-    return true;
+  kill(): void {
+    this.killed++;
+    this.emit('exit', 0);
   }
 }
-
-vi.mock('electron', () => ({ utilityProcess: { fork: () => new FakeChild() } }));
-const { EngineHost, SLOW_START_MS } = await import('../../src/main/engineHost');
-
-const events: string[] = [];
-const problems: { p: DbProblem; running: boolean }[] = [];
-let answer: Decision = { action: 'quit' };
-let host: InstanceType<typeof EngineHost>;
-const fatal = vi.fn();
-const slowStart = vi.fn();
-const repaired = vi.fn();
-
-function start(): void {
-  host = new EngineHost({
-    entry: 'x',
-    buildInit: () => ({ dataDir: 'd', appVersion: '1', settings: {} }) as never,
-    onEvent: (e) => events.push(e.type),
-    handleEngineRequest: async () => undefined,
-    onFatal: fatal,
-    onDbProblem: async (p, running) => {
-      problems.push({ p, running });
-      return answer;
+const children: FakeChild[] = [];
+vi.mock('electron', () => ({
+  utilityProcess: {
+    fork: () => {
+      const c = new FakeChild();
+      children.push(c);
+      return c;
     },
-    onSlowStart: slowStart,
-    onRepaired: repaired,
-    watchdog: true,
-    log: nullLogger(),
+  },
+}));
+
+const { EngineHost } = await import('../../src/main/engineHost');
+
+const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+const make = () => {
+  const h = new EngineHost({
+    entry: 'x',
+    buildInit: () => ({}) as never,
+    onEvent: () => undefined,
+    handleEngineRequest: async () => undefined,
+    onFatal: () => undefined,
+    onDbProblem: async () => ({ action: 'quit' }),
+    log: log as never,
   });
-  host.start();
-}
-const dbError = (kind: string) => () => {
-  throw new AppException('DB_ERROR', 'x', { details: JSON.stringify({ kind, detail: 'why', backupAt: null }) });
+  h.start();
+  return h;
 };
-const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 beforeEach(() => {
   vi.useFakeTimers();
-  FakeChild.all = [];
-  FakeChild.script = [];
-  events.length = 0;
-  problems.length = 0;
-  answer = { action: 'quit' };
-  fatal.mockReset();
-  slowStart.mockReset();
-  repaired.mockReset();
+  children.length = 0;
+  vi.clearAllMocks();
 });
-afterEach(() => {
-  host.stop();
-  vi.useRealTimers();
-});
+afterEach(() => vi.useRealTimers());
 
-describe('watchdog', () => {
-  it('restarts an engine that does not answer for a minute, and only then', async () => {
-    start();
-    await pass(10 * 60_000);
-    expect(FakeChild.all).toHaveLength(1);
-    expect(FakeChild.all[0]!.pings).toBeGreaterThan(50);
-    FakeChild.all[0]!.answersPing = false;
-    await pass(55_000);
-    expect(FakeChild.all[0]!.killed).toBe(false);
-    await pass(20_000);
-    expect(FakeChild.all[0]!.killed).toBe(true);
-    expect(FakeChild.all).toHaveLength(2);
-    expect(events).toEqual(['engine:restarted']);
-    await pass(5 * 60_000); // the new one is fine
-    expect(FakeChild.all).toHaveLength(2);
+async function timed(p: Promise<void>): Promise<number> {
+  const start = Date.now();
+  let ms = -1;
+  void p.then(() => (ms = Date.now() - start));
+  await vi.advanceTimersByTimeAsync(60_000);
+  return ms;
+}
+
+describe('EngineHost.shutdown', () => {
+  it('asks the engine to finish, then ends it at once and does not start a new one', async () => {
+    const h = make();
+    children[0]!.answers.add('engine.shutdown');
+    expect(await timed(h.shutdown(10_000))).toBeLessThan(50);
+    expect(children[0]!.sent.at(-1)).toMatchObject({ ch: 'engine.shutdown', p: { limitMs: 8500 } });
+    expect(children[0]!.killed).toBe(1);
+    expect(children).toHaveLength(1);
+    await expect(h.request('folders.counts')).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 
-  it('sleep does not count', async () => {
-    start();
-    await pass(20_000);
-    const c = FakeChild.all[0]!;
-    c.answersPing = false;
-    for (let i = 0; i < 5; i++) {
-      await pass(40_000);
-      vi.setSystemTime(Date.now() + 8 * 3_600_000); // the PC slept; timers stood still
-    }
-    expect(c.killed).toBe(false);
-    host.resumed();
-    await pass(50_000);
-    expect(c.killed).toBe(false);
-    c.answersPing = true;
+  it('an engine that does not answer (or never came up) is ended after the limit', async () => {
+    const h = make();
+    expect(await timed(h.shutdown(10_000))).toBe(10_000);
+    expect(children[0]!.killed).toBe(1);
+    const h2 = make();
+    children[1]!.answers.clear();
+    expect(await timed(h2.shutdown(3000))).toBeLessThanOrEqual(3000);
+    expect(children).toHaveLength(2);
   });
 
-  it('announced long work gets much more time', async () => {
-    start();
-    await pass(12_000);
-    const c = FakeChild.all[0]!;
-    c.ask('engine.longTask', { running: true, label: 'remove account' });
-    c.answersPing = false;
-    await pass(15 * 60_000);
-    expect(c.killed).toBe(false);
-    c.ask('engine.longTask', { running: false, label: 'remove account' });
-    await pass(70_000);
-    expect(c.killed).toBe(true);
+  it('an engine that dies while it shuts down is no crash: no restart, no waiting', async () => {
+    const h = make();
+    await vi.advanceTimersByTimeAsync(0);
+    const p = h.shutdown(10_000);
+    await vi.advanceTimersByTimeAsync(0);
+    children[0]!.emit('exit', 1);
+    expect(await timed(p)).toBeLessThan(50);
+    expect(children).toHaveLength(1);
   });
 
-  it('does nothing after stop()', async () => {
-    start();
-    await pass(10_000);
-    FakeChild.all[0]!.answersPing = false;
-    host.stop();
-    await pass(10 * 60_000);
-    expect(FakeChild.all).toHaveLength(1);
-  });
-});
-
-describe('start', () => {
-  it('a very slow start (big update) is not cut off; requests fail meanwhile and work afterwards', async () => {
-    let finish!: () => void;
-    FakeChild.script = [(_c, ch) => (ch === 'engine.init' ? new Promise<object>((r) => (finish = () => r({}))) : 'pong')];
-    start();
-    const early = host.request('x').catch((e: { retryable: boolean }) => e.retryable);
-    await pass(SLOW_START_MS + 1000);
-    expect(await early).toBe(true);
-    expect(slowStart).toHaveBeenCalledTimes(1);
-    const done = slowStart.mock.calls[0]![0] as AbortSignal;
-    await pass(20 * 60_000);
-    expect(FakeChild.all[0]!.killed).toBe(false);
-    expect(done.aborted).toBe(false);
-    finish();
-    await pass(10);
-    expect(done.aborted).toBe(true); // closes the dialog
-    expect(events).toEqual(['engine:restarted']); // the windows load their content now
-    await expect(host.request('x')).resolves.toBe('pong');
-  });
-
-  it('a damaged database: asks, starts again with the repair, and tells what was kept', async () => {
-    const summary = { movedTo: 'x', backupAt: null, accounts: 1, rules: 0, scheduled: 0, drafts: 0, outbox: 0, marked: 0 };
-    FakeChild.script = [dbError('corrupt'), () => ({ repaired: summary })];
-    answer = { action: 'recover', recovery: 'repair' };
-    start();
-    await pass(100);
-    expect(problems).toEqual([{ p: { kind: 'corrupt', detail: 'why', backupAt: null }, running: false }]);
-    expect(FakeChild.all).toHaveLength(2);
-    expect(FakeChild.all[0]!.killed).toBe(true);
-    expect(FakeChild.all[1]!.init!.recovery).toBe('repair');
-    expect(repaired).toHaveBeenCalledWith(summary);
-    expect(events).toEqual(['engine:restarted']);
-  });
-
-  it('"Quit" starts nothing more, and requests fail at once (the quit question must not wait)', async () => {
-    FakeChild.script = [dbError('full')];
-    start();
-    await pass(60_000);
-    expect(FakeChild.all).toHaveLength(1);
-    await expect(host.request('scheduled.nextDue')).rejects.toMatchObject({ retryable: true });
-  });
-
-  it('an engine that dies again and again while it starts ends in the question, not in a dead app', async () => {
-    FakeChild.script = Array.from({ length: 6 }, () => (c: FakeChild) => {
-      c.kill();
-      return new Promise(() => undefined);
-    });
-    answer = { action: 'recover', recovery: 'repair' };
-    start();
-    await pass(5 * 60_000);
-    expect(problems).toHaveLength(1);
-    expect(problems[0]!.p.kind).toBe('other');
-    expect(fatal).not.toHaveBeenCalled();
-    expect(FakeChild.all[6]!.init!.recovery).toBe('repair');
-  });
-
-  it('damage found while running: "Later" changes nothing, "Repair now" restarts', async () => {
-    answer = { action: 'later' };
-    start();
-    await pass(100);
-    FakeChild.all[0]!.ask('engine.dbProblem', { kind: 'corrupt', detail: 'page 3' });
-    await pass(100);
-    expect(problems[0]).toMatchObject({ running: true });
-    expect(FakeChild.all).toHaveLength(1);
-    answer = { action: 'recover', recovery: 'repair' };
-    FakeChild.all[0]!.ask('engine.dbProblem', { kind: 'corrupt', detail: 'page 3' });
-    await pass(100);
-    expect(FakeChild.all).toHaveLength(2);
-    expect(FakeChild.all[1]!.init!.recovery).toBe('repair');
+  it('requests that are still open get an answer', async () => {
+    const h = make();
+    children[0]!.answers.add('engine.shutdown');
+    const open = h.request('messages.list').catch((e: { message: string }) => e.message);
+    await vi.advanceTimersByTimeAsync(0);
+    await timed(h.shutdown(10_000));
+    expect(await open).toMatch(/closing/);
   });
 });

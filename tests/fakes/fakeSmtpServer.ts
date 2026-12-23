@@ -44,6 +44,14 @@ export interface FakeSmtpServer {
   authAttempts: { method: string; ok: boolean }[];
   /** Make the next `n` DATA commands fail with a temporary (4xx) error. */
   failNextData(n: number, code?: number): void;
+  /**
+   * What happens to the next message: 'acceptThenDrop' keeps it (it IS delivered) and cuts the connection
+   * without an answer; 'dropInData' cuts the connection in the middle of the message (nothing is
+   * delivered); 'acceptThenHold' keeps it and never answers.
+   */
+  nextData(mode: 'acceptThenDrop' | 'dropInData' | 'acceptThenHold'): void;
+  /** Cut every open connection. */
+  dropConnections(): void;
   close(): Promise<void>;
 }
 
@@ -60,6 +68,10 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
   const authAttempts: { method: string; ok: boolean }[] = [];
   let failures = 0;
   let failCode = 451;
+  let mode: Parameters<FakeSmtpServer['nextData']>[0] | null = null;
+  const dropConnections = () => {
+    for (const c of (server as unknown as { connections: Set<{ _socket: { destroy(): void } }> }).connections) c._socket.destroy();
+  };
 
   const server = new SMTPServer({
     secure: security === 'ssl',
@@ -93,8 +105,14 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
     },
     onData(stream, session, cb) {
       const chunks: Buffer[] = [];
-      stream.on('data', (c: Buffer) => chunks.push(c));
+      const now = mode;
+      mode = null;
+      stream.on('data', (c: Buffer) => {
+        chunks.push(c);
+        if (now === 'dropInData') dropConnections();
+      });
       stream.on('end', () => {
+        if (now === 'dropInData') return;
         if (failures > 0) {
           failures--;
           return cb(Object.assign(new Error('Try again later'), { responseCode: failCode }));
@@ -110,7 +128,8 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
               user: session.user ? String((session.user as unknown) ?? '') : '',
               method: authAttempts[authAttempts.length - 1]?.method ?? 'none',
             });
-            cb();
+            if (now === 'acceptThenDrop') dropConnections();
+            else if (now !== 'acceptThenHold') cb();
           })
           .catch((e) => cb(e as Error));
       });
@@ -131,6 +150,10 @@ export async function startFakeSmtp(opts: FakeSmtpOptions = {}): Promise<FakeSmt
       failures = n;
       failCode = code;
     },
+    nextData(m) {
+      mode = m;
+    },
+    dropConnections,
     close: () => new Promise<void>((res) => server.close(() => res())),
   };
 }

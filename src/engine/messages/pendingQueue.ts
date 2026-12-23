@@ -16,6 +16,8 @@ export interface FlagPayload {
   msgId: number;
   /** RFC Message-ID header, used to find the row again if its id is gone. */
   mid: string | null;
+  /** Fingerprint of the message (shared/messageKey.ts): SQLite uses the ids of deleted rows again. */
+  key?: string;
   folderId: number;
   col: FlagColumn;
   value: boolean;
@@ -27,6 +29,7 @@ export interface FlagPayload {
 export interface MovePayload {
   msgId: number;
   mid: string | null;
+  key?: string;
   srcFolderId: number;
   destFolderId: number;
   origUid: number;
@@ -40,6 +43,7 @@ export interface MovePayload {
 export interface DeletePayload {
   msgId: number;
   mid: string | null;
+  key?: string;
   folderId: number;
   uv: number | null;
 }
@@ -74,6 +78,7 @@ export interface FolderEmptyPayload {
 export interface RepliedPayload {
   msgId: number;
   mid: string | null;
+  key?: string;
   folderId: number;
   flag: '\\Answered' | '$Forwarded';
 }
@@ -130,6 +135,14 @@ function msgIdOf(o: PendingOp): number | null {
     default:
       return null;
   }
+}
+
+/**
+ * Can two remembered messages with the same row id be the same mail? Only a difference that is known
+ * for certain says no (ops queued by an older version have no fingerprint, only the Message-ID).
+ */
+function sameMail(a: { mid: string | null; key?: string }, b: { mid: string | null; key?: string }): boolean {
+  return a.key !== undefined && b.key !== undefined ? a.key === b.key : a.mid === b.mid;
 }
 
 const MAX_BATCH = 500;
@@ -232,16 +245,16 @@ export class PendingQueue {
   }
 
   /** A move that has not started yet for this message, if any. */
-  findMove(accountId: string, msgId: number): MoveOp | undefined {
+  findMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
     return (this.ops.get(accountId) ?? []).find(
-      (o): o is MoveOp => o.kind === 'move' && !o.inFlight && o.p.msgId === msgId,
+      (o): o is MoveOp => o.kind === 'move' && !o.inFlight && o.p.msgId === msgId && (!who || sameMail(o.p, who)),
     );
   }
 
   /** The move of this message that is waiting or running, if any. */
-  findAnyMove(accountId: string, msgId: number): MoveOp | undefined {
+  findAnyMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
     return (this.ops.get(accountId) ?? []).find(
-      (o): o is MoveOp => o.kind === 'move' && o.p.msgId === msgId,
+      (o): o is MoveOp => o.kind === 'move' && o.p.msgId === msgId && (!who || sameMail(o.p, who)),
     );
   }
 
@@ -284,7 +297,7 @@ export class PendingQueue {
     const l = this.list(accountId);
     const same = l.find(
       (o): o is FlagOp =>
-        o.kind === 'flag' && !o.inFlight && o.p.msgId === p.msgId && o.p.col === p.col,
+        o.kind === 'flag' && !o.inFlight && o.p.msgId === p.msgId && o.p.col === p.col && sameMail(o.p, p),
     );
     if (same) {
       if (same.p.prev === p.value) {
@@ -307,7 +320,7 @@ export class PendingQueue {
   /** Queue "delete for good". Waiting flag changes of that message are pointless now: drop them. */
   addDelete(accountId: string, p: DeletePayload): DeleteOp {
     const l = this.list(accountId);
-    const stale = l.filter((o) => o.kind === 'flag' && !o.inFlight && o.p.msgId === p.msgId);
+    const stale = l.filter((o) => o.kind === 'flag' && !o.inFlight && o.p.msgId === p.msgId && sameMail(o.p, p));
     for (const o of stale) this.removeQuiet(o);
     const op = this.insert(accountId, 'delete', p) as DeleteOp;
     return op;

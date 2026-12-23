@@ -21,6 +21,7 @@ if (!parentPort) {
 }
 
 let engine: Engine | null = null;
+let closed = false;
 let settings: AppSettings | null = null;
 let log: Logger | null = null;
 
@@ -29,11 +30,17 @@ const peer: RpcPeer = new RpcPeer(
   async (channel, payload) => {
     if (channel === 'engine.ping') return undefined;
     if (channel === 'engine.init') return init(payload as EngineInit);
+    if (closed) throw new AppException('CANCELLED', 'Letterdock is closing.');
     if (!engine) throw new Error('Engine not initialised');
     if (channel === 'engine.settings') {
       settings = payload as AppSettings;
       if (log) log.level = settings.verboseLogging ? 'debug' : 'info';
       return engine.handle(channel, payload);
+    }
+    if (channel === 'engine.shutdown') {
+      const closing = engine;
+      closed = true; // later requests get a clear answer instead of a closed database
+      return closing.shutdown((payload as { limitMs: number }).limitMs);
     }
     return engine.handle(channel, payload);
   },

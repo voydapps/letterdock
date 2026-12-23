@@ -13,7 +13,8 @@ import { DEFAULT_SETTINGS, mergeSettings, sanitizeQuickReplies } from '../../src
 import { isKnownChannel, schemas } from '../../src/main/ipcSchemas';
 import { MAIN_CHANNELS, isMainChannel } from '../../src/shared/channels';
 import { buildToastXml, encodeActivationArgs, escapeXml, parseActivationArgs } from '../../src/main/toast';
-import { onToastActivation } from '../../src/main/toastActions';
+import { onToastActivation, openFromToast } from '../../src/main/toastActions';
+import { messageKey } from '../../src/shared/messageKey';
 import { postOneClick } from '../../src/main/unsubscribe/oneClick';
 import { runUnsubscribe, type UnsubscribeDeps } from '../../src/main/unsubscribe/run';
 import type { AppEvent, AppSettings, MessageHeader } from '../../src/shared/ipc';
@@ -28,7 +29,7 @@ function msg(id: number, over: Partial<MessageHeader> = {}): MessageHeader {
 }
 
 describe('toast XML', () => {
-  const ctx = { accountId: 'acc & <1>', messageId: 42 };
+  const ctx = { accountId: 'acc & <1>', messageId: 42, key: 'k1-z9' };
 
   it('builds buttons with background activation and escapes everything', () => {
     const xml = buildToastXml({
@@ -51,7 +52,7 @@ describe('toast XML', () => {
     expect(xml).toContain('content="Delete"');
     // order: Mark as read, Archive, Delete (Delete last)
     expect([...xml.matchAll(/<action content="([^"]+)"/g)].map((m) => m[1])).toEqual(['Mark as read', 'Archive', 'Delete']);
-    expect(xml).toContain('arguments="a=delete&amp;acc=acc+%26+%3C1%3E&amp;msg=42"');
+    expect(xml).toContain('arguments="a=delete&amp;acc=acc+%26+%3C1%3E&amp;msg=42&amp;k=k1-z9"');
     // nothing from the mail can break out of an attribute
     expect(xml).not.toMatch(/acc & </);
     expect(xml.startsWith('<toast launch="')).toBe(true);
@@ -80,7 +81,7 @@ describe('toast XML', () => {
 
   it('round-trips the activation arguments, also for odd account ids', () => {
     const args = encodeActivationArgs('archive', ctx);
-    expect(parseActivationArgs(args)).toEqual({ action: 'archive', accountId: ctx.accountId, messageId: 42 });
+    expect(parseActivationArgs(args)).toEqual({ action: 'archive', accountId: ctx.accountId, messageId: 42, key: 'k1-z9' });
     for (const a of ['open', 'read', 'delete'] as const) {
       expect(parseActivationArgs(encodeActivationArgs(a, ctx))?.action).toBe(a);
     }
@@ -91,6 +92,30 @@ describe('toast XML', () => {
       'a=read&acc=x&msg=-1', 'a=read&acc=x&msg=1e3', `a=read&acc=${'x'.repeat(200)}&msg=1`, 'x'.repeat(1000)]) {
       expect(parseActivationArgs(bad as string)).toBeNull();
     }
+  });
+});
+
+describe('a notification whose message is gone', () => {
+  it('a click opens the app, not the mail that got the id', async () => {
+    for (const engine of [async () => ({ same: false }), async () => Promise.reject(new Error('down'))]) {
+      const openMessage = vi.fn();
+      await openFromToast({ engine: engine as never, openMessage }, { accountId: 'a1', messageId: 9, key: 'k9' });
+      expect(openMessage).toHaveBeenCalledExactlyOnceWith();
+    }
+  });
+
+  it('a notification of an older version (no fingerprint) is still read, with an empty key', () => {
+    expect(parseActivationArgs('a=delete&acc=a1&msg=7')).toEqual({ action: 'delete', accountId: 'a1', messageId: 7, key: '' });
+    expect(parseActivationArgs('a=delete&acc=a1&msg=7&k=%3Cx%3E')).toBeNull();
+  });
+
+  it('main and the engine make the same fingerprint for a message', () => {
+    const base = { accountId: 'a1', dateMs: 5, from: 'Ann@x.com', subject: 'S' };
+    expect(messageKey({ ...base, messageId: '<1@x>' })).toBe(messageKey({ ...base, messageId: '<1@x>', dateMs: 6, subject: 'T' }));
+    expect(messageKey({ ...base, messageId: '<1@x>' })).not.toBe(messageKey({ ...base, messageId: '<2@x>' }));
+    expect(messageKey({ ...base, messageId: '<1@x>' })).not.toBe(messageKey({ ...base, accountId: 'a2', messageId: '<1@x>' }));
+    expect(messageKey({ ...base, messageId: null })).not.toBe(messageKey({ ...base, messageId: null, dateMs: 6 }));
+    expect(messageKey({ ...base, messageId: '<' + 'x'.repeat(900) + '>' }).length).toBeLessThanOrEqual(40);
   });
 });
 
@@ -110,53 +135,55 @@ describe('toast activation', () => {
 
   it('Archive runs in the background and tells the visible main window', async () => {
     const { d, sent, raw } = deps();
-    await onToastActivation(d, { arguments: encodeActivationArgs('archive', { accountId: 'a1', messageId: 7 }), type: 'action' });
-    expect(raw.engine).toHaveBeenCalledWith('notifications.action', { accountId: 'a1', messageId: 7, action: 'archive' });
+    await onToastActivation(d, { arguments: encodeActivationArgs('archive', { accountId: 'a1', messageId: 7, key: 'k7' }), type: 'action' });
+    expect(raw.engine).toHaveBeenCalledWith('notifications.action', { accountId: 'a1', messageId: 7, key: 'k7', action: 'archive' });
     expect(raw.openMessage).not.toHaveBeenCalled(); // nothing comes to the front
     expect(sent).toEqual([{ type: 'notify:actionDone', action: 'archive', accountId: 'a1', messageId: 7, undoToken: 'tok' }]);
   });
 
   it('Delete runs in the background and sends actionDone with the undo token', async () => {
     const { d, sent, raw } = deps();
-    await onToastActivation(d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7 }), type: 'action' });
-    expect(raw.engine).toHaveBeenCalledWith('notifications.action', { accountId: 'a1', messageId: 7, action: 'delete' });
+    await onToastActivation(d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7, key: 'k7' }), type: 'action' });
+    expect(raw.engine).toHaveBeenCalledWith('notifications.action', { accountId: 'a1', messageId: 7, key: 'k7', action: 'delete' });
     expect(raw.openMessage).not.toHaveBeenCalled();
     expect(sent).toEqual([{ type: 'notify:actionDone', action: 'delete', accountId: 'a1', messageId: 7, undoToken: 'tok' }]);
     const refused = deps({ engine: vi.fn(async () => ({ done: false })) as never });
-    await onToastActivation(refused.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(refused.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(refused.sent).toEqual([]);
     const hidden = deps({ mainVisible: () => false });
-    await onToastActivation(hidden.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(hidden.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(hidden.sent).toEqual([]);
   });
 
   it('a failing Delete says "Couldn\'t delete" (and the sign-in variant)', async () => {
     const f = deps({ engine: vi.fn(async () => { throw new Error('down'); }) as never });
-    await onToastActivation(f.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(f.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(f.raw.showPlain).toHaveBeenCalledWith("Couldn't delete", 'Open Letterdock to try again.');
     const s = deps({ engine: vi.fn(async () => { throw Object.assign(new Error('x'), { code: 'AUTH_FAILED' }); }) as never });
-    await onToastActivation(s.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(s.d, { arguments: encodeActivationArgs('delete', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(s.raw.showPlain).toHaveBeenCalledWith("Couldn't delete", 'Open Letterdock to sign in.');
   });
 
   it('says nothing when the window is hidden, or the message is already gone or read', async () => {
     const hidden = deps({ mainVisible: () => false });
-    await onToastActivation(hidden.d, { arguments: encodeActivationArgs('read', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(hidden.d, { arguments: encodeActivationArgs('read', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(hidden.sent).toEqual([]);
     const gone = deps({ engine: vi.fn(async () => ({ done: false })) as never });
-    await onToastActivation(gone.d, { arguments: encodeActivationArgs('read', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(gone.d, { arguments: encodeActivationArgs('read', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(gone.sent).toEqual([]);
     expect(gone.raw.showPlain).not.toHaveBeenCalled();
   });
 
   it('clicking the toast opens the message; junk is ignored; a failing engine gives a plain note', async () => {
-    const a = deps();
-    await onToastActivation(a.d, { arguments: encodeActivationArgs('open', { accountId: 'a1', messageId: 9 }), type: 'click' });
+    const a = deps({ engine: vi.fn(async () => ({ same: true })) as never });
+    await onToastActivation(a.d, { arguments: encodeActivationArgs('open', { accountId: 'a1', messageId: 9, key: 'k9' }), type: 'click' });
+    expect(a.raw.engine).toHaveBeenCalledWith('notifications.check', { accountId: 'a1', messageId: 9, key: 'k9' });
     expect(a.raw.openMessage).toHaveBeenCalledWith(9);
-    await onToastActivation(a.d, { arguments: 'garbage' });
-    expect(a.raw.engine).not.toHaveBeenCalled();
+    const g = deps();
+    await onToastActivation(g.d, { arguments: 'garbage' });
+    expect(g.raw.engine).not.toHaveBeenCalled();
     const f = deps({ engine: vi.fn(async () => { throw new Error('down'); }) as never });
-    await onToastActivation(f.d, { arguments: encodeActivationArgs('archive', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(f.d, { arguments: encodeActivationArgs('archive', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(f.raw.showPlain).toHaveBeenCalledWith("Couldn't archive", 'Open Letterdock to try again.');
   });
 
@@ -167,7 +194,7 @@ describe('toast activation', () => {
           throw Object.assign(new Error('x'), { code });
         }) as never,
       });
-      await onToastActivation(s.d, { arguments: encodeActivationArgs('archive', { accountId: 'a1', messageId: 7 }) });
+      await onToastActivation(s.d, { arguments: encodeActivationArgs('archive', { accountId: 'a1', messageId: 7, key: 'k7' }) });
       expect(s.raw.showPlain).toHaveBeenCalledWith("Couldn't archive", 'Open Letterdock to sign in.');
     }
     const r = deps({
@@ -175,7 +202,7 @@ describe('toast activation', () => {
         throw { code: 'AUTH_FAILED', message: 'x' };
       }) as never,
     });
-    await onToastActivation(r.d, { arguments: encodeActivationArgs('read', { accountId: 'a1', messageId: 7 }) });
+    await onToastActivation(r.d, { arguments: encodeActivationArgs('read', { accountId: 'a1', messageId: 7, key: 'k7' }) });
     expect(r.raw.showPlain).toHaveBeenCalledWith("Couldn't mark as read", 'Open Letterdock to sign in.');
   });
 });
@@ -207,7 +234,7 @@ describe('Notifier: buttons and snooze return', () => {
     a.n.newMail('a1', [msg(1)], true);
     await a.fire();
     expect(a.toasts[0]!.buttons?.map((b) => b.action)).toEqual(['read', 'archive', 'delete']);
-    expect(a.toasts[0]!.context).toEqual({ accountId: 'a1', messageId: 1 });
+    expect(a.toasts[0]!.context).toEqual({ accountId: 'a1', messageId: 1, key: expect.stringMatching(/^[a-z0-9]+-[a-z0-9]+$/) });
     const b = setup();
     b.n.newMail('a1', [msg(2)], false);
     await b.fire();
@@ -334,7 +361,7 @@ describe('new channels: routing and request checks', () => {
     expect(isMainChannel('unsubscribe.run')).toBe(true);
     expect(MAIN_CHANNELS.filter((c) => /snooze|pin|mute|unsubscribe\.(info|forget)/.test(c))).toEqual([]);
     // internal channels are not reachable from the renderer
-    for (const c of ['unsubscribe.record', 'unsubscribe.targets', 'unsubscribe.sendMailto', 'notifications.action']) {
+    for (const c of ['unsubscribe.record', 'unsubscribe.targets', 'unsubscribe.sendMailto', 'notifications.action', 'notifications.check', 'engine.shutdown', 'quit.info', 'quit.sendNow']) {
       expect(isKnownChannel(c)).toBe(false);
     }
   });

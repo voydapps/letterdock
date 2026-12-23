@@ -542,3 +542,28 @@ describe('managing rules', () => {
     expect(c.h.eventsOfType('rules:changed').length).toBeGreaterThan(0);
   });
 });
+
+describe('damaged data', () => {
+  it('a rule with unreadable conditions is off with a reason; the others run; editing repairs it', async () => {
+    const c = await boot();
+    const bad = await createRule(c, { name: 'Broken', actions: act({ delete: true }) });
+    await createRule(c, { name: 'Good', actions: act({ flag: true }) });
+    c.h.engine.ctx.db.prepare("UPDATE rules SET conditions_json = '[{\"field\":\"from\"' WHERE id = ?").run(bad.id);
+    const listed = (await call<Rule[]>(c.h, 'rules.list')).find((r) => r.id === bad.id)!;
+    expect(listed).toMatchObject({ enabled: false, conditions: [], warning: { kind: 'damaged' } });
+
+    c.server.deliver('INBOX', { raw: fromShop('Order 9') });
+    await waitMail(c, 'Order 9');
+    await waitFor('the good rule ran', () => rowOf(c, 'Order 9').flag_flagged === 1);
+    expect(c.h.engine.ctx.folders.row(rowOf(c, 'Order 9').folder_id)!.role).toBe('inbox');
+
+    await expect(call(c.h, 'rules.update', { id: bad.id, patch: { enabled: true } })).rejects.toMatchObject({
+      appError: { code: 'INVALID_INPUT' },
+    });
+    const fixed = await call<Rule>(c.h, 'rules.update', {
+      id: bad.id,
+      patch: { enabled: true, conditions: [{ field: 'subject', value: 'x' }] },
+    });
+    expect(fixed).toMatchObject({ enabled: true, warning: null });
+  });
+});

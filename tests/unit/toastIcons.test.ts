@@ -20,7 +20,7 @@ const buttons = [
   { action: 'archive' as const, label: 'Archive' },
   { action: 'delete' as const, label: 'Delete' },
 ];
-const ctx = { accountId: 'a1', messageId: 5 };
+const ctx = { accountId: 'a1', messageId: 5, key: 'k' };
 
 describe('toast icon files and paths', () => {
   it('uses resources/toast-icons when packaged and build/toast-icons in development', () => {

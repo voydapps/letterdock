@@ -1,7 +1,7 @@
 // What happens when the user presses something on a notification (DESIGN-SPEC 3.13.3).
 // Pure logic with injected parts, so it can be tested without Electron.
 import type { AppEvent } from '../shared/ipc';
-import { isTestToastContext, parseActivationArgs } from './toast';
+import { isTestToastContext, parseActivationArgs, type ToastContext } from './toast';
 
 export interface ToastActionDeps {
   /** Engine request (internal channel `notifications.action`). */
@@ -10,10 +10,22 @@ export interface ToastActionDeps {
   mainVisible: () => boolean;
   /** Sends an event to the main window only. */
   sendToMain: (e: AppEvent) => void;
-  /** Bring the app to the front and open this message. */
-  openMessage: (messageId: number) => void;
+  /** Bring the app to the front, and open this message when one is given. */
+  openMessage: (messageId?: number) => void;
   /** A plain notification, for a button that could not do its work. */
   showPlain: (title: string, body: string) => void;
+}
+
+/**
+ * A click on the notification itself: open the app, and the message if the id still belongs to it. (A
+ * deleted message gives its id to the next new mail; that one must not open instead.)
+ */
+export async function openFromToast(d: Pick<ToastActionDeps, 'engine' | 'openMessage'>, c: ToastContext): Promise<void> {
+  const same = await d
+    .engine<{ same: boolean }>('notifications.check', { accountId: c.accountId, messageId: c.messageId, key: c.key })
+    .catch(() => ({ same: false }));
+  if (same.same) d.openMessage(c.messageId);
+  else d.openMessage();
 }
 
 /**
@@ -29,13 +41,14 @@ export async function onToastActivation(
   // The test notification (Settings > Notifications) is not a real message: nothing happens.
   if (isTestToastContext(a)) return;
   if (a.action === 'open') {
-    d.openMessage(a.messageId);
+    await openFromToast(d, a);
     return;
   }
   try {
     const res = await d.engine<{ done: boolean; undoToken?: string }>('notifications.action', {
       accountId: a.accountId,
       messageId: a.messageId,
+      key: a.key,
       action: a.action,
     });
     // Gone, read or archived already: nothing to say. Hidden or in the tray: nothing more either.

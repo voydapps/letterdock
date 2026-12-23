@@ -78,6 +78,12 @@ export function handleOutboxEvent(e: AppEvent): void {
       if (!undoShown.delete(e.outboxId)) toast('Message sent.');
     } else if (e.ok && e.error) {
       toastError(`Message${name} was sent, but: ${e.error.message}`);
+    } else if (e.maybeSent) {
+      undoShown.delete(e.outboxId);
+      toastError(`Your message${name} may have been sent. The mail server did not confirm it.`, {
+        actionLabel: 'Open Outbox',
+        onAction: () => useUi.getState().setView({ kind: 'outbox' }),
+      });
     } else {
       toastError(`Couldn't send${name}. ${e.error?.message ?? ''}`.trim(), {
         actionLabel: 'Open Outbox',

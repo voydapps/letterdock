@@ -24,16 +24,21 @@ import { mapNetworkError } from '../imap/errors';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
-import { readListHeaders } from '../../shared/listUnsubscribe';
+import { authClearlyFailed, authServerTrusted, evaluateAuth, readListHeaders, type ListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
 import { fallbackText, htmlToLines } from './fallbackBody';
 import { MailReader, ParseFailure, WORKER_MIN_BYTES } from './mailReader';
 import type { ParsedSource } from './parseSource';
+import { displayFileName } from '../../shared/fileName';
+import { markFromInternet } from '../../shared/zoneMark';
 
 export const MAX_DISPLAY_BYTES = 25 * 1024 * 1024;
 const deflate = promisify(deflateCb);
 const inflate = promisify(inflateCb);
 const MAX_CID_BYTES = 2 * 1024 * 1024;
+
+/** Attachment files on disk carry the Windows "from the internet" mark, also when an old cached file is used again. */
+const markCached = (path: string) => markFromInternet(path, (p, text) => writeFile(p, text), process.platform === 'win32');
 
 /** A body download that is running (opened by the user, or by the background download). */
 interface Fetching {
@@ -116,6 +121,10 @@ export class MessageService {
   ): MessageBody {
     const body = known ?? this.ctx.messages.getBody(row.id);
     const extra = this.ctx.messages.extraHeaders(row.id)!;
+    const allowed = this.ctx.messages.senderImagesAllowed(row.from_addr);
+    const { ar } = this.savedListHeaders(row.id);
+    // "Always load from this sender" is for the real sender, not for someone who only uses the address.
+    const heldBack = allowed && authClearlyFailed(ar, row.from_addr);
     return {
       id: row.id,
       header: rowToHeader(this.requireRow(row.id)),
@@ -125,12 +134,30 @@ export class MessageService {
       references: extra.references,
       html: body?.html ?? null,
       text: body?.text ?? null,
-      attachments: this.ctx.messages.attachments(row.id),
+      attachments: this.ctx.messages
+        .attachments(row.id)
+        .map((a) => (a.filename === null ? a : { ...a, filename: displayFileName(a.filename) || null })),
       hasRemoteImages: hasRemoteImages(body?.html ?? null),
-      senderImagesAllowed: this.ctx.messages.senderImagesAllowed(row.from_addr),
+      senderImagesAllowed: allowed && !heldBack,
+      ...(heldBack ? { imagesHeldBack: true } : {}),
+      senderAuth: evaluateAuth(ar, row.from_addr, authServerTrusted(ar, this.ctx.accounts.get(row.account_id))),
       truncated,
       ...(body?.incomplete ? { notice: 'incomplete' as const } : {}),
     };
+  }
+
+  private savedListHeaders(id: MessageId): ListHeaders {
+    try {
+      return JSON.parse(this.ctx.messages.listHeaders(id) ?? '{}') as ListHeaders;
+    } catch {
+      return {};
+    }
+  }
+
+  /** A message downloaded by an old version has no saved headers: read them once from its saved source. */
+  private async fillListHeaders(id: MessageId): Promise<void> {
+    const src = await this.storedSource(id);
+    if (src) this.ctx.messages.setListHeaders(id, JSON.stringify(readListHeaders(headerPart(src))));
   }
 
   get(id: MessageId): Promise<MessageBody> {
@@ -139,6 +166,11 @@ export class MessageService {
     // Mail that could not be read completely gets another try, until it failed too often.
     if (cached && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
       this.opened(id);
+      if (this.ctx.messages.listHeaders(id) === null) {
+        return this.fillListHeaders(id)
+          .catch(() => undefined)
+          .then(() => this.buildBody(this.requireRow(id), false, cached));
+      }
       return Promise.resolve(this.buildBody(row, false, cached));
     }
     const running = this.inflight.get(id);
@@ -412,6 +444,7 @@ export class MessageService {
         try {
           await mkdir(attDir, { recursive: true });
           await writeFile(cachedPath, a.content);
+          await markCached(cachedPath);
         } catch (e) {
           if (!isDiskFull(e)) throw e;
           diskFull = true;
@@ -517,6 +550,7 @@ export class MessageService {
     if (att.cached_path) {
       try {
         const st = await stat(att.cached_path);
+        await markCached(att.cached_path);
         return {
           path: att.cached_path,
           filename,
@@ -540,6 +574,7 @@ export class MessageService {
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);
     await writeFile(path, found.content);
+    await markCached(path);
     this.ctx.messages.setAttachmentPath(att.id, path);
     return {
       path,

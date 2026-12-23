@@ -63,7 +63,7 @@ describe('Notifier', () => {
     expect(toasts[0]).toMatchObject({ title: 'Sender 1', silent: false });
     expect(toasts[0]!.lines).toEqual(['Subject 1', 'snippet 1']);
     toasts[0]!.onClick();
-    expect(focus).toHaveBeenCalledWith(1);
+    expect(focus).toHaveBeenCalledWith(expect.objectContaining({ accountId: 'a1', messageId: 1 }));
   });
 
   it('groups a burst of more than three into one toast', async () => {

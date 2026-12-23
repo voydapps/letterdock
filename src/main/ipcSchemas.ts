@@ -179,6 +179,7 @@ export const schemas: Schemas = {
         username: str(320),
       })
       .partial(),
+    password: str(1000).optional(),
   }),
   'accounts.updateCredentials': z.object({ accountId, password: str(1000) }),
   'accounts.remove': z.object({ accountId }),
@@ -324,6 +325,7 @@ export const schemas: Schemas = {
   'drafts.retrySave': z.object({ messageId: id }),
   'outbox.list': none,
   'outbox.retry': z.object({ outboxId: id }),
+  'outbox.markSent': z.object({ outboxId: id }),
   'outbox.cancel': z.object({ outboxId: id }),
 
   'scheduled.create': z.object({ draftId: str(100), sendAt: z.number().int(), draft: sendReq.optional() }),

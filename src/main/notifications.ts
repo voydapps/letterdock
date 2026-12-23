@@ -1,7 +1,8 @@
 // Windows notifications for new mail and sign-in problems (ARCHITECTURE section 8).
 // Pure logic: Electron's Notification and the window are injected, so it can be tested.
 import type { AppSettings, MessageHeader, MessageId } from '../shared/ipc';
-import { TEST_TOAST_CONTEXT } from './toast';
+import { messageKey } from '../shared/messageKey';
+import { TEST_TOAST_CONTEXT, type ToastContext } from './toast';
 import { capLine, mailLines } from './toastText';
 
 export interface ToastSpec {
@@ -14,7 +15,7 @@ export interface ToastSpec {
    * Notification for exactly ONE message (DESIGN-SPEC 3.13.3): what the buttons act on, and the
    * buttons to show. The shell turns this into toast XML; without it, a plain notification is shown.
    */
-  context?: { accountId: string; messageId: number };
+  context?: ToastContext;
   buttons?: { action: 'read' | 'archive' | 'delete'; label: string }[];
 }
 
@@ -24,14 +25,28 @@ export interface NotifierDeps {
   /** True when the main window is on screen and focused: no toast then. */
   isMainFocused: () => boolean;
   accountName: (accountId: string) => Promise<string>;
-  /** Bring the app to the front; open this message if given. */
-  focusMain: (messageId?: MessageId) => void;
+  /** Bring the app to the front; open this message if given (and if its id still belongs to it). */
+  focusMain: (message?: ToastContext) => void;
   setTimer?: (fn: () => void, ms: number) => unknown;
   now?: () => number;
   /** Gather a burst of mail for this long before showing anything. */
   burstMs?: number;
   /** More than this many messages from one burst become a single toast. */
   groupAbove?: number;
+}
+
+function contextOf(m: MessageHeader): ToastContext {
+  return {
+    accountId: m.accountId,
+    messageId: m.id,
+    key: messageKey({
+      accountId: m.accountId,
+      messageId: m.messageIdHeader,
+      dateMs: m.date,
+      from: m.from?.address ?? null,
+      subject: m.subject,
+    }),
+  };
 }
 
 const AUTH_THROTTLE_MS = 24 * 3600 * 1000;
@@ -101,17 +116,18 @@ export class Notifier {
     ];
     for (const m of batch) {
       const sender = m.from?.name || m.from?.address || 'Unknown sender';
-      const extra = withButtons ? { context: { accountId, messageId: m.id }, buttons: buttons() } : {};
+      const context = contextOf(m);
+      const extra = withButtons ? { context, buttons: buttons() } : {};
       this.d.show(
         prefs.showPreview
           ? {
               title: capLine(sender),
               lines: mailLines(m.subject, m.snippet),
               silent,
-              onClick: () => this.d.focusMain(m.id),
+              onClick: () => this.d.focusMain(context),
               ...extra,
             }
-          : { title: 'New mail', lines: [name], silent, onClick: () => this.d.focusMain(m.id), ...extra },
+          : { title: 'New mail', lines: [name], silent, onClick: () => this.d.focusMain(context), ...extra },
       );
     }
   }
@@ -133,7 +149,7 @@ export class Notifier {
         title: 'Snoozed mail is back',
         lines: [capLine(sender), capLine(m.subject || '(no subject)')],
         silent,
-        onClick: () => this.d.focusMain(m.id),
+        onClick: () => this.d.focusMain(contextOf(m)),
       });
       return;
     }
@@ -141,7 +157,7 @@ export class Notifier {
       title: 'Snoozed mail is back',
       lines: [messages.length === 1 ? 'A message is back in your Inbox' : `${messages.length} messages are back in your Inbox`],
       silent,
-      onClick: () => this.d.focusMain(messages.length === 1 ? m.id : undefined),
+      onClick: () => this.d.focusMain(messages.length === 1 ? contextOf(m) : undefined),
     });
   }
 

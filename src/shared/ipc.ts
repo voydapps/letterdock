@@ -192,6 +192,13 @@ export interface MessageBody {
   hasRemoteImages: boolean; // hint from engine: html contains http(s) img/src/srcset/url()
   /** The sender is on the "always load images" list (senders.allowImages). */
   senderImagesAllowed: boolean;
+  /**
+   * The sender is on that list, but the check of the receiving server clearly says the message is not from them.
+   * `senderImagesAllowed` is false then, and the window says why.
+   */
+  imagesHeldBack?: boolean;
+  /** Sender check from the receiving server's own header. Missing = not known (a message from a file). */
+  senderAuth?: UnsubscribeAuth;
   truncated: boolean; // true if over display cap (html/text are null then)
   /**
    * 'incomplete': the message could not be read completely; `text` is a simple version of it.
@@ -454,6 +461,11 @@ export interface UpdateAccountReq {
       | 'username'
     >
   >;
+  /**
+   * Required when a server name or the user name changes: the saved password is never sent to another server. The
+   * new servers are checked with it before anything is saved. Error INVALID_INPUT when it is missing.
+   */
+  password?: string;
 }
 export interface UpdateCredentialsReq {
   accountId: AccountId;
@@ -654,6 +666,13 @@ export interface OutboxItem {
   /** Epoch ms the send starts (during the undo window this is in the future). */
   sendAt: EpochMs;
   attempts: number;
+  /**
+   * Only with state 'failed': the server may have the message, it just never confirmed it. It is not sent
+   * again by itself. The user chooses: `outbox.retry` (send again), `outbox.markSent` or `outbox.cancel`.
+   */
+  maybeSent?: true;
+  /** Only with state 'failed': the stored data cannot be read. It can only be deleted. */
+  damaged?: true;
 }
 export interface OutboxCancelRes {
   /** Pass to compose.openWindow / compose.prepare to get the draft back. null if nothing to restore. */
@@ -768,7 +787,8 @@ export interface RuleDraft {
   trigger: RuleTrigger;
 }
 export interface RuleWarning {
-  kind: 'folderMissing';
+  /** 'damaged': the stored conditions cannot be read. The rule is off until they are set again. */
+  kind: 'folderMissing' | 'damaged';
   /** Plain words for the row: "Folder 'Receipts' is missing. Edit the rule to choose another." */
   message: string;
   folderPath: string | null;
@@ -778,7 +798,7 @@ export interface Rule extends RuleDraft {
   /** 1-based order; rules run from top to bottom. */
   position: number;
   createdAt: EpochMs;
-  /** Set when the engine switched the rule off because its target folder is gone. */
+  /** Set when the rule is switched off because its target folder is gone or its conditions are damaged. */
   warning: RuleWarning | null;
 }
 export interface CreateRuleReq extends RuleDraft {
@@ -1360,6 +1380,8 @@ export interface IpcMethods {
   'drafts.retrySave': { req: { messageId: MessageId }; res: void };
   'outbox.list': { req: void; res: OutboxItem[] };
   'outbox.retry': { req: { outboxId: number }; res: void };
+  /** "It was sent" on a message with `maybeSent`: finish it like a sent message. */
+  'outbox.markSent': { req: { outboxId: number }; res: void };
   /** Undo send / remove a failed message. Rejects with CANCELLED if it is already being sent. */
   'outbox.cancel': { req: { outboxId: number }; res: OutboxCancelRes };
 
@@ -1528,8 +1550,13 @@ export type AppEvent =
   | { type: 'rulesActivity:changed' }
   | ({ type: 'rules:progress' } & RulesProgress)
   | { type: 'outbox:changed' }
-  | { type: 'send:result'; outboxId: number; ok: boolean; error?: AppError }
+  /** `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision. */
+  | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; error?: AppError }
   | { type: 'update:status'; status: UpdateStatus }
+  /** Letterdock closes when `sending` messages have left (0: that is over, it stays open or closes now). */
+  | { type: 'app:closing'; sending: number }
+  /** To message windows: Windows is about to sign out or shut down. Save the draft now, without closing. */
+  | { type: 'app:saveDrafts' }
   /**
    * Sent to every window after `settings.set` or `oauth.setSettings`. Carries the full current
    * values, so a compose or message window can follow the Settings page without asking again.

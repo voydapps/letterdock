@@ -246,9 +246,22 @@ export class AccountService {
       if (!badge) throw new AppException('INVALID_INPUT', 'Enter one or two characters for the badge.');
       p.badge = badge;
     }
+    // The checks and the test run first; nothing is changed when they fail.
+    const newPassword = await this.passwordForNewServer(cur, req);
+    if (newPassword !== null) {
+      // Stop first: a running connection must not take the new password to the old server. Then the password, then
+      // the servers: a message sent in between can never bring the old password to the new server.
+      if (this.sessions.has(cur.id)) await this.sessions.get(cur.id).stop('connecting');
+      try {
+        await this.ctx.secrets.set(cur.id, { password: newPassword });
+      } catch (e) {
+        await this.sessions.restart(cur.id);
+        throw e;
+      }
+    }
     const next = this.ctx.accounts.update(req.accountId, p)!;
     const connectionChanged =
-      p.imap !== undefined || p.username !== undefined || p.enabled !== undefined;
+      p.imap !== undefined || p.username !== undefined || p.enabled !== undefined || newPassword !== null;
     const days = p.syncDays !== undefined && p.syncDays !== cur.syncDays;
     if (days && next.syncDays < cur.syncDays) {
       // Narrower window: forget older mail on this PC only (never on the server). Done before the
@@ -278,6 +291,35 @@ export class AccountService {
     }
     this.ctx.hub.emit({ type: 'accounts:changed' });
     return next;
+  }
+
+  /**
+   * Another incoming or outgoing server, or another user name: the saved password belongs to the old one and is never
+   * sent to the new one. The user types the password again, and it must work on the new servers. Returns it, or null
+   * when the edit does not touch the servers.
+   */
+  private async passwordForNewServer(cur: Account, req: UpdateAccountReq): Promise<string | null> {
+    const p = req.patch;
+    const host = (h: string) => h.trim().toLowerCase().replace(/\.$/, '');
+    const newImap = p.imap !== undefined && host(p.imap.host) !== host(cur.imap.host);
+    const newSmtp = p.smtp !== undefined && host(p.smtp.host) !== host(cur.smtp.host);
+    const renamed = p.username !== undefined && p.username.trim() !== cur.username.trim();
+    if (!newImap && !newSmtp && !renamed) return null;
+    if (cur.authType === 'oauth2') {
+      throw new AppException('UNSUPPORTED', 'The servers of a Microsoft account cannot be changed. Remove the account and add it again.');
+    }
+    if (!req.password) {
+      throw new AppException('INVALID_INPUT', 'Enter the password again. A saved password is never sent to another server.');
+    }
+    const username = resolveUsername(p.username ?? cur.username, cur.email);
+    const cred: Credential = { kind: 'password', password: req.password };
+    // Like "Add account": receiving must work. Sending is checked when its server is new.
+    const [imap, smtp] = await Promise.all([
+      this.testImap(username, cred, p.imap ?? cur.imap),
+      newSmtp ? this.testSmtp(username, cred, p.smtp!) : { ok: true, error: undefined },
+    ]);
+    for (const r of [imap, smtp]) if (!r.ok) throw new AppException(r.error!.code, r.error!.message, r.error);
+    return req.password;
   }
 
   async updateCredentials(accountId: string, password: string): Promise<void> {

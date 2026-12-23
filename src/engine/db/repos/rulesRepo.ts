@@ -1,6 +1,7 @@
 // Rules and their activity list (DESIGN-SPEC 3.12).
 import type { Rule, RuleCondition } from '../../../shared/ipc';
 import type { Db } from '../connection';
+import { parseColumn, ruleConditions } from '../json';
 
 export interface RuleRow {
   id: number;
@@ -40,6 +41,8 @@ export interface ActivityRow {
 /** What one entry changed, per message: enough to reverse it and to see that nothing changed since. */
 export interface UndoItem {
   id: number;
+  /** Fingerprint of the message (shared/messageKey.ts). Absent in entries written before 0.7. */
+  key?: string;
   /** The folder the message was in before. */
   fromFolderId: number;
   /** The folder the rule moved it to (null: not moved). */
@@ -51,20 +54,16 @@ export interface UndoItem {
 }
 
 export function rowToRule(r: RuleRow): Rule {
-  let conditions: RuleCondition[] = [];
-  try {
-    conditions = JSON.parse(r.conditions_json) as RuleCondition[];
-  } catch {
-    /* unreadable: no conditions, the rule never matches */
-  }
+  // Unreadable: the rule is off and says why, until the user sets its conditions again.
+  const conditions: RuleCondition[] | null = parseColumn(ruleConditions, r.conditions_json);
   return {
     id: r.id,
     name: r.name,
-    enabled: r.enabled === 1,
+    enabled: r.enabled === 1 && conditions !== null,
     accountId: r.account_id,
     position: r.position,
     matchMode: r.match_mode,
-    conditions,
+    conditions: conditions ?? [],
     actions: {
       moveToFolderId: r.move_folder_id,
       moveToFolderPath: r.move_folder_path,
@@ -77,7 +76,9 @@ export function rowToRule(r: RuleRow): Rule {
     createdAt: r.created_at,
     warning: r.warning
       ? { kind: 'folderMissing', message: r.warning, folderPath: r.move_folder_path }
-      : null,
+      : conditions === null
+        ? { kind: 'damaged', message: 'The conditions of this rule are damaged. Edit the rule and set them again.', folderPath: null }
+        : null,
   };
 }
 

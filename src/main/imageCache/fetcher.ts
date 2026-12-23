@@ -76,7 +76,12 @@ function once(
         const status = res.statusCode ?? 0;
         if (status >= 300 && status < 400 && res.headers.location) {
           res.resume();
-          return resolve({ redirect: new URL(res.headers.location, url).toString() });
+          // An error thrown here would not reach anybody: it would stop the app.
+          try {
+            return resolve({ redirect: new URL(res.headers.location, url).toString() });
+          } catch {
+            return reject(new ImageFetchError('Bad redirect'));
+          }
         }
         if (status !== 200) {
           res.resume();

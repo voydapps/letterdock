@@ -705,7 +705,13 @@ export class ComposeService implements DraftsApi {
   private saveDraftNow(req: SendReq): SaveDraftRes {
     const account = this.requireAccount(req.accountId);
     const prev = this.repo.draft(req.draftId);
-    const messageId = prev?.message_id ?? generateMessageId(account.email);
+    const messageId = prev && !prev.check_mid ? prev.message_id : generateMessageId(account.email);
+    if (prev?.check_mid) {
+      // A repair restored it, and the server was not asked yet: an earlier repair may have uploaded it under
+      // this Message-ID, and that copy may have been changed since. The text of now is a draft of its own.
+      const row = this.localRow(prev);
+      if (row) this.ctx.messages.replaceMessageId(row.id, messageId);
+    }
     // Missing files must not block autosave: skip tokens we no longer know.
     const known = req.attachmentTokens.filter((t) => this.repo.file(t));
     const content: SendReq = {
@@ -947,22 +953,25 @@ export class ComposeService implements DraftsApi {
   }
 
   /**
-   * A draft from a backup: was it sent since then? Then it goes (only here: its Message-ID in Drafts may
-   * belong to a newer version). False: do not upload it now.
+   * A draft from a backup: was it sent since then, or did an earlier repair from this backup upload it (then
+   * it is in Drafts under the Message-ID it has now, see calmDrafts in db/open.ts)? Then it goes, only here:
+   * the copy on the server may be newer. False: do not upload it now.
    */
   private async stillUnsent(d: DraftStateRow, oldMid: string): Promise<boolean> {
-    const sent = await this.sent.has(d.account_id, oldMid);
-    const cur = this.repo.draft(d.draft_id);
-    if (!cur?.check_mid) return cur !== null; // saved again by the user meanwhile, or thrown away
-    if (sent === true) {
-      this.ctx.log.info({ draftId: d.draft_id }, 'a draft from the backup was sent already; removed');
-      this.dropState(cur);
-      return false;
-    }
-    if (sent === null && this.ctx.folders.rowByRole(d.account_id, 'sent')) {
-      this.setSync(cur, 'queued'); // could not look: ask again later
-      this.schedulePush(d.draft_id, Math.max(0, this.ctx.draftRetryMs ?? DRAFT_RETRY_MS));
-      return false;
+    for (const [mid, role] of [[oldMid, 'sent'], [d.message_id, 'sent'], [d.message_id, 'drafts']] as const) {
+      const found = await this.sent.has(d.account_id, mid, role);
+      const cur = this.repo.draft(d.draft_id);
+      if (!cur?.check_mid) return false; // saved again by the user meanwhile (that has its own upload), or gone
+      if (found === true) {
+        this.ctx.log.info({ draftId: d.draft_id, role }, 'a draft from the backup is on the server already; removed here');
+        this.dropState(cur);
+        return false;
+      }
+      if (found === null && this.ctx.folders.rowByRole(d.account_id, role)) {
+        this.setSync(cur, 'queued'); // could not look: ask again later
+        this.schedulePush(d.draft_id, Math.max(0, this.ctx.draftRetryMs ?? DRAFT_RETRY_MS));
+        return false;
+      }
     }
     this.repo.clearOrigin(d.draft_id);
     return true;
@@ -1167,6 +1176,12 @@ export class ComposeService implements DraftsApi {
         void this.purgeServerDrafts(row.account_id);
         continue;
       }
+      const restored = this.repo.draftsByMessageId(row.account_id, row.message_id).find((d) => d.check_mid);
+      if (restored) {
+        // Restored from a backup, and an earlier repair uploaded it already: that copy may be newer.
+        this.dropState(restored);
+        continue;
+      }
       for (const d of this.repo.draftsByMessageId(row.account_id, row.message_id)) {
         // (`local_message_pk` can be this very id although the row is new: when the row it meant is gone, SQLite
         // gives its id to the next one. So the id proves nothing here; see knownCopies for whose copy it is.)
@@ -1323,7 +1338,8 @@ export class ComposeService implements DraftsApi {
     this.pushTimers.delete(d.draft_id);
     // The server may hold a copy (also one that is still being uploaded or not linked yet): write
     // down that it must go, together with forgetting the draft, so a crash cannot separate them.
-    const mayHaveCopy = d.server_folder_id !== null || d.rev > 0;
+    // (Restored from a backup and not looked for yet: a copy there is from an earlier repair, and may be newer.)
+    const mayHaveCopy = !d.check_mid && (d.server_folder_id !== null || d.rev > 0);
     const known = this.knownCopies(d);
     this.ctx.db.transaction(() => {
       this.repo.deleteDraft(d.draft_id);
@@ -1450,7 +1466,7 @@ export class ComposeService implements DraftsApi {
    */
   private newMessageId(d: DraftStateRow | null, account: Account): string {
     const own = d?.message_id;
-    if (!own) return generateMessageId(account.email);
+    if (!own || d.check_mid) return generateMessageId(account.email);
     const unclear = this.repo
       .listOutbox()
       .some((r) => r.maybe_sent === 1 && parseColumn(outboxMeta, r.meta_json)?.messageId === own);

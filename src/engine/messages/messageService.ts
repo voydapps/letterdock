@@ -313,19 +313,20 @@ export class MessageService {
       if (ctl) ctl.started = true;
       clearCommandFailure(c);
       const mb = await c.mailboxOpen(loc.path, { readOnly: true });
-      if (lane === 'background' && loc.uv === null) {
+      // (A row on its way to another folder has no UID; `loc.uv` is about the folder it comes from.)
+      const known = loc.uv ?? (row.uid > 0 ? (this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null) : null);
+      const rebuilt = known !== null && Number(mb.uidValidity) !== known;
+      if (lane === 'background' && loc.uv === null && rebuilt) {
         // The folder was rebuilt on the server since the last sync: the stored uid may now belong to
         // another message. Do not download it; the next sync of the folder rebuilds the rows.
-        const known = this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null;
-        if (known !== null && Number(mb.uidValidity) !== known) {
-          throw new AppException('NOT_FOUND', 'The folder changed on the server.');
-        }
+        throw new AppException('NOT_FOUND', 'The folder changed on the server.');
       }
       let uid = loc.uid;
-      if (loc.uv !== null && Number(mb.uidValidity) !== loc.uv) {
+      if (rebuilt) {
         // The folder was rebuilt on the server: find the message again by its Message-ID.
-        const found = loc.mid
-          ? await c.search({ header: { 'message-id': loc.mid } }, { uid: true })
+        const mid = loc.uv === null ? row.message_id : loc.mid;
+        const found = mid
+          ? await c.search({ header: { 'message-id': mid } }, { uid: true })
           : [];
         const list = found || [];
         if (list.length === 0) {

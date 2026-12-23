@@ -1,7 +1,7 @@
 // Notes about one folder in the table kv: `<name>:<folder id>`, or `<name>:<folder id>:<more>`.
 import type { Db } from './connection';
 
-const NAMES = ['bad_mail:first', 'bad_mail:new', 'bad_mail:older', 'bad_mail:widen', 'bad_mail:rows', 'bad_mail:gap', 'new_mail', 'gap_check', 'rows_checked', 'thrid_done'];
+const NAMES = ['bad_mail:sync', 'bad_mail:first', 'bad_mail:new', 'bad_mail:older', 'bad_mail:widen', 'bad_mail:rows', 'bad_mail:gap', 'new_mail', 'gap_check', 'rows_checked', 'thrid_done'];
 
 /** The notes of folders that are gone. (SQLite gives the number of a deleted folder to the next new one.) */
 export function dropOrphanNotes(db: Db): void {

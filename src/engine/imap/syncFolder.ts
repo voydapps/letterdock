@@ -333,10 +333,12 @@ async function incrementalSync(
     await takeNew(rows.filter((m) => uids.includes(m.uid)));
     uids.forEach((uid) => asked.add(uid));
     const missed = uids.filter((uid) => !came.has(uid));
+    const tries = new Tries(ctx, client, folder.id, 'new');
     if (missed.length <= MAX_WAITS) {
       const later = new Set(unasked);
       noteWaits(ctx, folder.id, missed.filter((uid) => !later.has(uid)), unasked);
-    } else if (error && !new Tries(ctx, client, folder.id, 'new').goOnAfter(error, true)) {
+      tries.clear();
+    } else if (error && !tries.goOnAfter(error, true)) {
       throw error; // the server has a problem: the cursor stays where it is
     } else {
       ctx.log.warn({ folderId: folder.id, count: missed.length, refused: refused.length }, 'very much new mail does not come in; the check for missing mail looks for it');

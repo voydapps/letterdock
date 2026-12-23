@@ -443,6 +443,20 @@ describe('very much is missing', () => {
     expect(logged).toEqual([63]);
   });
 
+  it('a check that is put off again and again holds back the line for an hour at most', async () => {
+    const s = setup();
+    for (let u = 1; u <= 64; u++) s.fake.add(u);
+    await s.run();
+    s.lose(...Array.from({ length: 63 }, (_, i) => i + 1));
+    let steps = 0;
+    const { r, runs } = runner(s, async (fn) => (++steps > 1 ? 'later' : fn()));
+    r.start();
+    await untilTrue(() => lines(s).length > 0);
+    r.stop();
+    expect(lines(s)).toEqual([50]);
+    expect(runs.at(-1)! - runs[0]!).toBeGreaterThanOrEqual(230);
+  });
+
   it('a check that fails does not hold back the line about what was found', async () => {
     const s = setup();
     for (let u = 1; u <= 64; u++) s.fake.add(u);
@@ -481,11 +495,11 @@ describe('very much is missing', () => {
     await untilTrue(() => runs.length === 1);
     back = 60 * DAY;
     r.synced(s.folder().id);
-    await wait(150);
+    await wait(400); // (longer than the first pause)
     r.stop();
+    expect(looks).toBeLessThan(20);
     expect(runs.length).toBeGreaterThan(1);
     expect(runs.length).toBeLessThan(4);
-    expect(looks).toBeLessThan(20);
   });
 
   it('after many breaks the pause is long; it ends when the connection was good for a while', async () => {

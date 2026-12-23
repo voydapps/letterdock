@@ -18,6 +18,10 @@ const FAILED = 240;
 const FAILED_MAX = 24 * FAILED;
 /** The connection was good for this long: 2 hours. A pause because it broke ends then. */
 const CALM = 2 * FAILED;
+/** A check that is put off again and again holds back the line about found mail for 1 hour at most. */
+const HOLD = FAILED;
+/** setTimeout runs at once when it should wait longer than this. */
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /** Steps (of 50 mails) of one check of one folder at most. */
 const MAX_STEPS = 10;
 
@@ -78,8 +82,8 @@ export class GapRunner {
   // (Both stay when the connection is lost: one that comes and goes must not start the same check every time.)
   private pauses = new Map<number, Pause>();
   private failures = new Map<number, number>();
-  /** Folders whose check goes on soon. Until then the user is not told what was found. */
-  private putOff = new Set<number>();
+  /** Folders whose check goes on soon, and since when. Until then the user is not told what was found. */
+  private putOff = new Map<number, number>();
   /** The last time that a connection broke. */
   private brokeAt = 0;
 
@@ -135,7 +139,7 @@ export class GapRunner {
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.run();
-    }, ms);
+    }, Math.min(ms, MAX_TIMEOUT_MS));
     this.timer.unref?.();
   }
 
@@ -151,15 +155,19 @@ export class GapRunner {
         if (!f || this.waitOf(f) !== 0) continue;
         const work = newGapWork();
         const how = await this.check(f, work);
-        if (how === 'later' || how === 'broken') this.putOff.add(id);
-        else this.putOff.delete(id);
+        if (how !== 'later' && how !== 'broken') this.putOff.delete(id);
+        else if (!this.putOff.has(id)) this.putOff.set(id, this.ctx.now());
         if (how === 'broken') this.brokeAt = this.ctx.now();
         const length = this.pauseAfter(id, how) * this.base;
         this.pauses.set(id, { until: this.ctx.now() + length, length, broken: how === 'broken' });
       }
       const folders = this.host.folders();
       // (When the connection is gone, the next one goes on, and tells it then.)
-      if (this.on() && !folders.some((f) => this.putOff.has(f.id) && this.waitOf(f) !== null)) {
+      const holds = (f: FolderRow): boolean => {
+        const since = this.putOff.get(f.id);
+        return since !== undefined && Math.abs(this.ctx.now() - since) < HOLD * this.base && this.waitOf(f) !== null;
+      };
+      if (this.on() && !folders.some(holds)) {
         found = folders.reduce((sum, f) => sum + takeFound(this.ctx, f), 0);
       }
     } catch (e) {

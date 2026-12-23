@@ -290,6 +290,22 @@ svg.i.fill {
 .search input::placeholder {
   color: var(--t3);
 }
+/* Why changes wait (sync popover): the raw text of the last try stays behind "Details". */
+.wait-why {
+  overflow-wrap: anywhere;
+}
+.wait-why summary {
+  width: fit-content;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.wait-why p {
+  margin: 4px 0 0;
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .sdrop {
   position: absolute;
   top: 32px;

@@ -5,11 +5,30 @@ import { useApp } from '../../store/app';
 import { useAccountColor } from '../../lib/hooks';
 import { call } from '../../lib/api';
 import { prefetchText, prefetchTotals } from '../../lib/statusBar';
+import { waitReasonText } from '../../lib/waitReason';
 import { reportActionError, toast } from '../../store/toasts';
 
 export function syncAll(): void {
   call('sync.all').catch((e) => reportActionError(e));
   toast('Checking all accounts...');
+}
+
+/** "4 changes waiting to sync", why in plain words, and the text of the last try for who wants it. */
+function Waiting({ count, reason }: { count: number; reason: string | undefined }) {
+  return (
+    <>
+      <div className="hint">{pendingText(count)}</div>
+      {reason ? (
+        <div className="hint wait-why">
+          {waitReasonText(reason)}
+          <details>
+            <summary>Details</summary>
+            <p tabIndex={0}>{reason}</p>
+          </details>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 /**
@@ -52,13 +71,13 @@ export const SyncPopover = forwardRef<HTMLDivElement, { placement: 'below' | 'ab
       </div>
       <div className="scroll" style={{ maxHeight: 320 }}>
         {kinds.map(({ a, kind }) => (
-          <div key={a.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0' }}>
+          <div key={a.id} style={{ display: 'flex', alignItems: statuses[a.id]?.pendingReason ? 'flex-start' : 'center', gap: 8, padding: '6px 0' }}>
             <AccountBadge color={colorOf(a.id)} name={a.displayName} letter={a.badge} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.displayName}</div>
               <div className="hint">{syncText(kind === 'pending' ? 'idle' : kind, statuses[a.id])}</div>
               {kind !== 'offline' && (statuses[a.id]?.pendingCount ?? 0) > 0 ? (
-                <div className="hint">{pendingText(statuses[a.id]!.pendingCount)}</div>
+                <Waiting count={statuses[a.id]!.pendingCount} reason={statuses[a.id]!.pendingReason} />
               ) : null}
             </div>
             <Button

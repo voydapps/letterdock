@@ -250,6 +250,17 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps.map((s) => s.tokens)).toEqual([['a-3', 'b-2'], ['c-1']]);
   });
 
+  it('a window of its own: the correction takes the place of "restored"', async () => {
+    const t = await setup();
+    // No growing toast here, as in the message window.
+    await act(async () => root!.unmount());
+    root = null;
+    await act(async () => void (await t.undo.undoWithToken('w-1')));
+    await act(async () => t.undo.undoRefused([{ undoToken: 'w-1', count: 1, maybe: 0 }]));
+    expect(t.toasts.getState().items).toHaveLength(1);
+    expect(t.toasts.getState().items[0]!.message).toContain('0 of 1 restored.');
+  });
+
   it('a window of its own: "nothing to restore" is not "too late"', async () => {
     const t = await setup();
     answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });

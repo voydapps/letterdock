@@ -208,12 +208,15 @@ export const jobStartOf = (c: ImapFlow): JobStart | undefined => jobStarts.get(c
 /**
  * Per-account pool of work connections. Jobs run with exclusive use of one client.
  * FIFO within a priority; `user` jobs jump ahead of `sync`, which jump ahead of `background`.
- * Background jobs leave one connection free (when more than one is allowed), so a click never waits for them.
+ * Background jobs leave one connection free (when more than one is allowed), so a click does not wait for them.
+ * Only when one of them takes long (or is stuck) the next may use that one too.
  */
 export class WorkPool {
   private idle: { client: ImapFlow; since: number; timer: ReturnType<typeof setTimeout> }[] = [];
   private active = 0;
-  private activeBackground = 0;
+  /** When the running background jobs began. */
+  private background = new Map<Job, number>();
+  private backgroundTimer: ReturnType<typeof setTimeout> | null = null;
   private queues: Record<Priority, Job[]> = { user: [], sync: [], background: [] };
   private closed = false;
   /** Clients that a running job uses, and a way to wait until those jobs are over. */
@@ -239,6 +242,8 @@ export class WorkPool {
     private readonly rest: { afterMs: number; checkMs: number; graceMs: number } = DEFAULT_TIMINGS.workRest,
     /** One unused connection stays open for this long after a job of the user. */
     private readonly keepMs = 0,
+    /** A background job that runs longer than this does not hold up the others any more. */
+    private readonly backgroundLongMs = DEFAULT_TIMINGS.backgroundLongMs,
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -262,11 +267,24 @@ export class WorkPool {
 
   private next(): Job | undefined {
     for (const p of PRIORITY_ORDER) {
-      if (p === 'background' && this.activeBackground >= Math.max(1, this.maxSize() - 1)) continue;
+      if (p === 'background' && !this.backgroundMayStart()) continue;
       const j = this.queues[p].shift();
       if (j) return j;
     }
     return undefined;
+  }
+
+  private backgroundMayStart(): boolean {
+    const now = performance.now();
+    const quick = [...this.background.values()].map((at) => at + this.backgroundLongMs - now).filter((left) => left > 0);
+    if (quick.length < Math.max(1, this.maxSize() - 1)) return true;
+    if (this.queues.background.length > 0 && this.backgroundTimer === null) {
+      this.backgroundTimer = setTimeout(() => {
+        this.backgroundTimer = null;
+        this.pump();
+      }, Math.min(...quick) + 1);
+    }
+    return false;
   }
 
   private pump(): void {
@@ -274,7 +292,7 @@ export class WorkPool {
       const job = this.next();
       if (!job) return;
       this.active++;
-      if (job.priority === 'background') this.activeBackground++;
+      if (job.priority === 'background') this.background.set(job, performance.now());
       void this.execute(job);
     }
   }
@@ -313,7 +331,7 @@ export class WorkPool {
       if (client) this.busy.delete(client);
       release();
       this.active--;
-      if (job.priority === 'background') this.activeBackground--;
+      this.background.delete(job);
       if (this.active === 0) for (const w of this.waitIdle.splice(0)) w();
       this.pump();
     }
@@ -519,6 +537,7 @@ export class WorkPool {
    */
   async close(): Promise<void> {
     this.closed = true;
+    if (this.backgroundTimer) clearTimeout(this.backgroundTimer);
     for (const p of PRIORITY_ORDER) {
       for (const j of this.queues[p].splice(0)) j.reject(poolClosed());
     }

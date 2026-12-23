@@ -368,6 +368,22 @@ it('background work leaves one connection free, a sync may take it, and the limi
   await s.pool.close();
 });
 
+it('a background job that takes long does not hold up the other background work', async () => {
+  const pool = new WorkPool(
+    async () => ({ usable: true, close: () => undefined, logout: async () => undefined }) as unknown as ImapFlow,
+    () => 2, new Semaphore(12), undefined, undefined, undefined, undefined, 100,
+  );
+  let free = () => {};
+  const stuck = pool.run('background', () => new Promise<void>((res) => (free = res)));
+  const t0 = performance.now();
+  const next = pool.run('background', async () => performance.now() - t0);
+  expect(await next).toBeGreaterThan(80); // nothing else happens in the pool meanwhile
+  expect(await pool.run('background', async () => performance.now() - t0)).toBeLessThan(400);
+  free();
+  await stuck;
+  await pool.close();
+});
+
 it('with only one connection allowed, background work still runs', async () => {
   const one = new WorkPool(async () => ({ usable: true, close: () => undefined, logout: async () => undefined }) as unknown as ImapFlow, () => 1, new Semaphore(12));
   expect(await one.run('background', async () => 'done')).toBe('done');

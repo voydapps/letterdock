@@ -217,7 +217,7 @@ describe('start', () => {
   });
 
   it('a damaged database: asks, starts again with the repair, and tells what was kept', async () => {
-    const summary = { movedTo: 'x', backupAt: null, accounts: 1, rules: 0, scheduled: 0, drafts: 0, outbox: 0, marked: 0 };
+    const summary = { movedTo: 'x', backupAt: null, accounts: 1, rules: 0, scheduled: 0, drafts: 0, outbox: 0, marked: 0, looseFiles: 0, looseDir: null };
     FakeChild.script = [dbError('corrupt'), () => ({ repaired: summary })];
     answer = { action: 'recover', recovery: 'repair' };
     start();

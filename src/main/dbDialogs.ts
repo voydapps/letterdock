@@ -113,6 +113,12 @@ export function repairedText(s: DbRepairSummary): { message: string; detail: str
         'Look in your Sent folder before you send again.',
     );
   }
+  if (s.looseFiles > 0 && s.looseDir) {
+    lines.push(
+      `${s.looseFiles === 1 ? 'The entry of one unsent message was lost. Its file is' : `The entries of ${s.looseFiles} unsent messages were lost. Their files are`} here. ` +
+        `You can open them with Letterdock:\n${s.looseDir}`,
+    );
+  }
   if (s.movedTo) lines.push(`The old file is here. You can delete it when everything looks right:\n${s.movedTo}`);
   return { message: 'Your mail database is ready again.', detail: lines.join('\n\n') };
 }

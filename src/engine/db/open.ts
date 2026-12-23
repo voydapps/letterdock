@@ -8,7 +8,7 @@
 // If the app stops in step 3, the next start sees mail.db.ready and finishes the swap. The old file is
 // never deleted. Passwords (secrets.bin) and settings (settings.json) are other files and stay as they are.
 import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import Database from 'better-sqlite3';
 import type { DbRecovery, DbRepairSummary } from '../../shared/internal';
 import { longTask } from '../longTask';
@@ -178,7 +178,29 @@ function calmOutgoing(db: Db, from: OutgoingSource): void {
  */
 const NOT_FROM_BACKUP = new Set(['draft_tombstone', 'draft_old_copy']);
 
-function build(o: OpenMailOptions): Omit<DbRepairSummary, 'movedTo'> {
+/**
+ * Files of unsent and scheduled messages that no row of the new database names. The normal clean-up would
+ * delete them later, but after a repair they can be the only copy of what the user wrote: move them to the
+ * old database file. (Some may have been sent: only the user can tell.)
+ */
+function setLooseFilesAside(db: Db, dataDir: string, now: number): { looseFiles: number; looseDir: string | null } {
+  const dir = join(dataDir, DAMAGED_DIR, `unsent-${stamp(now)}`);
+  let looseFiles = 0;
+  for (const [folder, table] of [['outbox', 'outbox'], ['scheduled', 'scheduled_send']] as const) {
+    const used = new Set((db.prepare(`SELECT raw_path AS p FROM ${table}`).all() as { p: string | null }[]).map((r) => basename(r.p ?? '')));
+    for (const name of existsSync(join(dataDir, folder)) ? readdirSync(join(dataDir, folder)) : []) {
+      if (!/^\d{1,12}\.eml$/.test(name) || used.has(name)) continue;
+      mkdirSync(dir, { recursive: true });
+      renameSafely(join(dataDir, folder, name), join(dir, `${folder}-${name}`));
+      looseFiles++;
+    }
+  }
+  return { looseFiles, looseDir: looseFiles > 0 ? dir : null };
+}
+
+type Kept = Omit<DbRepairSummary, 'movedTo' | 'looseFiles' | 'looseDir'>;
+
+function build(o: OpenMailOptions): Kept {
   const file = join(o.dataDir, DB_FILE);
   const building = `${file}.building`;
   const fromBackupFile = `${file}.from-backup`;
@@ -263,8 +285,7 @@ export function openMailDatabase(o: OpenMailOptions): OpenedMail {
   if (o.recovery === 'repair') {
     const kept = longTask('database repair', () => build(o));
     renameSafely(`${file}.building`, `${file}.ready`);
-    repaired = { movedTo: finishSwap(o.dataDir, now), ...kept };
-    o.log.warn({ repaired }, 'the mail database was repaired');
+    repaired = { movedTo: finishSwap(o.dataDir, now), ...kept, looseFiles: 0, looseDir: null };
   } else if (!hasContent(file) && o.recovery !== 'fresh' && listBackups(o.dataDir).length > 0) {
     throw new MissingDatabaseError();
   }
@@ -286,5 +307,13 @@ export function openMailDatabase(o: OpenMailOptions): OpenedMail {
       }
     },
   });
+  if (repaired) {
+    try {
+      Object.assign(repaired, setLooseFilesAside(db, o.dataDir, now));
+    } catch (e) {
+      o.log.warn({ err: text(e) }, 'could not move the files of unsent mail aside');
+    }
+    o.log.warn({ repaired }, 'the mail database was repaired');
+  }
   return { db, ...(repaired ? { repaired } : {}) };
 }

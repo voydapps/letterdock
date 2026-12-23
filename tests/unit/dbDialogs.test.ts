@@ -5,7 +5,7 @@ import type { DbProblemKind, DbRepairSummary } from '../../src/shared/internal';
 
 const kinds: DbProblemKind[] = ['corrupt', 'newer', 'missing', 'full', 'locked', 'other'];
 const text = (kind: DbProblemKind, running = false) => dbProblemText({ kind, detail: 'SQLITE_X', backupAt: null }, running, 'C:\\Data');
-const summary: DbRepairSummary = { movedTo: 'C:\\Data\\damaged\\mail-1.db', backupAt: null, accounts: 2, rules: 1, scheduled: 3, drafts: 0, outbox: 0, marked: 4 };
+const summary: DbRepairSummary = { movedTo: 'C:\\Data\\damaged\\mail-1.db', backupAt: null, accounts: 2, rules: 1, scheduled: 3, drafts: 0, outbox: 0, marked: 4, looseFiles: 0, looseDir: null };
 
 function dialogs(response: number) {
   const done: string[] = [];
@@ -73,6 +73,7 @@ describe('database dialogs', () => {
         'The old file is here. You can delete it when everything looks right:\nC:\\Data\\damaged\\mail-1.db',
     );
     const bad = repairedText({ ...summary, accounts: 0, outbox: 1, backupAt: new Date(2026, 11, 20).getTime() });
+    expect(repairedText({ ...summary, looseFiles: 2, looseDir: 'C:\\Data\\damaged\\unsent-1' }).detail).toContain('The entries of 2 unsent messages were lost. Their files are here.');
     expect(bad.detail).toContain('Please add them again');
     expect(bad.detail).toContain('backup of 20 December 2026');
     expect(bad.detail).toContain('One message was not sent yet and waits in the Outbox.');

@@ -196,11 +196,13 @@ describe('repair', () => {
     rmSync(join(dir, 'outbox', '9.eml'));
     writeFileSync(join(dir, 'scheduled', '41.eml'), 'made after the backup');
     writeFileSync(file(dir), 'garbage garbage');
-    const { db } = mail(dir, { recovery: 'repair' });
+    const { db, repaired } = mail(dir, { recovery: 'repair' });
     expect(n(db, 'SELECT COUNT(*) AS n FROM scheduled_send')).toBe(0);
     expect(n(db, 'SELECT COUNT(*) AS n FROM outbox')).toBe(0);
     expect(n(db, "SELECT seq AS n FROM sqlite_sequence WHERE name = 'scheduled_send'")).toBe(41);
-    expect(readFileSync(join(dir, 'scheduled', '41.eml'), 'utf8')).toBe('made after the backup');
+    // Its text is not lost (the normal clean-up would delete a file without a row).
+    expect(repaired).toMatchObject({ looseFiles: 1, looseDir: join(dir, DAMAGED_DIR, 'unsent-20261223-120000') });
+    expect(readFileSync(join(repaired!.looseDir!, 'scheduled-41.eml'), 'utf8')).toBe('made after the backup');
   });
 
   it('no backup and nothing readable: an empty database, the old file kept', () => {

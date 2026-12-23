@@ -74,6 +74,9 @@ export interface DbRepairSummary {
   outbox: number;
   /** Messages with a pin or a snooze. */
   marked: number;
+  /** Files of unsent or scheduled messages whose entry was lost, and the folder they were moved to. */
+  looseFiles: number;
+  looseDir: string | null;
 }
 
 export interface EngineInitResult {

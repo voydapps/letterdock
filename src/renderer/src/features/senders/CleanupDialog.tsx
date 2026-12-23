@@ -182,6 +182,11 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
         initialFocus=".foot .btn:not(.primary)"
       >
         <p className="dlg-p">Mail from {address} will go to Trash without asking.</p>
+        {moving ? (
+          <p className="dlg-p">
+            <b>{countMessages(total)}</b> {total === 1 ? 'moves' : 'move'} to Trash now.
+          </p>
+        ) : null}
         <div className="foot">
           <Button onClick={() => setConfirming(false)}>Cancel</Button>
           <Button variant="primary" onClick={() => void run()}>

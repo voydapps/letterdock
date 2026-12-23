@@ -425,6 +425,24 @@ export function Dialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // The button that had focus can leave (Stop turns into Close): Esc must still close the dialog.
+  useEffect(() => {
+    const onLost = (e: KeyboardEvent) => {
+      const all = document.querySelectorAll('.modal');
+      if (e.key !== 'Escape' || e.defaultPrevented || document.activeElement !== document.body) return;
+      if (all[all.length - 1] !== ref.current?.closest('.modal')) return;
+      e.preventDefault();
+      onCloseRef.current();
+    };
+    window.addEventListener('keydown', onLost);
+    return () => window.removeEventListener('keydown', onLost);
+  }, []);
+  // And the keyboard stays inside: focus that fell to the page goes back to the dialog.
+  useEffect(() => {
+    if (document.activeElement !== document.body) return;
+    ref.current?.querySelector<HTMLElement>('.foot .btn:not([disabled])')?.focus();
+  });
+
   const onKey = (e: ReactKeyboardEvent) => {
     if (e.key === 'Escape') {
       e.stopPropagation();

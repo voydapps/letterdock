@@ -42,7 +42,7 @@ const messagesInRow = (m: ListItem) => m.conv?.folderMessageIds.length ?? 1;
 
 export interface BulkQuestion {
   /** Accounts and their message counts. Shown only when there is more than one. */
-  perAccount: { name: string; count: number }[];
+  perAccount: { name: string; count: number; flaggedPinned: number }[];
   total: number;
   flaggedPinned: number;
   title: (count: number) => string;
@@ -183,16 +183,23 @@ export function askFirst(
   const accounts = useApp.getState().accounts;
   const name = (id: string) => accounts.find((a) => a.id === id)?.displayName ?? 'Account';
   const counts = new Map<string, number>();
+  const kept = new Map<string, number>();
   let flaggedPinned = 0;
   let rows: ListItem[] = [];
   if (all) {
-    for (const a of all.snap.perAccount) counts.set(a.accountId, a.messages);
+    for (const a of all.snap.perAccount) {
+      counts.set(a.accountId, a.messages);
+      kept.set(a.accountId, a.flaggedPinned);
+    }
     flaggedPinned = all.snap.flaggedPinned;
   } else {
     rows = rowsOf(ids);
     for (const m of rows) {
       counts.set(m.accountId, (counts.get(m.accountId) ?? 0) + messagesInRow(m));
-      if (isFlaggedOrPinned(m)) flaggedPinned += messagesInRow(m);
+      if (isFlaggedOrPinned(m)) {
+        flaggedPinned += messagesInRow(m);
+        kept.set(m.accountId, (kept.get(m.accountId) ?? 0) + messagesInRow(m));
+      }
     }
   }
   const total = messageCountOf(ids);
@@ -201,7 +208,11 @@ export function askFirst(
     perAccount:
       all && all.excludedMessages > 0
         ? []
-        : [...counts].map(([id, count]) => ({ name: name(id), count })),
+        : [...counts].map(([id, count]) => ({
+            name: name(id),
+            count,
+            flaggedPinned: kept.get(id) ?? 0,
+          })),
     total,
     flaggedPinned: Math.min(flaggedPinned, total),
     forGood,
@@ -278,6 +289,8 @@ interface Outcome {
   stopped: boolean;
   error: string | null;
   retry: (() => void) | null;
+  /** Part of it was deleted for good: what has no undo. */
+  forGood?: boolean;
 }
 
 function report(action: MessageAction, permanent: boolean, o: Outcome): void {
@@ -287,13 +300,20 @@ function report(action: MessageAction, permanent: boolean, o: Outcome): void {
       action.type === 'delete' || action.type === 'archive' || action.type === 'spam'
         ? action.type
         : 'move';
+    const gone = o.forGood ? o.done - o.undoable : 0;
+    const note =
+      gone > 0
+        ? `${countMessages(o.undoable)} moved to Trash. ${countMessages(gone)} deleted for good.`
+        : o.stopped
+          ? `${countMessages(o.done)} ${DONE_WORDS[kind]}.`
+          : null;
     useUndo.getState().push({
       tokens: o.tokens,
       count: o.undoable,
       kind,
-      ...(o.stopped ? { note: `${countMessages(o.done)} ${DONE_WORDS[kind]}. Stopped.` } : {}),
+      ...(note ? { note: o.stopped ? `${note} Stopped.` : note } : {}),
     });
-  }
+  } else if (o.done > 0 && o.forGood) toast(`${countMessages(o.done)} deleted permanently`);
   // A long read or flag change has no toast: say that it ended.
   if (o.total > PROGRESS_OVER && !LEAVING.includes(action.type)) {
     useUndo.setState({ announce: `${countMessages(o.done)} changed.` });
@@ -445,6 +465,16 @@ export async function runSelection(
     ...(opts.confirm ? { confirm: true } : {}),
   };
 
+  // A delete can also remove mail for good (accounts without a Trash folder): say what happens.
+  const folders = useApp.getState().folders;
+  const forGood =
+    action.type === 'delete' && !opts.permanent
+      ? snap.perAccount
+          .filter((a) => !folders.some((f) => f.accountId === a.accountId && f.role === 'trash'))
+          .reduce((n, a) => n + a.messages - (opts.keepFlaggedPinned ? a.flaggedPinned : 0), 0)
+      : 0;
+  const permanent = opts.permanent || (forGood > 0 && forGood >= total);
+
   const run = async (): Promise<boolean> => {
     if (busy()) return false;
     const list = useList.getState();
@@ -457,7 +487,7 @@ export async function runSelection(
     else if (action.type === 'flag') list.patch(ticked, { flagged: action.flagged });
     let end_: JobProgress | Error;
     try {
-      end_ = await waitForJob(jobId, verbOf(action, opts.permanent), total, () =>
+      end_ = await waitForJob(jobId, verbOf(action, permanent || forGood > 0), total, () =>
         call('selection.apply', req),
       );
     } finally {
@@ -468,7 +498,8 @@ export async function runSelection(
       toastError(end_.message);
       return false;
     }
-    report(action, opts.permanent, {
+    report(action, permanent, {
+      forGood: forGood > 0,
       tokens: end_.undoToken ? [end_.undoToken] : [],
       done: end_.done,
       undoable: end_.undoCount ?? end_.done,

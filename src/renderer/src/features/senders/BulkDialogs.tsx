@@ -421,7 +421,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
               disabled={!ready || chosen.length === 0}
               onClick={() => void start(chosen)}
             >
-              {ready ? `Unsubscribe ${num(chosen.length)}` : 'Unsubscribe'}
+              {ready && chosen.length > 0 ? `Unsubscribe ${num(chosen.length)}` : 'Unsubscribe'}
             </Button>
           </>
         )}

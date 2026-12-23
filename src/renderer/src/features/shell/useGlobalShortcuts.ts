@@ -173,6 +173,8 @@ export function useGlobalShortcuts(): void {
         case 'back': {
           if (ui.cheatsheetOpen) return run(() => ui.set({ cheatsheetOpen: false }));
           if (ui.drawerOpen) return run(() => ui.set({ drawerOpen: false }));
+          // Nothing behind a dialog moves: the dialog closes itself.
+          if (document.querySelector('.modal')) return;
           if (typing) return; // the field handles its own Esc
           if (ui.view.kind === 'search') return run(() => ui.exitSearch());
           if (ui.page === 'settings') return run(() => ui.closeSettings());

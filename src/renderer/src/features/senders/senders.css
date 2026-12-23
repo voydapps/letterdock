@@ -2,6 +2,8 @@
 .dlg.cl-dlg {
   width: 520px;
   max-width: 92vw;
+  /* One height while the count arrives: the title and the buttons never move. */
+  height: min(632px, 100%);
   display: flex;
   flex-direction: column;
   overflow: hidden;

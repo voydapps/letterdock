@@ -175,7 +175,10 @@ function BulkQuestionDialog({ q }: { q: BulkQuestion }) {
   return (
     <Dialog title={title} size="sm" onClose={close} initialFocus=".foot .btn:not(.primary)">
       {q.perAccount.length > 1 ? (
-        <p className="dlg-p">{q.perAccount.map((a) => `${a.name} ${a.count.toLocaleString('en-US')}`).join(', ')}.</p>
+        <p className="dlg-p">{q.perAccount
+            .map((a) => `${a.name} ${(a.count - (keep ? a.flaggedPinned : 0)).toLocaleString('en-US')}`)
+            .join(', ')}
+          .</p>
       ) : null}
       {allForGood ? (
         <p className="dlg-p">There is no Trash folder for this mail. You cannot undo this.</p>

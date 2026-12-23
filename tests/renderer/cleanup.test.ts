@@ -221,6 +221,33 @@ describe('the Senders page', () => {
     await act(async () => useUi.getState().setView({ kind: 'senders' }));
   });
 
+  it('Esc with focus lost closes the dialog only, not the page behind it', async () => {
+    await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
+    await until(() => !!$('.cl-dlg'), 'dialog');
+    await act(async () => (document.activeElement as HTMLElement).blur());
+    await act(
+      async () =>
+        void window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })),
+    );
+    await tick();
+    expect($('.cl-dlg')).toBeNull();
+    expect(useUi.getState().view).toMatchObject({ kind: 'senders' });
+  });
+
+  it('a person with an age choice: the second question says how much moves now', async () => {
+    await act(async () => cleanUpSender('ana@rossi.example', 'Ana Rossi'));
+    await until(() => text().includes('can move to Trash'), 'count');
+    await select('7');
+    await until(() => !go().disabled, 'ready');
+    await click(go());
+    expect(text()).toMatch(
+      /Move new mail from a person you write to\?.*\d+ messages? moves? to Trash now\./s,
+    );
+    await click(button('Cancel'));
+    await act(async () => useCleanup.getState().close());
+    await tick();
+  });
+
   it('History Undo also takes the step off Ctrl+Z', async () => {
     await act(async () => cleanUpSender(NEWS, 'Brightloop Weekly'));
     await until(() => go()?.textContent === 'Move 32 to Trash', 'count');

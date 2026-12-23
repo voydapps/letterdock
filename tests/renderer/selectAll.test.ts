@@ -96,6 +96,7 @@ async function screen({
   const { useUi } = await import('../../src/renderer/src/store/ui');
   const { useUndo, summarize } = await import('../../src/renderer/src/store/undo');
   const { useBulk } = await import('../../src/renderer/src/lib/bulk');
+  const { useToasts } = await import('../../src/renderer/src/store/toasts');
   const { DEFAULT_SETTINGS } = await import('../../src/main/settings');
   const { MessageList } = await import('../../src/renderer/src/features/list/MessageList');
   const { MailDialogsHost } = await import('../../src/renderer/src/features/dialogs/MailDialogs');
@@ -180,6 +181,11 @@ async function screen({
     list,
     useUndo,
     useBulk,
+    toasts: () =>
+      useToasts
+        .getState()
+        .items.map((t) => t.message)
+        .join(' | '),
     useUi,
     openIdOf,
     wait,
@@ -298,6 +304,56 @@ describe('select all past the loaded rows', () => {
     expect(modal).not.toContain('to Trash?');
     await s.click(s.button('Delete for good'));
     expect(of('selection.apply')[0]).toMatchObject({ confirm: true, keepFlaggedPinned: true });
+    const jobId = of('selection.apply')[0]!.jobId as string;
+    const event = (e: object) =>
+      act(async () =>
+        s.useBulk
+          .getState()
+          .event({ jobId, total: 2328, failed: 0, finished: false, done: 0, ...e }),
+      );
+    await event({ done: 500 });
+    expect(s.useBulk.getState().progress).toMatchObject({ verb: 'Deleting' });
+    // The engine gives no undo token for mail that is gone.
+    await event({ done: 2328, finished: true });
+    await s.wait();
+    expect(s.useUndo.getState().steps).toHaveLength(0);
+    const said = s.toasts();
+    expect(said).toContain('2,328 messages deleted permanently');
+    expect(said).not.toContain('Trash');
+  });
+
+  it('says both when only a part is deleted for good', async () => {
+    const perAccount = [
+      { accountId: 'a1', messages: 2000, flaggedPinned: 0 },
+      { accountId: 'a2', messages: 340, flaggedPinned: 0 },
+    ];
+    const s = await screen({ more: true, snap: snapshot(2340, { perAccount }) });
+    await s.click(s.head());
+    await s.click(s.button('Select all 2,340'));
+    await s.click(s.button('Delete'));
+    const modal = document.querySelector('.modal')!.textContent!;
+    expect(modal).toContain('Delete 2,340 messages?');
+    expect(modal).toContain(
+      '340 messages in an account without a Trash folder will be deleted for good.',
+    );
+    await s.click(document.querySelector('.modal .foot .primary')!);
+    const jobId = of('selection.apply')[0]!.jobId as string;
+    await act(async () =>
+      s.useBulk.getState().event({
+        jobId,
+        done: 2340,
+        total: 2340,
+        failed: 0,
+        finished: true,
+        undoToken: 't',
+        undoCount: 2000,
+      }),
+    );
+    await s.wait();
+    expect(s.useUndo.getState().steps.map((x) => x.count)).toEqual([2000]);
+    expect(s.useUndo.getState().note).toBe(
+      '2,000 messages moved to Trash. 340 messages deleted for good.',
+    );
   });
 
   it('runs as one job with progress and Stop, and one Undo step', async () => {

@@ -5,9 +5,9 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { fillSnippets } from './snippets';
 import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
-import { fetchEach, isRefusal, Tries } from './badMail';
+import { fetchEach, fetchWary, isRefusal, Tries } from './badMail';
 import { noteGaps } from './gapCheck';
-import { dropWaits, dueWaits, MAX_WAITS, noteArrived, noteWaits } from './newMail';
+import { dropWaits, dueWaits, MAX_WAITS, noteArrived, noteWaits, stuckFor } from './newMail';
 import { checkStoredRows, joinTwins, syncedRange } from './rowCheck';
 import {
   checkUidValidity,
@@ -306,7 +306,8 @@ async function incrementalSync(
 
   // 1. New messages. (A server that does not tell UIDNEXT is always asked.)
   if (mb.exists > 0 && (!mb.uidNext || mb.uidNext > fromUid)) await fetchFrom(fromUid);
-  if (mb.exists > 0) await fetchNew(due);
+  // (When all new mail was refused just now, that was the try for the other mail too.)
+  if (mb.exists > 0 && (came.size > 0 || asked.size === 0)) await fetchNew(dueWaits(ctx, folder.id, fromUid));
 
   /** Everything from the cursor on. */
   async function fetchFrom(from: number): Promise<void> {
@@ -329,14 +330,15 @@ async function incrementalSync(
   /** The mail that comes in is stored at once. The rest stays new: the next syncs ask for it again. */
   async function fetchNew(uids: number[]): Promise<void> {
     if (uids.length === 0) return;
-    const { rows, refused, unasked, error } = await fetchEach(client, uids);
+    const stuck = stuckFor(ctx, folder.id);
+    const { rows, refused, unasked, error } = await (stuck > 0 ? fetchWary(client, uids, stuck) : fetchEach(client, uids));
     await takeNew(rows.filter((m) => uids.includes(m.uid)));
     uids.forEach((uid) => asked.add(uid));
     const missed = uids.filter((uid) => !came.has(uid));
     const tries = new Tries(ctx, client, folder.id, 'new');
     if (missed.length <= MAX_WAITS) {
       const later = new Set(unasked);
-      noteWaits(ctx, folder.id, missed.filter((uid) => !later.has(uid)), unasked);
+      noteWaits(ctx, folder.id, missed.filter((uid) => !later.has(uid)), unasked, came.size === 0);
       tries.clear();
     } else if (error && !tries.goOnAfter(error, true)) {
       throw error; // the server has a problem: the cursor stays where it is

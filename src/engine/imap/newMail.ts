@@ -32,6 +32,11 @@ interface Note {
   waits: Record<string, Wait>;
   /** UID -> when we saw first that it is there. */
   news: Record<string, number>;
+  /**
+   * The last try got nothing at all: most likely the server has a problem, and not one mail. All waits then have
+   * the same pause, counted from that try. Any mail that comes in ends this. The number of such tries.
+   */
+  stuck?: number;
 }
 const NAME = 'new_mail';
 
@@ -50,16 +55,26 @@ function write(ctx: EngineContext, folderId: number, n: Note): void {
     else if (now - w.since > DAY) delete n.waits[uid];
   }
   const empty = Object.keys(n.waits).length + Object.keys(n.news).length === 0;
+  if (Object.keys(n.waits).length === 0) delete n.stuck;
   writeFolderNote(ctx.db, NAME, folderId, empty ? null : n);
 }
 
 const isNew = (ctx: EngineContext, w: Wait): boolean => ctx.now() - w.since <= DAY;
 
 function active(ctx: EngineContext, folderId: number): [number, Wait][] {
-  return Object.entries(read(ctx, folderId)?.waits ?? {})
+  const n = read(ctx, folderId);
+  const waits = Object.entries(n?.waits ?? {})
     .filter(([, w]) => !w.over && isNew(ctx, w))
-    .map(([uid, w]) => [Number(uid), w]);
+    .map(([uid, w]): [number, Wait] => [Number(uid), w]);
+  if (!n?.stuck) return waits;
+  // (The newest mail counts: it is asked for as soon as if it were alone.)
+  const since = waits.reduce((max, [, w]) => Math.max(max, w.since), 0);
+  const last = waits.reduce((max, [, w]) => Math.max(max, w.last), 0);
+  return waits.map(([uid, w]) => [uid, { ...w, since, last }]);
 }
+
+/** How many tries in a row got nothing at all (0 = the last one got something). */
+export const stuckFor = (ctx: EngineContext, folderId: number): number => read(ctx, folderId)?.stuck ?? 0;
 
 /** Is there a note for any folder? (Quick: most of the time there is none.) */
 export const anyNotes = (ctx: EngineContext): boolean =>
@@ -88,14 +103,18 @@ export function askAgainIn(ctx: EngineContext, folderId: number, first: number, 
   return waits.length > 0 ? Math.min(...waits) : null;
 }
 
-/** These new mails are on the server and did not come in. `unasked`: they were not even asked for. */
-export function noteWaits(ctx: EngineContext, folderId: number, uids: number[], unasked: number[] = []): void {
+/**
+ * These new mails are on the server and did not come in. `unasked`: they were not even asked for. `nothing`: this
+ * sync got no new mail at all; then it was a try for all of them.
+ */
+export function noteWaits(ctx: EngineContext, folderId: number, uids: number[], unasked: number[] = [], nothing = false): void {
   const n = uids.length + unasked.length > 0 ? read(ctx, folderId) : null;
   if (!n) return;
   const now = ctx.now();
   let fresh = 0;
   const over: number[] = [];
-  const asked = new Set(uids);
+  const asked = new Set(nothing ? [...uids, ...unasked] : uids);
+  if (nothing) n.stuck = (n.stuck ?? 0) + 1;
   for (const uid of [...uids, ...unasked]) {
     let w = n.waits[uid];
     if (!w) fresh++;
@@ -133,7 +152,8 @@ export function noteArrived(ctx: EngineContext, folderId: number, uids: number[]
   if (!n || (!fresh && Object.keys(n.waits).length === 0)) return;
   const now = ctx.now();
   const stored = new Set(added.map((id) => ctx.messages.row(id)?.uid));
-  let changed = false;
+  let changed = n.stuck !== undefined && uids.length > 0;
+  if (changed) delete n.stuck;
   for (const uid of uids) {
     const w = n.waits[uid];
     delete n.waits[uid];

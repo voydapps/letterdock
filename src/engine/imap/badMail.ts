@@ -57,11 +57,11 @@ export interface Fetched {
 }
 
 /** Like fetchHeaders, but a part that is refused is asked for in halves, so only the bad mail is left out. */
-export async function fetchEach(client: ImapFlow, uids: number[]): Promise<Fetched> {
+export async function fetchEach(client: ImapFlow, uids: number[], limit = REFUSED_IN_A_ROW): Promise<Fetched> {
   const out: Fetched = { rows: [], refused: [], unasked: [] };
   let inRow = 0;
   const get = async (part: number[]): Promise<void> => {
-    if (inRow >= REFUSED_IN_A_ROW) {
+    if (inRow >= limit) {
       out.unasked.push(...part);
       return;
     }
@@ -83,6 +83,36 @@ export async function fetchEach(client: ImapFlow, uids: number[]): Promise<Fetch
   };
   for (const part of chunk(uids, FETCH_BATCH)) await get(part);
   stillConnected(client);
+  return out;
+}
+
+/**
+ * The same for mail of which nothing came in the last time: at most three commands while that stays so. All of it,
+ * then two single mails (others at each `turn`, for some may be bad). When one comes in, the rest is fetched too,
+ * beginning with its neighbours: bad mails often stand together.
+ */
+export async function fetchWary(client: ImapFlow, uids: number[], turn: number): Promise<Fetched> {
+  const out = await fetchEach(client, uids, 1);
+  if (out.unasked.length === 0) return out;
+  const add = (f: Fetched): void => {
+    out.rows.push(...f.rows);
+    out.refused.push(...f.refused);
+    out.error = f.error ?? out.error;
+  };
+  let left = out.unasked;
+  for (let i = 0; i < 2 && left.length > 0 && out.rows.length === 0; i++) {
+    const at = Math.floor((((turn * 2 + i) * 0.618) % 1) * left.length); // (spread over the whole list)
+    const uid = left[at]!;
+    left = [...left.slice(at + 1), ...left.slice(0, at)];
+    add(await fetchEach(client, [uid]));
+  }
+  out.unasked = [];
+  if (out.rows.length > 0) {
+    const rest = await fetchEach(client, left);
+    add(rest);
+    left = rest.unasked;
+  }
+  out.unasked = left;
   return out;
 }
 

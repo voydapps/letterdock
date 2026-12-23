@@ -216,6 +216,93 @@ describe('a new mail that the server refuses', () => {
     expect(told()).toHaveLength(90);
   });
 
+  /** Syncs as often as the session does until `end`; the number of refused commands of each sync. */
+  async function refusedPerSync(from: number, end: number): Promise<number[]> {
+    const out: number[] = [];
+    let n = 0;
+    const fetchAll = s.fake.fetchAll.bind(s.fake);
+    s.fake.fetchAll = (...a) => fetchAll(...a).catch((e) => {
+      n++;
+      throw e;
+    });
+    for (let t = from; t < end; ) {
+      at(t);
+      n = 0;
+      await sync();
+      out.push(n);
+      const next = askAgainIn(s.ctx, s.folder().id, 5 * SEC, 5 * MIN);
+      if (next === null) break;
+      t += next;
+    }
+    s.fake.fetchAll = fetchAll;
+    return out;
+  }
+  const sum = (l: number[]) => l.reduce((a, b) => a + b, 0);
+
+  for (const many of [60, 200]) {
+    it(`${many} new mails refused: a few commands per try, and fewer and fewer tries`, async () => {
+      for (let u = 2; u <= many + 1; u++) {
+        s.fake.add(u, NOW);
+        s.fake.refuses.add(u);
+      }
+      const early = await refusedPerSync(0, 20 * SEC);
+      const upTo5 = await refusedPerSync(20 * SEC, 5 * MIN);
+      const upTo30 = await refusedPerSync(5 * MIN, 30 * MIN);
+      const counts = `${many}: ${sum(early)} in 20 s, ${sum(early) + sum(upTo5)} in 5 min, ${sum(upTo30)} until 30 min`;
+      expect(early[0], counts).toBeLessThanOrEqual(13); // (it looks for one bad mail among good ones)
+      expect(Math.max(...early.slice(1), ...upTo5, ...upTo30), counts).toBeLessThanOrEqual(3);
+      expect(sum(early) + sum(upTo5), counts).toBeLessThan(50);
+      expect(sum(upTo30), counts).toBeLessThan(40);
+      // After half an hour the check for missing mail takes over, for all of them.
+      await refusedPerSync(30 * MIN, 40 * MIN);
+      expect(activeWaits(s.ctx, s.folder().id).size).toBe(0);
+      s.fake.refuses.clear();
+      at(60 * MIN);
+      await gapCheck();
+      expect(told()).toHaveLength(many);
+    });
+  }
+
+  it('the server works again, but not for the first mails: all others come in soon', async () => {
+    for (let u = 2; u <= 61; u++) {
+      s.fake.add(u, NOW);
+      s.fake.refuses.add(u);
+    }
+    await refusedPerSync(0, 2 * MIN);
+    for (let u = 12; u <= 61; u++) s.fake.refuses.delete(u);
+    await refusedPerSync(2 * MIN, 15 * MIN);
+    expect(told()).toHaveLength(50);
+    expect(activeWaits(s.ctx, s.folder().id).size).toBe(10);
+  });
+
+  it('new mail that comes in shows that the server works: the refused mail is asked for at once', async () => {
+    for (let u = 2; u <= 61; u++) {
+      s.fake.add(u, NOW);
+      s.fake.refuses.add(u);
+    }
+    await refusedPerSync(0, 10 * MIN);
+    s.fake.refuses.clear();
+    s.fake.add(62, NOW);
+    at(12 * MIN);
+    await sync();
+    expect(told()).toHaveLength(61);
+  });
+
+  it('a mail that is refused next to an older bad one is asked for after 5 seconds', async () => {
+    s.fake.add(2, NOW);
+    s.fake.refuses.add(2);
+    await refusedPerSync(0, 20 * MIN);
+    s.fake.add(3, NOW);
+    s.fake.refuses.add(3);
+    at(21 * MIN);
+    await sync();
+    expect(askAgainIn(s.ctx, s.folder().id, 5 * SEC, 5 * MIN)).toBe(5 * SEC);
+    s.fake.refuses.delete(3);
+    at(21 * MIN + 5 * SEC);
+    await sync();
+    expect(told()).toEqual(['msg 3']);
+  });
+
   it('the same with very much mail: the folder keeps its place, and no mail is lost', async () => {
     for (let u = 2; u <= 400; u++) {
       s.fake.add(u, NOW);

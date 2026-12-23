@@ -94,12 +94,14 @@ describe('loadOlder during the first sync', () => {
     await waitFor('no sync runs', () => h!.engine.sessions.get(accountId).getStatus().state === 'online');
   }
 
-  /** Count jobs that run at the same time on the account (sync and load older both use `run`). */
+  /** Count jobs that run at the same time on the account (sync and load older use `run`, or `read` for the user). */
   function watchRuns(accountId: string) {
     const session = h!.engine.sessions.get(accountId);
-    const orig = session.run.bind(session);
+    type Run = typeof session.run;
+    const run = session.run.bind(session);
+    const read = session.read.bind(session);
     const st = { cur: 0, max: 0, failNext: false };
-    (session as unknown as { run: typeof orig }).run = (async (prio, fn) => {
+    const watch = (orig: Run): Run => async (prio, fn) => {
       // Only the two folder writers count (not backfills, folder discovery, ...).
       if (!/loadOlder|syncFolder/.test(fn.toString())) return orig(prio, fn);
       st.cur++;
@@ -114,7 +116,10 @@ describe('loadOlder during the first sync', () => {
       } finally {
         st.cur--;
       }
-    }) as typeof orig;
+    };
+    session.run = watch(run);
+    const watched = watch((_prio, fn) => read(fn));
+    session.read = (fn) => watched('user', fn);
     return st;
   }
 

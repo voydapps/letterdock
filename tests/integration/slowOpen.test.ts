@@ -299,6 +299,26 @@ describe('a job of the user, and a connection that dies or hangs meanwhile', () 
     await Promise.all(jobs);
   });
 
+  it('background jobs that still get data are not ended for a click', async () => {
+    const ids = await boot({ connTimings: FAST });
+    const steps = [0, 0];
+    const jobs = steps.map((_, j) =>
+      session().run('background', async (c) => {
+        for (let i = 0; i < 15; i++) {
+          await c.noop();
+          if (!c.usable) return;
+          steps[j]!++;
+          await quiet(100);
+        }
+      }),
+    );
+    await waitFor('both run longer than the limit', () => Math.min(...steps) >= 6);
+    const click = open(ids[0]!);
+    await Promise.all(jobs);
+    expect(steps).toEqual([15, 15]);
+    expect((await click).text).toContain('Hello');
+  });
+
   it('a click does not wait when jobs of other accounts use every place they can get', async () => {
     const ids = await boot({ connTimings: FAST });
     const all = (h.engine.sessions as unknown as { shared: { semaphore: Semaphore } }).shared.semaphore;

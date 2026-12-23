@@ -43,6 +43,14 @@ describe('new-mail notification events', () => {
     expect(mails(c.h)).toHaveLength(1);
   });
 
+  it('the preview in the notification has no HTML codes and no padding', async () => {
+    const c = await boot();
+    const text = `Example Bank ${'&zwnj; '.repeat(600)}Your statement is ready, it&rsquo;s online`;
+    c.server.deliver('INBOX', { raw: rawMessage({ subject: 'Statement', from: 'Example Bank <news@example.com>', text }) });
+    await waitFor('announced', () => mails(c.h).length === 1);
+    expect(mails(c.h)[0]!.messages[0]!.snippet).toBe("Example Bank Your statement is ready, it's online");
+  });
+
   it('does not announce mail that is already read, or very old mail', async () => {
     const c = await boot();
     c.server.deliver('INBOX', { raw: rawMessage({ subject: 'Already read' }), flags: ['\\Seen'] });

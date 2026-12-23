@@ -125,6 +125,8 @@ export interface Engine {
   threadsReady(): Promise<void>;
   /** Test hook: resolves when list snippets that showed code are rebuilt from stored bodies. */
   snippetRepairReady(): Promise<void>;
+  /** Test hook: start the one-time repair again (it does nothing when its markers say it is done). */
+  restartSnippetRepair(): void;
 }
 
 export function createEngine(opts: EngineOptions): Engine {
@@ -218,7 +220,7 @@ export function createEngine(opts: EngineOptions): Engine {
   actions.onSnoozeRestored = () => void snooze.recheck();
   const senders = new SendersService(ctx, actions, sessions, unsubscribe, jobs);
   const threadBackfill = new ThreadBackfill(ctx);
-  const snippetRepair = new SnippetRepair(ctx);
+  const snippetRepair = new SnippetRepair(ctx, () => sessions.readSnippetsAgain());
   ctx.hub.threadSource = {
     keysOf: (ids) => ctx.messages.threadKeysOf(ids),
     drain: () => ctx.messages.drainTouchedThreads(),
@@ -487,6 +489,7 @@ export function createEngine(opts: EngineOptions): Engine {
     },
     threadsReady: () => threadBackfill.whenDone(),
     snippetRepairReady: () => snippetRepair.whenDone(),
+    restartSnippetRepair: () => snippetRepair.start(),
     async handle(channel, payload) {
       const h = (handlers as Record<string, (r: unknown) => unknown>)[channel];
       const i = (internal as Record<string, (r: unknown) => unknown>)[channel];

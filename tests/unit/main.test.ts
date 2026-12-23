@@ -8,7 +8,7 @@ import { RpcPeer, type WireMessage } from '../../src/shared/rpcPeer';
 import { makeError, toAppError, AppException } from '../../src/shared/errors';
 import { schemas, isKnownChannel } from '../../src/main/ipcSchemas';
 import { MAIN_CHANNELS, isMainChannel } from '../../src/shared/channels';
-import { isSafeExternalUrl, isExecutableName } from '../../src/shared/safety';
+import { isSafeExternalUrl } from '../../src/shared/safety';
 
 let dir: string;
 beforeEach(() => {
@@ -222,7 +222,5 @@ describe('IPC schemas and channel routing', () => {
     ]) {
       expect(isSafeExternalUrl(bad)).toBe(false);
     }
-    expect(isExecutableName('Invoice.PDF.exe')).toBe(true);
-    expect(isExecutableName('photo.jpg')).toBe(false);
   });
 });

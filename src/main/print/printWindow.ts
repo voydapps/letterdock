@@ -59,6 +59,7 @@ export async function printDocument(html: string, d: PrintDeps): Promise<boolean
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
+      devTools: false,
       webSecurity: true,
       javascript: false,
       allowRunningInsecureContent: false,

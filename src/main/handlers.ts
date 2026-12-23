@@ -1,5 +1,4 @@
 // Handlers for channels the main process owns (see shared/channels.ts).
-import { copyFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, nativeTheme, net, shell } from 'electron';
 import { convert as htmlToText } from 'html-to-text';
@@ -17,7 +16,7 @@ import type {
 import type { MainChannel } from '../shared/channels';
 import { AppException, toAppError } from '../shared/errors';
 import type { PreparedAttachment } from '../shared/internal';
-import { isExecutableName, isSafeExternalUrl } from '../shared/safety';
+import { isSafeExternalUrl } from '../shared/safety';
 import { safeFileName } from '../shared/fileName';
 import type { EngineHost } from './engineHost';
 import type { OAuthService } from './oauth/service';
@@ -27,7 +26,9 @@ import type { SettingsStore } from './settings';
 import type { ImageDiskCache } from './imageCache/store';
 import { computeMailtoStatus, DEFAULT_APPS_URI } from './mailto';
 import type { EmlOpener } from './emlOpener';
+import { attachmentDialog } from './attachmentOpen';
 import { saveAttachmentsToFolder } from './emlSave';
+import { copyMailFile, markMailFile, writeMailFile } from './mailFile';
 import { buildPrintDocument } from './print/printDocument';
 import { printDocument, type PrintDeps } from './print/printWindow';
 import { SavedPaths, saveEml } from './saveEml';
@@ -73,11 +74,12 @@ export interface HandlerDeps {
 
 export function createMainHandlers(d: HandlerDeps): MainHandlers {
   async function saveAs(prep: PreparedAttachment): Promise<boolean> {
-    const win = d.getWindow();
+    // The dialog belongs to whichever window asked (main or a message window).
+    const win = BrowserWindow.getFocusedWindow() ?? d.getWindow();
     const opts = { defaultPath: join(app.getPath('downloads'), prep.filename) };
     const res = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts);
     if (res.canceled || !res.filePath) return false;
-    await copyFile(prep.path, res.filePath);
+    await copyMailFile(prep.path, res.filePath);
     return true;
   }
 
@@ -129,24 +131,17 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       const prep = await d.engine.request<PreparedAttachment>('attachments.prepare', {
         attachmentId: r.attachmentId,
       });
-      if (isExecutableName(prep.filename)) {
-        const win = d.getWindow();
-        const opts = {
-          type: 'warning' as const,
-          title: 'This file can run programs',
-          message: `"${prep.filename}" is a type of file that can run programs on your PC.`,
-          detail:
-            'Only open it if you trust the sender. You can save it instead and check it first.',
-          buttons: ['Save As...', 'Cancel'],
-          defaultId: 0,
-          cancelId: 1,
-        };
-        const choice = win
-          ? await dialog.showMessageBox(win, opts)
-          : await dialog.showMessageBox(opts);
-        if (choice.response === 0) await saveAs(prep);
-        return;
+      const ask = attachmentDialog(prep.filename, prep.path);
+      if (ask) {
+        const { choices, ...opts } = ask;
+        const win = BrowserWindow.getFocusedWindow() ?? d.getWindow();
+        const res = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts);
+        const choice = choices[res.response] ?? 'cancel';
+        if (choice === 'save') await saveAs(prep);
+        if (choice !== 'open') return;
       }
+      // Again right before opening: the file may come from the cache of an older version.
+      await markMailFile(prep.path);
       const err = await shell.openPath(prep.path);
       if (err)
         throw new AppException('INTERNAL', 'Could not open the attachment.', { details: err });
@@ -202,7 +197,7 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       const opts = { defaultPath: join(app.getPath('downloads'), name) };
       const res = parent ? await dialog.showSaveDialog(parent, opts) : await dialog.showSaveDialog(opts);
       if (res.canceled || !res.filePath) return { saved: false };
-      await writeFile(res.filePath, att.data);
+      await writeMailFile(res.filePath, att.data);
       savedPaths.add(res.filePath);
       return { saved: true };
     },
@@ -243,7 +238,7 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
             const res = parent ? await dialog.showSaveDialog(parent, opts) : await dialog.showSaveDialog(opts);
             return res.canceled || !res.filePath ? null : res.filePath;
           },
-          writeFile: (path, data) => writeFile(path, data),
+          writeFile: (path, data) => writeMailFile(path, data),
         },
         r.messageId,
       );
@@ -301,7 +296,7 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       if (!isSafeExternalUrl(r.url)) {
         throw new AppException('INVALID_INPUT', 'Only web and email links can be opened.');
       }
-      await shell.openExternal(r.url);
+      await shell.openExternal(new URL(r.url).href); // exactly the address that was checked
     },
     'app.mailtoStatus': () =>
       computeMailtoStatus({

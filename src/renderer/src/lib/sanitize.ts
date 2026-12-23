@@ -4,6 +4,8 @@ import type * as TrackersModule from '../../../shared/trackers';
 import * as csstree from 'css-tree';
 import { IMAGE_SCHEME, isRemoteUrl, toProxyUrl } from '../../../shared/imageProxy';
 import { classify, detectDarkAware, type ClassifyResult } from './emailTheme';
+import { printCss } from './cssText';
+import { safeHref } from './links';
 import { QUOTE_FRAME_CSS } from './quotes';
 
 export interface SanitizedHtml {
@@ -84,16 +86,19 @@ const FORBID_TAGS = [
   'video',
   'source',
   'track',
+  'template',
 ];
 
 const purify = DOMPurify(window);
 purify.addHook('afterSanitizeAttributes', (node) => {
-  if (node.tagName === 'A') {
-    const href = (node.getAttribute('href') ?? '').trim();
-    if (/^(javascript|data|vbscript|file):/i.test(href)) node.removeAttribute('href');
+  // Links and the clickable parts of a picture (image maps) follow the same rules: web and email addresses only.
+  if (node.tagName === 'A' || node.tagName === 'AREA') {
+    const href = safeHref(node.getAttribute('href'));
+    if (href === null) node.removeAttribute('href');
+    else node.setAttribute('href', href);
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
-  }
+  } else node.removeAttribute('href'); // means nothing on other elements
 });
 
 /** Remove dangerous CSS. When `blockRemote`, also drop any rule that points to the internet. */
@@ -147,7 +152,7 @@ function cleanCss(css: string, blockRemote: boolean, asDeclarations: boolean): s
       },
     });
     void remote;
-    return csstree.generate(ast);
+    return printCss(ast);
   } catch {
     return null;
   }
@@ -319,6 +324,40 @@ export interface FrameTheme {
   bodyPadding: number;
 }
 
+const NEVER_IN_BODY = new Set([...FORBID_TAGS, 'noscript', 'portal', 'fencedframe'].map((t) => t.toUpperCase()));
+
+/** Reads the body the same way the frame will (no scripts run here) and looks for anything that must not be there. */
+function isCleanBody(bodyHtml: string): boolean {
+  const doc = new DOMParser().parseFromString(`<!doctype html><html><head></head><body>${bodyHtml}</body></html>`, 'text/html');
+  for (const el of doc.querySelectorAll('*')) {
+    const tag = el.tagName.toUpperCase();
+    if (NEVER_IN_BODY.has(tag)) return false;
+    if (tag === 'STYLE' && (el.textContent ?? '').includes('<')) return false;
+    for (const { name, value } of el.attributes) {
+      const n = name.toLowerCase();
+      if (n.startsWith('on') || n === 'srcdoc' || n === 'formaction' || n === 'ping') return false;
+      if ((n === 'href' || n.endsWith(':href')) && safeHref(value) === null) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * The last look before a message is shown. The steps before (dark colors, folded quotes) print and read the HTML
+ * again; if one of them ever lets something through, the message is cleaned again here, now without any CSS.
+ */
+function checkedBody(bodyHtml: string): string {
+  if (isCleanBody(bodyHtml)) return bodyHtml;
+  const again = purify.sanitize(bodyHtml, {
+    FORBID_TAGS: [...FORBID_TAGS, 'style'],
+    FORBID_ATTR: ['style', 'formaction', 'ping', 'srcdoc'],
+    USE_PROFILES: { html: true },
+    ADD_ATTR: ['target'],
+    FORCE_BODY: true,
+  });
+  return isCleanBody(again) ? again : '<p>This message cannot be shown safely.</p>';
+}
+
 export function buildSrcdoc(bodyHtml: string, allowRemote: boolean, theme?: FrameTheme): string {
   const csp = [
     "default-src 'none'",
@@ -332,7 +371,7 @@ export function buildSrcdoc(bodyHtml: string, allowRemote: boolean, theme?: Fram
   ].join('; ');
   const pad = `body{padding:${theme ? theme.bodyPadding : 16}px}`;
   const scheme = theme?.scheme === 'dark' ? '<meta name="color-scheme" content="dark">' : '';
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">${scheme}<style>${BASE_CSS}${QUOTE_FRAME_CSS}${pad}${theme?.css ?? ''}</style></head><body>${bodyHtml}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}">${scheme}<style>${BASE_CSS}${QUOTE_FRAME_CSS}${pad}${theme?.css ?? ''}</style></head><body>${checkedBody(bodyHtml)}</body></html>`;
 }
 
 export function cidRefs(html: string): string[] {

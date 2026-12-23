@@ -7,6 +7,7 @@
 //
 // This file only holds the data and the merge rules. It does no network work.
 import type { AppError } from '../../shared/ipc';
+import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/connection';
 
 export type FlagColumn = 'flag_seen' | 'flag_flagged';
@@ -37,6 +38,13 @@ export interface MovePayload {
   srcUv: number | null;
   /** Set when the source folder was deleted on this PC after the move was queued: its server path. */
   srcPath?: string;
+  /**
+   * Gmail, move to Trash: the rows of the same mail in other folders. They are hidden (`flag_deleted`) as
+   * long as this waits, shown again when it is cancelled or refused, and removed when the server did it.
+   */
+  copies?: { id: number; key: string }[];
+  /** The clean-up that made this move (`cleanup_log.id`): a refused move is taken out of its History entry. */
+  logId?: number;
 }
 
 /** Delete one message for good. */
@@ -161,7 +169,12 @@ export function shouldKeep(err: AppError, ops: readonly { unknownTries: number }
 }
 
 export class PendingQueue {
+  /** Oldest first: the row ids only grow, so every list is sorted by `id`. */
   private ops = new Map<string, PendingOp[]>();
+  /** The same ops by message id, so a look-up does not walk through 50,000 waiting moves. */
+  private byMsg = new Map<string, Map<number, PendingOp[]>>();
+  /** Accounts that changed inside `atomic()`; null outside of it. */
+  private dirty: Set<string> | null = null;
 
   constructor(
     private readonly db: Db,
@@ -171,7 +184,8 @@ export class PendingQueue {
     this.load();
   }
 
-  private load(): void {
+  /** `known`: op objects that may be in use (being sent); they are kept, with the payload of the table. */
+  private load(known?: ReadonlyMap<number, PendingOp>): void {
     const rows = this.db
       .prepare(
         'SELECT id, account_id, kind, payload_json, created_at, attempts, last_error FROM pending_op ORDER BY id',
@@ -197,7 +211,13 @@ export class PendingQueue {
         del.run(r.id); // unreadable leftover (older version): drop it
         continue;
       }
-      const op = {
+      const old = known?.get(r.id);
+      if (old && old.accountId === r.account_id && old.kind === r.kind) {
+        (old as { p: unknown }).p = p;
+        this.push(old);
+        continue;
+      }
+      this.push({
         id: r.id,
         accountId: r.account_id,
         kind: r.kind,
@@ -207,9 +227,52 @@ export class PendingQueue {
         unknownTries: 0,
         lastError: r.last_error,
         inFlight: false,
-      } as PendingOp;
-      this.list(r.account_id).push(op);
+      } as PendingOp);
     }
+  }
+
+  private push(op: PendingOp): void {
+    this.list(op.accountId).push(op);
+    const m = msgIdOf(op);
+    if (m === null) return;
+    let idx = this.byMsg.get(op.accountId);
+    if (!idx) this.byMsg.set(op.accountId, (idx = new Map()));
+    const same = idx.get(m);
+    if (same) same.push(op);
+    else idx.set(m, [op]);
+  }
+
+  /** The waiting and running ops about one message, oldest first. */
+  private about(accountId: string, msgId: number): readonly PendingOp[] {
+    return this.byMsg.get(accountId)?.get(msgId) ?? [];
+  }
+
+  /**
+   * Change the database and this queue together: all of it, or nothing. One "changed" per account at the
+   * end instead of one per op.
+   */
+  atomic<T>(fn: () => T): T {
+    if (this.dirty) return this.db.transaction(fn)();
+    const dirty = (this.dirty = new Set<string>());
+    try {
+      return this.db.transaction(fn)();
+    } catch (e) {
+      // The table went back to what it was: so does the list in memory.
+      const known = new Map<number, PendingOp>();
+      for (const l of this.ops.values()) for (const o of l) known.set(o.id, o);
+      this.ops.clear();
+      this.byMsg.clear();
+      this.load(known);
+      throw e;
+    } finally {
+      this.dirty = null;
+      for (const a of dirty) this.onChange(a);
+    }
+  }
+
+  private changed(accountId: string): void {
+    if (this.dirty) this.dirty.add(accountId);
+    else this.onChange(accountId);
   }
 
   // ---------- reading ----------
@@ -237,24 +300,30 @@ export class PendingQueue {
     return [...this.ops.entries()].filter(([, l]) => l.length > 0).map(([a]) => a);
   }
 
-  /** Message ids with a queued flag change (a sync must not overwrite those flags). */
+  /**
+   * Message ids whose flags are ahead of the server (a sync must not overwrite them): a queued flag
+   * change, a queued delete, and the hidden copies of a mail that moves to Trash.
+   */
   messageIdsWithFlagOps(accountId: string): Set<number> {
     const s = new Set<number>();
-    for (const op of this.ops.get(accountId) ?? []) if (op.kind === 'flag') s.add(op.p.msgId);
+    for (const op of this.ops.get(accountId) ?? []) {
+      if (op.kind === 'flag' || op.kind === 'delete') s.add(op.p.msgId);
+      else if (op.kind === 'move') for (const c of op.p.copies ?? []) s.add(c.id);
+    }
     return s;
   }
 
   /** A move that has not started yet for this message, if any. */
   findMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
-    return (this.ops.get(accountId) ?? []).find(
-      (o): o is MoveOp => o.kind === 'move' && !o.inFlight && o.p.msgId === msgId && (!who || sameMail(o.p, who)),
+    return this.about(accountId, msgId).find(
+      (o): o is MoveOp => o.kind === 'move' && !o.inFlight && (!who || sameMail(o.p, who)),
     );
   }
 
   /** The move of this message that is waiting or running, if any. */
   findAnyMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
-    return (this.ops.get(accountId) ?? []).find(
-      (o): o is MoveOp => o.kind === 'move' && o.p.msgId === msgId && (!who || sameMail(o.p, who)),
+    return this.about(accountId, msgId).find(
+      (o): o is MoveOp => o.kind === 'move' && (!who || sameMail(o.p, who)),
     );
   }
 
@@ -279,11 +348,8 @@ export class PendingQueue {
   }
 
   hasInFlight(accountId: string, msgIds: number[]): boolean {
-    const set = new Set(msgIds);
-    return (this.ops.get(accountId) ?? []).some((o) => {
-      const m = msgIdOf(o);
-      return o.inFlight && m !== null && set.has(m);
-    });
+    if (!this.byMsg.has(accountId)) return false;
+    return msgIds.some((id) => this.about(accountId, id).some((o) => o.inFlight));
   }
 
   // ---------- adding (with merging) ----------
@@ -294,10 +360,8 @@ export class PendingQueue {
    * - another value                          -> the waiting op takes the new value ("merged")
    */
   addFlag(accountId: string, p: FlagPayload): 'added' | 'merged' | 'cancelled' {
-    const l = this.list(accountId);
-    const same = l.find(
-      (o): o is FlagOp =>
-        o.kind === 'flag' && !o.inFlight && o.p.msgId === p.msgId && o.p.col === p.col && sameMail(o.p, p),
+    const same = this.about(accountId, p.msgId).find(
+      (o): o is FlagOp => o.kind === 'flag' && !o.inFlight && o.p.col === p.col && sameMail(o.p, p),
     );
     if (same) {
       if (same.p.prev === p.value) {
@@ -306,7 +370,7 @@ export class PendingQueue {
       }
       same.p = { ...same.p, value: p.value, folderId: p.folderId };
       this.persistPayload(same);
-      this.onChange(accountId);
+      this.changed(accountId);
       return 'merged';
     }
     this.insert(accountId, 'flag', p);
@@ -319,8 +383,7 @@ export class PendingQueue {
 
   /** Queue "delete for good". Waiting flag changes of that message are pointless now: drop them. */
   addDelete(accountId: string, p: DeletePayload): DeleteOp {
-    const l = this.list(accountId);
-    const stale = l.filter((o) => o.kind === 'flag' && !o.inFlight && o.p.msgId === p.msgId && sameMail(o.p, p));
+    const stale = this.about(accountId, p.msgId).filter((o) => o.kind === 'flag' && !o.inFlight && sameMail(o.p, p));
     for (const o of stale) this.removeQuiet(o);
     const op = this.insert(accountId, 'delete', p) as DeleteOp;
     return op;
@@ -345,13 +408,15 @@ export class PendingQueue {
     return this.folderOps(accountId).at(-1);
   }
 
+  private insertStmt?: Statement;
+  private deleteStmt?: Statement;
+
   private insert(accountId: string, kind: PendingOp['kind'], p: PendingOp['p']): PendingOp {
     const createdAt = this.now();
-    const res = this.db
-      .prepare(
-        'INSERT INTO pending_op (account_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)',
-      )
-      .run(accountId, kind, JSON.stringify(p), createdAt);
+    this.insertStmt ??= this.db.prepare(
+      'INSERT INTO pending_op (account_id, kind, payload_json, created_at) VALUES (?, ?, ?, ?)',
+    );
+    const res = this.insertStmt.run(accountId, kind, JSON.stringify(p), createdAt);
     const op = {
       id: Number(res.lastInsertRowid),
       accountId,
@@ -363,8 +428,8 @@ export class PendingQueue {
       lastError: null,
       inFlight: false,
     } as PendingOp;
-    this.list(accountId).push(op);
-    this.onChange(accountId);
+    this.push(op);
+    this.changed(accountId);
     return op;
   }
 
@@ -376,16 +441,30 @@ export class PendingQueue {
   }
 
   private removeQuiet(op: PendingOp): void {
-    this.db.prepare('DELETE FROM pending_op WHERE id = ?').run(op.id);
     const l = this.ops.get(op.accountId);
     if (!l) return;
-    const i = l.indexOf(op);
-    if (i >= 0) l.splice(i, 1);
+    let lo = 0;
+    let hi = l.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (l[mid]!.id < op.id) lo = mid + 1;
+      else hi = mid;
+    }
+    if (l[lo] !== op) return; // removed before: its number may belong to another op by now
+    l.splice(lo, 1);
+    this.deleteStmt ??= this.db.prepare('DELETE FROM pending_op WHERE id = ?');
+    this.deleteStmt.run(op.id);
+    const m = msgIdOf(op);
+    const idx = this.byMsg.get(op.accountId);
+    if (m === null || !idx) return;
+    const rest = (idx.get(m) ?? []).filter((o) => o !== op);
+    if (rest.length > 0) idx.set(m, rest);
+    else idx.delete(m);
   }
 
   remove(op: PendingOp): void {
     this.removeQuiet(op);
-    this.onChange(op.accountId);
+    this.changed(op.accountId);
   }
 
   removeMany(ops: readonly PendingOp[]): void {
@@ -393,7 +472,7 @@ export class PendingQueue {
     this.db.transaction(() => {
       for (const o of ops) this.removeQuiet(o);
     })();
-    for (const a of new Set(ops.map((o) => o.accountId))) this.onChange(a);
+    for (const a of new Set(ops.map((o) => o.accountId))) this.changed(a);
   }
 
   setInFlight(ops: readonly PendingOp[], value: boolean): void {
@@ -414,6 +493,7 @@ export class PendingQueue {
   /** Forget everything of an account (the account was removed; the table rows cascade away). */
   dropAccount(accountId: string): void {
     this.ops.delete(accountId);
+    this.byMsg.delete(accountId);
   }
 
   // ---------- batching ----------

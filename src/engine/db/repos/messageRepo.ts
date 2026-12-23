@@ -616,8 +616,13 @@ export class MessageRepo {
   }
 
   // ---------- reads ----------
+  private stmtRow?: Statement;
+  private stmtRelocate?: Statement;
+  private stmtIdAt?: Statement;
+
   row(id: MessageId): MessageRow | null {
-    return (this.db.prepare('SELECT * FROM message WHERE id = ?').get(id) as MessageRow) ?? null;
+    this.stmtRow ??= this.db.prepare('SELECT * FROM message WHERE id = ?');
+    return (this.stmtRow.get(id) as MessageRow) ?? null;
   }
 
   headers(ids: MessageId[]): MessageHeader[] {
@@ -976,20 +981,18 @@ export class MessageRepo {
   relocate(id: MessageId, folderId: FolderId, uid: number): void {
     // A pin belongs to the folder it was made in; a snooze to the view it hid the message from
     // (DESIGN-SPEC 3.13): both end when the message goes to another folder.
-    this.db
-      .prepare(
-        `UPDATE message SET
-           pinned_at = CASE WHEN folder_id = @f THEN pinned_at END,
-           snoozed_until = CASE WHEN folder_id = @f THEN snoozed_until END,
-           folder_id = @f, uid = @u WHERE id = @id`,
-      )
-      .run({ f: folderId, u: uid, id });
+    this.stmtRelocate ??= this.db.prepare(
+      `UPDATE message SET
+         pinned_at = CASE WHEN folder_id = @f THEN pinned_at END,
+         snoozed_until = CASE WHEN folder_id = @f THEN snoozed_until END,
+         folder_id = @f, uid = @u WHERE id = @id`,
+    );
+    this.stmtRelocate.run({ f: folderId, u: uid, id });
   }
 
   idAt(folderId: FolderId, uid: number): MessageId | null {
-    const r = this.db
-      .prepare('SELECT id FROM message WHERE folder_id = ? AND uid = ?')
-      .get(folderId, uid) as { id: number } | undefined;
+    this.stmtIdAt ??= this.db.prepare('SELECT id FROM message WHERE folder_id = ? AND uid = ?');
+    const r = this.stmtIdAt.get(folderId, uid) as { id: number } | undefined;
     return r?.id ?? null;
   }
 
@@ -1005,6 +1008,20 @@ export class MessageRepo {
         .prepare('SELECT id FROM message WHERE folder_id = ? AND message_id = ? AND uid > 0')
         .all(folderId, messageIdHeader) as { id: number }[]
     ).map((r) => r.id);
+  }
+
+  /** Rows of a folder without a Message-ID that have this date (to find a moved message again). */
+  idsWithoutMessageId(folderId: FolderId, dateMs: number): MessageId[] {
+    return (
+      this.db
+        .prepare('SELECT id FROM message WHERE folder_id = ? AND date_ms = ? AND message_id IS NULL AND uid > 0')
+        .all(folderId, dateMs) as { id: number }[]
+    ).map((r) => r.id);
+  }
+
+  /** Bring back the pin and the snooze of a message (undo of a move). */
+  setMarks(id: MessageId, pinnedAt: number | null, snoozedUntil: number | null): void {
+    this.db.prepare('UPDATE message SET pinned_at = ?, snoozed_until = ? WHERE id = ?').run(pinnedAt, snoozedUntil, id);
   }
 
   /** Ids of unread messages behind a scope (or a whole account). */

@@ -1,4 +1,5 @@
 import type { Folder, FolderId, FolderRole } from '../../../shared/ipc';
+import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
 import { excludedFromUnified } from './accountRepo';
 
@@ -56,10 +57,25 @@ export interface SyncState {
 }
 
 export class FolderRepo {
+  /** How often the folder with this id was deleted since the start (SQLite uses the ids again). */
+  private deletions = new Map<FolderId, number>();
+  private stmtRow?: Statement;
+  private stmtByRole?: Statement;
+
   constructor(private readonly db: Db) {}
 
   row(id: FolderId): FolderRow | null {
-    return (this.db.prepare('SELECT * FROM folder WHERE id = ?').get(id) as FolderRow) ?? null;
+    this.stmtRow ??= this.db.prepare('SELECT * FROM folder WHERE id = ?');
+    return (this.stmtRow.get(id) as FolderRow) ?? null;
+  }
+
+  /** Remember this next to a folder id; another value later means: that folder is gone, whatever has its id. */
+  generation(id: FolderId): number {
+    return this.deletions.get(id) ?? 0;
+  }
+
+  private noteDeleted(id: FolderId): void {
+    this.deletions.set(id, this.generation(id) + 1);
   }
 
   get(id: FolderId): Folder | null {
@@ -76,11 +92,8 @@ export class FolderRepo {
   }
 
   rowByRole(accountId: string, role: FolderRole): FolderRow | null {
-    return (
-      (this.db
-        .prepare('SELECT * FROM folder WHERE account_id = ? AND role = ? ORDER BY id LIMIT 1')
-        .get(accountId, role) as FolderRow) ?? null
-    );
+    this.stmtByRole ??= this.db.prepare('SELECT * FROM folder WHERE account_id = ? AND role = ? ORDER BY id LIMIT 1');
+    return (this.stmtByRole.get(accountId, role) as FolderRow) ?? null;
   }
 
   rowsForAccount(accountId: string): FolderRow[] {
@@ -139,6 +152,7 @@ export class FolderRepo {
       for (const [path, r] of existing) {
         if (!seen.has(path)) {
           this.db.prepare('DELETE FROM folder WHERE id = ?').run(r.id);
+          this.noteDeleted(r.id);
           changed = true;
         }
       }
@@ -287,5 +301,6 @@ export class FolderRepo {
 
   delete(id: FolderId): void {
     this.db.prepare('DELETE FROM folder WHERE id = ?').run(id);
+    this.noteDeleted(id);
   }
 }

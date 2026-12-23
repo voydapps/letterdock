@@ -19,6 +19,9 @@ export interface EngineHostOptions {
 const MAX_RESTARTS = 5;
 const RESTART_WINDOW_MS = 10 * 60_000;
 
+/** Not INTERNAL: a window that still asks for something while the app closes is no problem to report. */
+const closingError = () => makeError('CANCELLED', 'Letterdock is closing.');
+
 export class EngineHost {
   private child: UtilityProcess | null = null;
   private peer: RpcPeer | null = null;
@@ -39,7 +42,10 @@ export class EngineHost {
     const peer = new RpcPeer(
       (msg) => child.postMessage(msg),
       (ch, p) => this.opts.handleEngineRequest(ch, p),
-      (e) => this.opts.onEvent(e),
+      // While it closes the windows are hidden already: nothing to refresh, nothing to ask.
+      (e) => {
+        if (!this.stopping) this.opts.onEvent(e);
+      },
     );
     this.peer = peer;
     child.on('message', (msg: WireMessage) => peer.handleMessage(msg));
@@ -60,7 +66,7 @@ export class EngineHost {
     if (child !== this.child) return;
     peer.failAll(
       this.stopping
-        ? makeError('INTERNAL', 'Letterdock is closing.')
+        ? closingError()
         : makeError('INTERNAL', 'The mail engine stopped. Restarting.', { retryable: true }),
     );
     this.child = null;
@@ -79,6 +85,7 @@ export class EngineHost {
   }
 
   async request<T = unknown>(channel: string, payload?: unknown): Promise<T> {
+    if (this.stopping) throw closingError();
     await this.ready;
     if (!this.peer)
       throw makeError('INTERNAL', 'The mail engine is restarting. Try again.', { retryable: true });
@@ -114,7 +121,7 @@ export class EngineHost {
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.child?.kill();
     this.child = null;
-    this.peer?.failAll(makeError('INTERNAL', 'Letterdock is closing.'));
+    this.peer?.failAll(closingError());
     this.peer = null;
   }
 }

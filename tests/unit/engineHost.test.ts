@@ -66,7 +66,7 @@ describe('EngineHost.shutdown', () => {
     expect(children[0]!.sent.at(-1)).toMatchObject({ ch: 'engine.shutdown', p: { limitMs: 8500 } });
     expect(children[0]!.killed).toBe(1);
     expect(children).toHaveLength(1);
-    await expect(h.request('folders.counts')).rejects.toMatchObject({ code: 'INTERNAL' });
+    await expect(h.request('folders.counts')).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 
   it('an engine that does not answer (or never came up) is ended after the limit', async () => {

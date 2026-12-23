@@ -54,6 +54,7 @@ describe('pictures of a sender on the "always load" list', () => {
     server = await startFakeImap({
       inbox: [
         mk('good', 'mx.example.com; dkim=pass header.d=shop.com; spf=pass; dmarc=pass'),
+        mk('google', 'mx.google.com; dkim=pass header.d=shop.com; spf=pass; dmarc=pass'),
         mk('foreign', 'mx.other.test; dkim=pass header.d=shop.com; spf=pass; dmarc=pass'),
         mk('none', null),
         mk('fake', 'mx.example.com; dkim=none; spf=fail; dmarc=fail'),
@@ -61,14 +62,17 @@ describe('pictures of a sender on the "always load" list', () => {
     });
     h = await createHarness(server);
     const a = await h.addAccount();
-    await waitFor('synced', () => h!.inboxMessages(a.id).length === 4);
+    await waitFor('synced', () => h!.inboxMessages(a.id).length === 5);
     await call('senders.allowImages', { address: 'deals@shop.com', allow: true });
     const read = (s: string) => call<MessageBody>('messages.get', { messageId: h!.inboxMessages(a.id).find((m) => m.subject === s)!.id });
-    expect(await read('good')).toMatchObject({ senderImagesAllowed: true, senderAuth: 'verified' });
+    expect(await read('good')).toMatchObject({ senderImagesAllowed: true, senderAuth: 'unknown' });
     expect(await read('foreign')).toMatchObject({ senderImagesAllowed: true, senderAuth: 'unknown' });
     expect(await read('none')).toMatchObject({ senderImagesAllowed: true, senderAuth: 'unknown' });
     expect(await read('fake')).toMatchObject({ senderImagesAllowed: false, imagesHeldBack: true, senderAuth: 'failed' });
     expect(await read('good')).not.toHaveProperty('imagesHeldBack');
+    h.engine.ctx.db.prepare("UPDATE account SET imap_host = 'imap.gmail.com' WHERE id = ?").run(a.id);
+    expect(await read('google')).toMatchObject({ senderImagesAllowed: true, senderAuth: 'verified' });
+    expect(await read('good')).toMatchObject({ senderAuth: 'unknown' });
     // Downloaded by an older version, without the saved headers: read once from the saved source.
     h.engine.ctx.db.prepare('UPDATE body SET list_headers = NULL').run();
     expect(await read('fake')).toMatchObject({ senderImagesAllowed: false, imagesHeldBack: true });

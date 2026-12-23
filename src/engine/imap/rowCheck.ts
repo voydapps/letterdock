@@ -6,21 +6,23 @@
 //   checkStoredRows : before the first download of a folder, every row it has already must be the mail that is
 //                     on the server. A mail that has another UID there now keeps its row (id, pin, snooze). A
 //                     mail that is not in the folder any more loses its row.
-//   checkOlderRows  : in later syncs, rows below the downloaded range (the ones above, and mail found by a
-//                     search on the server) are looked up too.
+//   syncedRange     : later syncs also ask about the rows below the downloaded range (the ones above, and mail
+//                     found by a search on the server).
 // Without a clear answer from the server they throw, and nothing is changed: the next sync asks again.
 import type { ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { rowKey } from '../messages/identity';
-import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
+import { fetchedToHeader, type FetchedLike } from './parse';
 import { chunk, diffFlags, FETCH_BATCH, toSequenceSet } from './syncDiff';
 import { addSnippets, answered, fetchHeaders, noAnswer, stillConnected } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** UIDs in one command (a very long line is refused by some servers). */
 const UID_BATCH = 500;
+/** The same as a length of text. */
+const MAX_SET = 4000;
 
 export interface RowCheck {
   updated: number[];
@@ -206,25 +208,24 @@ export async function checkUnsyncedFolder(ctx: EngineContext, client: ImapFlow, 
   return checkStoredRows(ctx, client, folder, await client.mailboxOpen(folder.path, { readOnly: true }));
 }
 
-/** Deletions and flag changes of rows below the downloaded range. */
-export async function checkOlderRows(ctx: EngineContext, client: ImapFlow, folder: FolderRow, oldest: number): Promise<RowCheck> {
-  const res: RowCheck = { updated: [], removed: [] };
-  const rows = ctx.messages.flagRows(folder.id, 1).filter((r) => r.uid < oldest);
-  if (rows.length === 0) return res;
-  const uids = rows.map((r) => r.uid);
-  const there = new Set(client.mailbox && client.mailbox.exists === 0 ? [] : await existing(client, uids));
-  const remote: { uid: number; flags: ReturnType<typeof flagsToSet> }[] = [];
-  for (const part of chunk([...there], UID_BATCH)) {
-    const got = (await client.fetchAll(toSequenceSet(part), { uid: true, flags: true }, { uid: true })) as unknown as FetchedLike[];
-    remote.push(...got.map((m) => ({ uid: m.uid, flags: flagsToSet(m.flags) })));
-  }
-  stillConnected(client);
-  const waiting = ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id);
-  const gone = uids.filter((u) => !there.has(u));
-  if (gone.length > 0) res.removed.push(...ctx.messages.deleteByUids(folder.id, gone));
-  const changed = diffFlags(rows.filter((r) => !waiting?.has(r.id)), remote);
-  if (changed.length > 0) res.updated.push(...ctx.messages.applyFlags(folder.id, changed));
-  return res;
+/**
+ * The UIDs a later sync asks about: the downloaded range, and the rows we have below it. They go into the one
+ * question the sync asks anyway, so deletions and flag changes of those rows need no command of their own.
+ */
+export function syncedRange(ctx: EngineContext, folderId: number, oldest: number): SyncedRange {
+  const range = `${oldest}:*`;
+  const older = ctx.messages.flagRows(folderId, 1).map((r) => r.uid).filter((u) => u < oldest);
+  const set = toSequenceSet(older);
+  // (A search on the server can list an older mail while this one is answered. We did not ask about that one.)
+  const has = new Set(older);
+  const asked = (uid: number): boolean => uid >= oldest || has.has(uid);
+  if (older.length === 0) return { set: range, asked };
+  return { set: set.length > MAX_SET ? `${older.reduce((a, b) => Math.min(a, b))}:*` : `${set},${range}`, asked };
+}
+export interface SyncedRange {
+  set: string;
+  /** Does the answer say something about this UID? */
+  asked(uid: number): boolean;
 }
 
 function tell(ctx: EngineContext, folder: FolderRow, res: RowCheck): void {

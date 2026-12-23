@@ -1,0 +1,264 @@
+// Is mail missing here that the server has? (rowCheck.ts asks the other way round: is the mail we have still there?)
+//
+// A folder sync only asks for mail from its cursor on, so a mail it left out once was never asked for again
+// (0.2.5 to 0.6.20 skipped mail that arrived in the middle of a sync). This check compares the whole range that
+// a folder is supposed to have with the server, and downloads what is missing:
+//   - once for every folder (also the first time after the update), and once a week;
+//   - when a sync sees a UID on the server that is not here (noteGaps). The sync has the list of all UIDs
+//     anyway, so that costs nothing.
+// Mail can be left out on purpose: it is older than the "keep mail" window. Those UIDs are written down, so
+// they are looked at once, not at every sync. What was moved, deleted or thrown away here is still on the
+// server until the change was sent: while anything waits for the account, nothing is checked.
+//
+// Found mail is stored like the mail of a first download: with its own date and read state, but without rules
+// and without a notification. It can be weeks old, and read on another device: a rule that moves or deletes it
+// now, or a sound for it, would be a surprise. (Rules can be run on a folder by hand.)
+import type { ImapFlow } from 'imapflow';
+import type { EngineContext } from '../context';
+import type { FolderRow } from '../db/repos/folderRepo';
+import { fetchedToHeader, type FetchedLike } from './parse';
+import { chunk, findMissing, toSequenceSet } from './syncDiff';
+import { addSnippets, answered, fetchHeaders, learnContacts, stillConnected, upsertFetched } from './syncFolder';
+
+const DAY_MS = 86_400_000;
+const AGAIN_MS = 7 * DAY_MS;
+/** Mails per step. Between two steps other work gets its turn. */
+const STEP = 50;
+/** UIDs in one command (a very long line is refused by some servers). */
+const UID_BATCH = 500;
+/** So often the server may send nothing for mail that it lists, before that mail is left alone. */
+const MAX_TRIES = 3;
+
+/** What is written down per folder (table kv; it is not in the backups, so a repaired database checks again). */
+interface Note {
+  uidvalidity: number;
+  /** 0 = the whole folder is here ("load older" reached the start), else the "keep mail" window in days. */
+  scope: number;
+  /** UIDs that are not here on purpose, as a UID set. */
+  left: string;
+  /** When the last complete check ended (0 = never). */
+  at: number;
+  /** Something is missing, or the check did not finish. */
+  open?: boolean;
+  tries?: number;
+}
+
+const keyOf = (folderId: number): string => `gap_check:${folderId}`;
+
+function readNote(ctx: EngineContext, folder: FolderRow): Note | null {
+  const r = ctx.db.prepare('SELECT v FROM kv WHERE k = ?').get(keyOf(folder.id)) as { v: string } | undefined;
+  if (!r) return null;
+  try {
+    const n = JSON.parse(r.v) as Note;
+    return n.uidvalidity === folder.uidvalidity && typeof n.left === 'string' ? n : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeNote(ctx: EngineContext, folder: FolderRow, n: Note): void {
+  ctx.db
+    .prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
+    .run(keyOf(folder.id), JSON.stringify(n));
+}
+
+function uidsOf(set: string): Set<number> {
+  const out = new Set<number>();
+  for (const part of set.split(',')) {
+    const [a, b] = part.split(':').map(Number);
+    if (a) for (let u = a; u <= (b ?? a); u++) out.add(u);
+  }
+  return out;
+}
+
+const scopeOf = (folder: FolderRow, days: number): number => (folder.history_complete === 1 ? 0 : days);
+
+/** All UIDs we have, also of snoozed mail and of mail marked as deleted. */
+const uidsHere = (ctx: EngineContext, folderId: number): Set<number> =>
+  new Set(ctx.db.prepare('SELECT uid FROM message WHERE folder_id = ? AND uid > 0').pluck().all(folderId) as number[]);
+
+/** Should this folder be checked? */
+export function gapCheckDue(ctx: EngineContext, folder: FolderRow, days: number): boolean {
+  if (folder.uidvalidity === null || folder.uidnext === null) return false; // its first sync did not finish
+  const n = readNote(ctx, folder);
+  if (!n || n.open || n.scope !== scopeOf(folder, days)) return true;
+  return Math.abs(ctx.now() - n.at) > AGAIN_MS;
+}
+
+/** Something of this account is not on the server yet, so what the server has and we do not proves nothing. */
+export function changesWait(ctx: EngineContext, folder: FolderRow): boolean {
+  if ((ctx.pendingOps?.count(folder.account_id) ?? 0) > 0) return true;
+  if (folder.role !== 'drafts') return false;
+  const some = ctx.db.prepare(
+    `SELECT 1 FROM draft_state WHERE account_id = @a AND server_dirty = 1 AND content_json IS NOT NULL
+     UNION ALL SELECT 1 FROM draft_tombstone WHERE account_id = @a
+     UNION ALL SELECT 1 FROM draft_old_copy WHERE account_id = @a AND ready = 1`,
+  );
+  return some.get({ a: folder.account_id }) !== undefined;
+}
+
+/** Called by a sync that has the UIDs of the folder: does one of them (`oldest` up to `next`) need a check? */
+export function noteGaps(
+  ctx: EngineContext,
+  folder: FolderRow,
+  server: ReadonlySet<number>,
+  oldest: number,
+  next: number,
+): void {
+  const n = readNote(ctx, folder);
+  if (!n || n.open || changesWait(ctx, folder)) return; // checked soon anyway, or not a time to compare
+  const missing = findMissing([...server], uidsHere(ctx, folder.id)).filter((u) => u >= oldest && u < next);
+  if (missing.length === 0) return;
+  const left = uidsOf(n.left);
+  if (missing.some((u) => !left.has(u))) writeNote(ctx, folder, { ...n, open: true });
+}
+
+/** What one check of one folder did so far. */
+export interface GapWork {
+  scope: number | null;
+  /** Looked at, and not downloaded. */
+  left: Set<number>;
+  fetched: number;
+  /** Fetched mail that was nowhere on this PC. */
+  found: number;
+}
+export const newGapWork = (): GapWork => ({ scope: null, left: new Set(), fetched: 0, found: 0 });
+
+export type GapAnswer = 'more' | 'done' | 'later';
+
+/**
+ * One step: compare, and download at most STEP missing mails. 'more': call it again. 'done': nothing is missing
+ * any more, and that is written down. 'later': something changed meanwhile or waits; ask again later. It throws
+ * when the server refuses or the connection breaks; the check is not done then.
+ */
+export async function gapStep(
+  ctx: EngineContext,
+  client: ImapFlow,
+  folderId: number,
+  days: () => number,
+  work: GapWork,
+): Promise<GapAnswer> {
+  const folder = ctx.folders.row(folderId);
+  if (!folder || folder.uidvalidity === null || folder.uidnext === null) return 'later';
+  const window = days();
+  const scope = scopeOf(folder, window);
+  if (work.scope !== scope) {
+    work.scope = scope;
+    work.left.clear();
+  }
+  /** Nothing waits, and the range is still the one we asked for. */
+  const same = (): boolean => {
+    const f = ctx.folders.row(folderId);
+    return (
+      f !== null &&
+      f.path === folder.path &&
+      f.uidvalidity === folder.uidvalidity &&
+      f.oldest_synced_uid === folder.oldest_synced_uid &&
+      f.history_complete === folder.history_complete &&
+      days() === window &&
+      !changesWait(ctx, f)
+    );
+  };
+  if (!same()) return 'later';
+
+  // 1. Ask. A mail is only missing when it was not here before the question either: what is moved or deleted
+  //    while the server answers is not.
+  const before = uidsHere(ctx, folderId);
+  const from = scope === 0 ? 1 : (folder.oldest_synced_uid ?? 1);
+  const to = folder.uidnext - 1; // (what is newer belongs to the next sync, with its rules and notifications)
+  const mb = await client.mailboxOpen(folder.path, { readOnly: true });
+  if (Number(mb.uidValidity) !== folder.uidvalidity) return 'later'; // a normal sync rebuilds the folder
+  const server =
+    mb.exists > 0 && to >= from
+      ? answered(await client.search({ uid: `${from}:${to}` }, { uid: true })).filter((u) => u >= from && u <= to)
+      : [];
+  stillConnected(client);
+  const missing = findMissing(server, before);
+  let picks = missing.filter((u) => !work.left.has(u));
+  const since = new Date(ctx.now() - window * DAY_MS);
+  if (picks.length > 0 && scope !== 0) {
+    const inWindow = new Set<number>();
+    for (const part of chunk(picks, UID_BATCH)) {
+      for (const u of answered(await client.search({ uid: toSequenceSet(part), since }, { uid: true }))) inWindow.add(u);
+    }
+    for (const u of picks) if (!inWindow.has(u)) work.left.add(u);
+    picks = picks.filter((u) => inWindow.has(u));
+  }
+  const note = readNote(ctx, folder);
+  if (picks.length === 0) {
+    stillConnected(client);
+    if (!same()) return 'later';
+    writeNote(ctx, folder, { uidvalidity: folder.uidvalidity, scope, left: toSequenceSet(missing), at: ctx.now() });
+    // Always in the log, also when nothing was missing. Numbers only.
+    ctx.log.info(
+      {
+        accountId: folder.account_id,
+        folderId,
+        role: folder.role,
+        whole: scope === 0,
+        from,
+        to,
+        onServer: server.length,
+        missing: missing.length + work.fetched,
+        fetched: work.fetched,
+        leftOut: missing.length,
+      },
+      'checked a folder for missing mail',
+    );
+    return 'done';
+  }
+
+  // 2. Download, newest first.
+  picks = picks.sort((a, b) => b - a).slice(0, STEP);
+  const got = (await fetchHeaders(client, picks)).filter((m) => picks.includes(m.uid));
+  const silent = picks.filter((u) => !got.some((m) => m.uid === u));
+  if (silent.length > 0) {
+    const there = answered(await client.search({ uid: toSequenceSet(silent) }, { uid: true }));
+    if (got.length === 0 && there.length > 0) {
+      const tries = (note?.tries ?? 0) + 1;
+      if (tries < MAX_TRIES) {
+        writeNote(ctx, folder, { uidvalidity: folder.uidvalidity, scope, left: note?.left ?? '', at: note?.at ?? 0, open: true, tries });
+        throw new Error('the server did not send the missing mail');
+      }
+      ctx.log.warn({ folderId, count: there.length }, 'the server lists mail that it does not send; left out');
+    }
+    for (const u of silent) work.left.add(u);
+  }
+
+  // 3. Store, in one go with the last look at what is here.
+  if (!same()) return 'later';
+  const here = uidsHere(ctx, folderId);
+  const fresh: FetchedLike[] = [];
+  for (const m of got) {
+    if (here.has(m.uid)) continue;
+    // (SINCE means a whole day. What the window left out by the minute stays out.)
+    if (scope !== 0 && fetchedToHeader(folder.account_id, folderId, m).internalMs < since.getTime()) work.left.add(m.uid);
+    else fresh.push(m);
+  }
+  const { added } = upsertFetched(ctx, folder, fresh);
+  const stored = uidsHere(ctx, folderId);
+  for (const m of fresh) if (!stored.has(m.uid)) work.left.add(m.uid); // a draft that is not shown on purpose
+  if (added.length > 0) {
+    const known = uidsOf(note?.left ?? '');
+    const twin = ctx.db.prepare('SELECT 1 FROM message WHERE account_id = ? AND message_id = ? AND id <> ? LIMIT 1');
+    const done = ctx.db.prepare('UPDATE message SET rules_done = 1 WHERE id = ?');
+    for (const id of added) {
+      done.run(id);
+      const r = ctx.messages.row(id)!;
+      // Not worth telling: hidden mail, another copy of a mail we have (Gmail labels), and mail that was left
+      // out on purpose and comes in now because the window is wider.
+      const twice = r.message_id !== null && twin.get(r.account_id, r.message_id, id) !== undefined;
+      if (r.flag_deleted === 0 && !twice && !known.has(r.uid)) work.found++;
+    }
+    work.fetched += added.length;
+    const lowest = Math.min(...fresh.map((m) => m.uid));
+    if (lowest < (folder.oldest_synced_uid ?? 1)) ctx.folders.saveSyncState(folderId, { oldestSyncedUid: lowest });
+    learnContacts(ctx, added);
+    ctx.folders.recomputeCounts(folderId);
+    ctx.hub.touchCounts();
+    ctx.hub.changed({ folderIds: [folderId], added });
+    await ctx.light?.onNewMail(folder, { kind: 'initial', added }); // the mark of muted conversations
+    await addSnippets(ctx, client, folder, fresh, added);
+  }
+  return 'more';
+}

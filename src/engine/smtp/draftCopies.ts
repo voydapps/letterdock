@@ -11,7 +11,7 @@ import { fetchHeaders } from '../imap/syncFolder';
 import { chunk, FETCH_BATCH } from '../imap/syncDiff';
 import type { FetchedLike } from '../imap/parse';
 
-export const uidWord = (uidvalidity: number | null, uid: number): string => `u:${uidvalidity ?? '?'}:${uid}`;
+export const uidWord = (uidvalidity: number, uid: number): string => `u:${uidvalidity}:${uid}`;
 export const markWord = (mark: string): string => `m:${mark}`;
 
 /** Size and date (whole seconds) of a copy. Every save has its own date. Size null: the server does not tell it exactly. */

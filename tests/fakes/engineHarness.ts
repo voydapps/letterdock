@@ -39,6 +39,8 @@ export interface HarnessOptions {
   /** Pause between two background downloads. Default 0. */
   prefetchGapMs?: number;
   prefetchPauseMs?: number;
+  /** Wait before the check for missing mail starts. Default: 3600000 (never in a test). */
+  gapCheckDelayMs?: number;
   /** Is there a network when the engine starts? Default true. */
   online?: boolean;
   /** Other waits, or a fake clock, for the connection logic. */
@@ -125,6 +127,7 @@ export async function createHarness(
     prefetchStartDelayMs: opts.prefetchStartDelayMs ?? 3_600_000,
     prefetchGapMs: opts.prefetchGapMs ?? 0,
     prefetchPauseMs: opts.prefetchPauseMs,
+    gapCheckDelayMs: opts.gapCheckDelayMs ?? 3_600_000,
     online: opts.online,
     appVersion: opts.appVersion,
     parseWorkerFile: opts.parseWorkerFile,

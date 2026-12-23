@@ -619,7 +619,7 @@ export class ComposeService implements DraftsApi {
     // The row holds the text we show, unless a sync put another version there while the body was loaded.
     const same = cur !== null && cur.uid === row.uid && cur.size === row.size && rowKey(cur) === rowKey(row);
     this.repo.upsertDraft({ ...mine, server_folder_id: folder.id, local_message_pk: same ? row.id : null });
-    this.repo.addKnownCopies(draftId, this.wordsOf(row));
+    this.repo.addKnownCopies(draftId, [this.uidWordOf(row), markWord(this.markOfRow(row))].filter((w) => w !== null));
     return draft;
   }
 
@@ -1241,13 +1241,15 @@ export class ComposeService implements DraftsApi {
     return markOf(this.exactSizes(row.account_id) ? row.size : null, row.date_ms);
   }
 
-  private wordsOf(row: MessageRow): string[] {
-    const uidvalidity = this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null;
-    return row.uid > 0 ? [uidWord(uidvalidity, row.uid), markWord(this.markOfRow(row))] : [];
+  /** (Without cursors the first sync of the folder runs, and we do not know yet to which numbers the UID belongs.) */
+  private uidWordOf(row: MessageRow): string | null {
+    const s = this.ctx.folders.syncState(row.folder_id);
+    return row.uid > 0 && s && s.uidvalidity !== null && s.uidnext !== null ? uidWord(s.uidvalidity, row.uid) : null;
   }
 
+  /** `row`: as the sync stored it (size and date are those of the copy on the server). */
   private isKnown(known: ReadonlySet<string>, row: MessageRow): boolean {
-    return this.wordsOf(row).some((w) => known.has(w));
+    return known.has(this.uidWordOf(row) ?? '') || known.has(markWord(this.markOfRow(row)));
   }
 
   /** The copies this text replaces. `notRow`: a row that was just added, so our draft cannot be linked to it. */
@@ -1256,8 +1258,8 @@ export class ComposeService implements DraftsApi {
     const out = new Set((cur.known_copies ?? '').split(' ').filter(Boolean));
     if (cur.server_mark) out.add(markWord(cur.server_mark));
     const row = this.localRow(d);
-    // (Its size and date are those of the text here, so only the UID counts.)
-    if (row && row.id !== notRow && row.uid > 0) out.add(this.wordsOf(row)[0]!);
+    const linked = row && row.id !== notRow ? this.uidWordOf(row) : null;
+    if (linked) out.add(linked); // (its size and date are those of the text here)
     return out;
   }
 

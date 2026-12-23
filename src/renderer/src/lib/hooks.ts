@@ -14,7 +14,7 @@ import { undoWithToken, useUndo } from '../store/undo';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
-import { backOnlineText, reportDroppedChanges, reportFolderConflict, reportQueueFailure } from './queueFailures';
+import { backOnlineText, foundMailText, reportDroppedChanges, reportFolderConflict, reportQueueFailure } from './queueFailures';
 
 // ---------- theme ----------
 export const useThemeState = create<{ dark: boolean }>(() => ({ dark: false }));
@@ -97,6 +97,8 @@ export function useAppEvents(): void {
         scheduleRefresh();
       } else if (e.type === 'pending:dropped') {
         reportDroppedChanges(e);
+      } else if (e.type === 'mail:found') {
+        toast(foundMailText(e.count), { duration: 8000 });
       } else if (e.type === 'folder:conflict') {
         // A folder change from the offline queue met a difference on the server.
         reportFolderConflict(e);

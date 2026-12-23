@@ -319,6 +319,10 @@ export interface EngineContext {
   prefetchStartDelayMs?: number;
   /** Pause between two background downloads of one account. Default 250. */
   prefetchGapMs?: number;
+  /** Wait before the check for missing mail starts (see imap/gapRunner.ts). Default 15000. */
+  gapCheckDelayMs?: number;
+  /** Pause between two steps of that check. Default 300. */
+  gapPauseMs?: number;
   /** An account is about to be removed (written down first: older backups still hold its data). */
   onAccountRemoving?: (accountId: string) => void;
   /** An account was removed: older backups that still hold its data are replaced. */

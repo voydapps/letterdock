@@ -642,15 +642,18 @@ export class MessageRepo {
   }
 
   /** Delete every message of a folder (UIDVALIDITY reset). Returns removed ids. */
-  purgeFolder(folderId: FolderId): MessageId[] {
-    const ids = (
-      this.db.prepare('SELECT id FROM message WHERE folder_id = ?').all(folderId) as {
-        id: number;
-      }[]
-    ).map((r) => r.id);
+  /**
+   * Remove the mail of a folder from this PC. `keepOwn`: not what only this PC knows (pinned and snoozed mail,
+   * unsaved drafts, mail that is on its way into the folder); see imap/rowCheck.ts for what becomes of it.
+   */
+  purgeFolder(folderId: FolderId, keepOwn = false): MessageId[] {
+    const own = `uid <= 0 OR pinned_at IS NOT NULL OR snoozed_until IS NOT NULL OR snooze_returned_at IS NOT NULL
+      OR id IN (SELECT local_message_pk FROM draft_state WHERE server_dirty = 1 AND local_message_pk IS NOT NULL)`;
+    const which = `folder_id = ?${keepOwn ? ` AND NOT (${own})` : ''}`;
+    const ids = this.db.prepare(`SELECT id FROM message WHERE ${which}`).pluck().all(folderId) as number[];
     longTask('empty folder', this.db.transaction(() => {
       this.captureThreads(ids);
-      this.db.prepare('DELETE FROM message WHERE folder_id = ?').run(folderId);
+      this.db.prepare(`DELETE FROM message WHERE ${which}`).run(folderId);
       this.ftsDelete(ids);
     }));
     return ids;

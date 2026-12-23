@@ -5,7 +5,8 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { fillSnippets } from './snippets';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
-import { checkOlderRows, checkStoredRows } from './rowCheck';
+import { noteGaps } from './gapCheck';
+import { checkStoredRows, syncedRange } from './rowCheck';
 import {
   checkUidValidity,
   chunk,
@@ -160,7 +161,7 @@ export async function syncFolder(
   // (No cursors: the first sync after a repair, or one that was interrupted. It checks the rows itself.)
   if (decision === 'reset' && state.uidnext !== null) {
     ctx.log.warn({ folderId: folder.id }, 'UIDVALIDITY changed; purging folder');
-    const removed = ctx.messages.purgeFolder(folder.id);
+    const removed = ctx.messages.purgeFolder(folder.id, true); // initialSync checks the rest
     ctx.folders.resetSyncState(folder.id);
     ctx.hub.changed({ folderIds: [folder.id], removed });
     result = await initialSync(ctx, client, folder, mb, syncDays);
@@ -198,6 +199,8 @@ async function initialSync(
   const checked = await checkStoredRows(ctx, client, folder, mb);
   res.updated.push(...checked.updated);
   res.removed.push(...checked.removed);
+  // After a UIDVALIDITY change: the rows that stayed have their new UIDs now.
+  if (folder.uidvalidity !== null) ctx.folders.saveSyncState(folder.id, { uidvalidity: Number(mb.uidValidity) });
   const since = new Date(ctx.now() - syncDays * 86_400_000);
   const found = mb.exists > 0 ? answered(await client.search({ since }, { uid: true })) : [];
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
@@ -299,13 +302,14 @@ async function incrementalSync(
   // 2. Flag changes and expunges.
   let serverUids: Set<number> | null = null;
   let flagUpdates: ReturnType<typeof diffFlags> = [];
+  const range = syncedRange(ctx, folder.id, oldest);
   if (mb.exists === 0) {
     serverUids = new Set();
   } else {
     // Messages with a queued (not yet sent) flag change keep their local flags until it is sent.
     const queued = ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id);
     const local = ctx.messages
-      .flagRows(folder.id, oldest)
+      .flagRows(folder.id, 1)
       .filter((r) => !queued || !queued.has(r.id));
     const canCondstore = serverModseq !== null && state.highestmodseq !== null;
     let usedCondstore = false;
@@ -322,7 +326,7 @@ async function incrementalSync(
           modseq: m.modseq?.toString() ?? null,
         }));
         flagUpdates = diffFlags(local, remote);
-        const all = answered(await client.search({ uid: `${oldest}:*` }, { uid: true }));
+        const all = answered(await client.search({ uid: range.set }, { uid: true }));
         serverUids = new Set(all);
         usedCondstore = true;
       } catch (e) {
@@ -334,7 +338,7 @@ async function incrementalSync(
     }
     if (!usedCondstore) {
       const all = (await client.fetchAll(
-        `${oldest}:*`,
+        range.set,
         { uid: true, flags: true },
         { uid: true },
       )) as unknown as FetchedLike[];
@@ -353,13 +357,12 @@ async function incrementalSync(
   if (serverUids) {
     // Rows from `next` on are not in our picture of the folder: an upload or a move of ours that ran on
     // another connection meanwhile has just put them there.
-    const localUids = ctx.messages.flagRows(folder.id, oldest).map((r) => r.uid).filter((uid) => uid < next);
-    const gone = findExpunged(localUids, serverUids, oldest);
+    const localUids = ctx.messages.flagRows(folder.id, 1).map((r) => r.uid).filter((uid) => uid < next && range.asked(uid));
+    const gone = findExpunged(localUids, serverUids);
     if (gone.length > 0) res.removed.push(...ctx.messages.deleteByUids(folder.id, gone));
+    // The same answer the other way round: mail that is on the server and not here (looked at later).
+    noteGaps(ctx, folder, serverUids, oldest, next);
   }
-  const older = await checkOlderRows(ctx, client, folder, oldest);
-  res.updated.push(...older.updated);
-  res.removed.push(...older.removed);
 
   ctx.folders.saveSyncState(folder.id, {
     uidnext: next,

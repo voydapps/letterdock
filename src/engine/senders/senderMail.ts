@@ -144,7 +144,10 @@ export class SenderMail {
       if (!roles.has(h.folderId)) roles.set(h.folderId, this.ctx.folders.row(h.folderId)?.role);
       const role = roles.get(h.folderId);
       if (role !== undefined && role !== 'sent' && role !== 'drafts') received.newest = Math.max(received.newest, h.internalMs);
-      if (role === 'sent' && h.from && !this.sentAs?.has(senderAddress(h.from.address))) this.sentAs = null;
+      if (h.from && this.sentAs) {
+        const from = senderAddress(h.from.address);
+        if ((role === 'sent' || this.sentFrom.has(from)) && !this.sentAs.has(from)) this.sentAs = null;
+      }
       if (role === undefined || !RECEIVED.has(role) || h.flags.draft || !h.from) continue;
       this.put({
         accountId: h.accountId,
@@ -290,22 +293,31 @@ export class SenderMail {
   private personStmt?: Statement;
 
   private sentAs: Set<string> | null = null;
+  /** Every address with mail in Sent, also the ones that are not the user's. */
+  private sentFrom = new Set<string>();
 
   /**
-   * Every address that is the user's: of the accounts, the sign-in names, and what they send mail from. That last one
-   * needs more mail in Sent than was received from it: a newsletter that was filed in Sent is still a sender.
+   * Every address that is the user's: of the accounts, the sign-in names, and what they send mail from. A newsletter
+   * that was filed in Sent is still a sender: so for that last one there must be more mail in Sent than was received from
+   * it, or a mail that is in Sent and in another folder too (a copy that the user sent to themselves).
    */
   ownAddresses(): Set<string> {
     if (!this.sentAs) {
       const sent = this.ctx.db
         .prepare(
-          `SELECT lower(trim(from_addr)) AS address, COUNT(*) AS n FROM message
-            WHERE folder_id IN (SELECT id FROM folder WHERE role = 'sent') AND from_addr IS NOT NULL AND flag_draft = 0
+          `SELECT lower(trim(m.from_addr)) AS address, COUNT(*) AS n,
+                  MAX(m.message_id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM message c INDEXED BY idx_msg_msgid JOIN folder f ON f.id = c.folder_id
+                     WHERE c.message_id = m.message_id AND c.account_id = m.account_id AND f.role IS NOT 'sent' AND f.role IS NOT 'drafts'
+                       AND f.role IS NOT 'all')) AS copied
+             FROM message m
+            WHERE m.folder_id IN (SELECT id FROM folder WHERE role = 'sent') AND m.from_addr IS NOT NULL AND m.flag_draft = 0
             GROUP BY 1`,
         )
-        .all() as { address: string; n: number }[];
+        .all() as { address: string; n: number; copied: number }[];
+      this.sentFrom = new Set(sent.map((s) => s.address));
       const got = this.ctx.db.prepare('SELECT COUNT(*) FROM sender_mail WHERE address = ?').pluck();
-      this.sentAs = new Set(sent.filter((s) => s.n > (got.get(s.address) as number)).map((s) => s.address));
+      this.sentAs = new Set(sent.filter((s) => s.copied === 1 || s.n > (got.get(s.address) as number)).map((s) => s.address));
     }
     const out = new Set(this.sentAs);
     for (const a of this.ctx.accounts.list()) {

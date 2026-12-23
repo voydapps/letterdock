@@ -842,6 +842,8 @@ export interface CleanupUndoRes {
   unsure: number;
   /** Of `unsure`: known to be still in Trash. Missing = 0. */
   still?: number;
+  /** Of `unsure`: a message that is the same but for its size is in Trash. Another undo does not help. Missing = 0. */
+  maybe?: number;
 }
 /** How to unsubscribe from one sender in one account, from its newest mail with the headers. */
 export interface SenderUnsubscribe {
@@ -872,6 +874,7 @@ export interface UndoRes {
    *   later : the account is offline: they can be restored when it is online.
    *   unsure: online, but they could not be put back, or the server did not say where they are.
    *   still : of `unsure`: known to be still in the folder where the action put them. Missing = 0.
+   *   maybe : of `unsure`: a message that is the same but for its size is there. Another undo does not help. Missing = 0.
    * The same token works again for `later` and `unsure`.
    * A message that is already where it was (the server refused the move, the user took it back) is not counted. So
    * `asked` 0 = there was nothing to put back.
@@ -882,6 +885,7 @@ export interface UndoRes {
   later?: number;
   unsure?: number;
   still?: number;
+  maybe?: number;
 }
 /** Mark everything in a scope as read. `account` = every folder of one account. */
 export type MarkAllReadScope = ListScope | { kind: 'account'; accountId: AccountId };

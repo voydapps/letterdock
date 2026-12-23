@@ -118,6 +118,8 @@ export function restoreWords(r: {
   unsure?: number;
   /** Of `unsure`: known to be still where they were moved to. */
   still?: number;
+  /** Of `unsure`: one that looks the same is there, but it is not certain. */
+  maybe?: number;
   notTrash?: boolean;
 }): string {
   const n = (v: number) => v.toLocaleString('en-US');
@@ -127,11 +129,13 @@ export function restoreWords(r: {
     !r.notTrash ? 'in Trash' : v === 1 ? 'where it was moved to' : 'where they were moved to';
   const is = (v: number) => `${n(v)} ${v === 1 ? 'is' : 'are'}`;
   const still = r.still ?? 0;
-  const unsure = (r.unsure ?? 0) - still;
+  const maybe = r.maybe ?? 0;
+  const unsure = (r.unsure ?? 0) - still - maybe;
   return [
     `${n(r.restored)} of ${n(r.asked)} restored.`,
     r.gone ? `${is(r.gone)} no longer ${place(r.gone)}.` : '',
     still > 0 ? `${is(still)} still ${place(still)}.` : '',
+    maybe > 0 ? `${n(maybe)} may still be ${place(maybe)}. Please look there.` : '',
     r.later ? `${n(r.later)} can be restored when you are online.` : '',
     unsure > 0 ? `${n(unsure)} could not be checked yet.` : '',
   ]
@@ -218,6 +222,7 @@ interface Outcome {
   later: number;
   unsure: number;
   still: number;
+  maybe: number;
   /** Where the mail was taken from, when all steps say the same. */
   kinds: Set<StepKind>;
   /** What can be undone again: the server did not say yet where that mail is. */
@@ -235,6 +240,7 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
     later: 0,
     unsure: 0,
     still: 0,
+    maybe: 0,
     kinds: new Set(),
     again: [],
     error: null,
@@ -258,7 +264,8 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
         out.later += r.later ?? 0;
         out.unsure += r.unsure ?? 0;
         out.still += r.still ?? 0;
-        const rest = (r.later ?? 0) + (r.unsure ?? 0);
+        out.maybe += r.maybe ?? 0;
+        const rest = (r.later ?? 0) + (r.unsure ?? 0) - (r.maybe ?? 0); // (another try does not help those)
         if (rest === 0) continue;
         tokens.unshift(token);
         open += rest;
@@ -317,6 +324,7 @@ function resultOf(o: Outcome): UndoResult | null {
         later: o.later,
         unsure: o.unsure,
         still: o.still,
+        maybe: o.maybe,
         notTrash: !(o.kinds.size === 1 && o.kinds.has('delete')),
       }),
       partial: true,

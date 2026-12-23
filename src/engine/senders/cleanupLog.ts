@@ -44,6 +44,7 @@ interface ItemRow {
   message_pk: number;
   folder_id: number | null;
   folder_path: string;
+  subject: string;
 }
 
 export const logToken = (id: number): string => `${TOKEN}${id}`;
@@ -290,6 +291,7 @@ export class CleanupLog {
           key: i.key,
           dateMs: i.date_ms,
           size: i.size,
+          subject: i.subject,
         };
         left.push(e);
         itemOf.set(e, i.id);

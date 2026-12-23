@@ -49,13 +49,19 @@ export async function searchUids(client: ImapFlow, query: SearchObject): Promise
 }
 
 /**
- * Look for these mails in one folder on the server and store their headers. Returns the ones that may be there all the
- * same: the server does not give them out.
+ * Look for these mails in one folder on the server and store their headers. `unsure`: these may be there all the same,
+ * the server does not give them out. `alike`: there is one that is the same but for its size.
  */
-export async function fetchMails<T extends MailId>(ctx: EngineContext, client: ImapFlow, folder: FolderRow, wanted: readonly T[]): Promise<Set<T>> {
-  if (wanted.length === 0) return new Set();
+export async function fetchMails<T extends MailId>(
+  ctx: EngineContext,
+  client: ImapFlow,
+  folder: FolderRow,
+  wanted: readonly T[],
+): Promise<{ unsure: Set<T>; alike: Set<T> }> {
+  const alike = new Set<T>();
+  if (wanted.length === 0) return { unsure: new Set(), alike };
   const mb = await openBox(client, ctx.pendingOps?.serverPath?.(folder) ?? folder.path, true);
-  if (!mb) return new Set();
+  if (!mb) return { unsure: new Set(), alike };
   if (!(await openUids(ctx, client, folder, mb))) {
     throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Try again in a moment.', { retryable: true });
   }
@@ -70,6 +76,9 @@ export async function fetchMails<T extends MailId>(ctx: EngineContext, client: I
     ctx.hub.changed({ folderIds: [folder.id], added: res.added });
   }
   if (added > 0) ctx.folders.recomputeCounts(folder.id);
-  for (const [w, h] of hits) if (ctx.messages.idAt(folder.id, h.uid) === null) unsure.add(w);
-  return unsure;
+  for (const [w, h] of hits) {
+    if (h.otherSize && !h.other) alike.add(w);
+    else if (ctx.messages.idAt(folder.id, h.uid) === null) unsure.add(w);
+  }
+  return { unsure, alike };
 }

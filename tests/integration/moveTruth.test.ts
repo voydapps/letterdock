@@ -431,6 +431,24 @@ describe('mail is looked for, and the server does not give out one of the mails 
     expect(on('Trash')).toEqual(['Bad']);
   });
 
+  it.each(['delete', 'flag'])('another mail with the same Message-ID (%s): it is not taken for the wanted one', async (what) => {
+    const same = (subject: string, daysAgo: number) => ({
+      raw: rawMessage({ subject, messageId: '<same@x>', from: `News <${NEWS}>`, date: new Date(Date.now() - daysAgo * 86_400_000) }),
+    });
+    await boot({ inbox: [same('Mine', 1), same('Not mine', 9), mail('Two')] });
+    await offline();
+    await act(['Mine', 'Two'].map((s) => idOf('INBOX', s)), what === 'flag' ? { type: 'flag', flagged: true } : { type: 'delete' });
+    // The wanted one is gone, and the other one cannot be read.
+    server!.resetMailbox('INBOX', [mail('First'), same('Not mine', 9), mail('Two')]);
+    server!.refuseMail(2);
+    await online();
+    await sent();
+    expect(on('INBOX')).toContain('Not mine');
+    expect(on('Trash')).not.toContain('Not mine');
+    expect(flagsOn('INBOX', 'Not mine')).not.toContain('\\Flagged');
+    expect(failed().length).toBeGreaterThan(0);
+  });
+
   it('undo does not say that it is gone', async () => {
     await boot({ inbox: [mail('One'), mail('Bad')] });
     const end = await clean();
@@ -473,8 +491,49 @@ describe('a move that waits with a number, but without the UIDVALIDITY it belong
     await online();
     await sent();
     expect([on('INBOX'), on('Trash')]).toEqual([['One', 'Two'], []]);
-    expect(here('INBOX')).toEqual(['One', 'Two']);
+    await waitFor('read again', () => here('INBOX').join() === 'One,Two'); // (its old number is not taken for its place)
+    rowsAreTrue('INBOX');
     expect(h!.eventsOfType('action:failed')).toHaveLength(1);
+  });
+});
+
+describe('Trash was rebuilt, and the server counts the sizes in another way now', () => {
+  /** The same mails, one line longer. */
+  const longer = () => {
+    const box = server!.mailbox('Trash').messages.map((m) => ({ raw: `${String(m.raw)}\r\n--\r\n` }));
+    server!.resetMailbox('Trash', [mail('First'), ...box.reverse()]);
+  };
+
+  it.each(['toast', 'History'])('undo says that it is not certain, and where to look (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const end = await clean();
+    await sent();
+    longer();
+    await sync('Trash');
+    if (from === 'toast') {
+      await expect(undo(end.undoToken)).rejects.toMatchObject({
+        appError: { retryable: false, message: 'Letterdock could not tell for sure which messages to put back. They may still be in Trash. Please look there.' },
+      });
+    } else expect(await undoLog(end.logId)).toEqual({ asked: 2, restored: 0, gone: 0, later: 0, unsure: 2, maybe: 2 });
+    expect((await history())[0]).toMatchObject({ restored: 0, gone: 0, unsure: 2 });
+    expect([here('INBOX'), here('Trash')]).toEqual([[], ['First', 'One', 'Two']]);
+  });
+
+  it.each(['toast', 'History'])('an undo that was sent before this was known is taken back, and the user is told (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const end = await clean();
+    await sent();
+    await offline();
+    longer();
+    if (from === 'toast') await undo(end.undoToken);
+    else await undoLog(end.logId);
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([[], ['First', 'One', 'Two']]);
+    await waitFor('they are shown where they are', () => here('INBOX').length === 0 && here('Trash').length === 3);
+    expect(h!.eventsOfType('action:failed').flatMap((e) => e.messageIds)).toHaveLength(2);
+    expect(h!.eventsOfType('undo:changed')).toEqual([]); // (it would say: moved or deleted on another device)
+    expect((await history())[0]).toMatchObject({ restored: 0, gone: 0, unsure: 2 });
   });
 });
 

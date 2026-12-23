@@ -106,6 +106,7 @@ export interface MoveEntry {
   /** Date and size: with these the mail is found again when its row is gone. */
   dateMs?: number;
   size?: number | null;
+  subject?: string;
   /** `FolderRepo.generation` of the folder it goes back to: another value later = that folder is gone. */
   restoreGen?: number;
   /** A move ends the pin and the snooze; undo brings them back. */
@@ -117,17 +118,27 @@ export interface MoveEntry {
   offline?: boolean;
   /** `unsure`, but it is known to be in the folder it was moved to: only the way back did not work. */
   still?: boolean;
+  /** `unsure`: a mail that is the same but for its size is there. Another try does not tell more. */
+  maybe?: boolean;
 }
 
-/** What an undo could not bring back yet, for the answer. `still` is only there when it says something. */
-export function notYet(open: readonly MoveEntry[]): { later: number; unsure: number; still?: number } {
+/** What an undo could not bring back yet, for the answer. `still` and `maybe` are only there when they say something. */
+export function notYet(open: readonly MoveEntry[]): { later: number; unsure: number; still?: number; maybe?: number } {
   const later = open.filter((e) => e.offline).length;
   const still = open.filter((e) => e.still && !e.offline).length;
-  return { later, unsure: open.length - later, ...(still > 0 ? { still } : {}) };
+  const maybe = open.filter((e) => e.maybe && !e.offline).length;
+  return { later, unsure: open.length - later, ...(still > 0 ? { still } : {}), ...(maybe > 0 ? { maybe } : {}) };
 }
 
-/** Nothing came back, and it can be tried again. `at`: all of them are known to be in this folder. */
-export function notBackNow(at: string | null): AppException {
+/** Nothing came back. `n`: what is known of them; `folder`: where they were moved to. */
+export function notBackNow(n: ReturnType<typeof notYet>, folder: string): AppException {
+  const all = n.later + n.unsure;
+  if ((n.maybe ?? 0) > 0 && (n.maybe ?? 0) + (n.still ?? 0) === all) {
+    return new AppException('SERVER_REJECTED', `Letterdock could not tell for sure which messages to put back. They may still be in ${folder}. Please look there.`, {
+      retryable: false,
+    });
+  }
+  const at = n.still === all ? folder : null;
   return new AppException(
     'HOST_UNREACHABLE',
     at
@@ -231,7 +242,7 @@ interface Spot<O> {
 
 /** What tells this mail from another one on the server. */
 function mailId(row: MessageRow): MailId {
-  return { accountId: row.account_id, ...remember(row) };
+  return { accountId: row.account_id, ...remember(row), subject: row.subject };
 }
 
 /** What a move remembers of its mail. */
@@ -1012,6 +1023,7 @@ export class ActionService implements PendingOpsApi {
             key: rowKey(row),
             dateMs: row.date_ms,
             size: row.size,
+            subject: row.subject,
             restoreGen: this.ctx.folders.generation(visible.id),
             pinnedAt: original.pinned_at,
             snoozedUntil: original.snoozed_until,
@@ -1591,6 +1603,7 @@ export class ActionService implements PendingOpsApi {
               key: op.p.key,
               date: op.p.date,
               size: op.p.size,
+              subject: this.rowOf(op.p)?.subject,
               uid: op.p.origUid,
               sent: op.p.sent,
               // A clean-up never moves flagged mail, and the flag may have been set on another device since. But
@@ -1883,7 +1896,7 @@ export class ActionService implements PendingOpsApi {
     if (r.restored.length > 0 || (r.inPlace.length > 0 && gone + open.length === 0)) {
       return { restored: r.restored, asked: r.restored.length + gone + open.length, ...n };
     }
-    if (open.length > 0) throw notBackNow(n.still === open.length ? (this.ctx.folders.row(open[0]!.destFolderId)?.name ?? null) : null);
+    if (open.length > 0) throw notBackNow(n, this.ctx.folders.row(open[0]!.destFolderId)?.name ?? 'the other folder');
     throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
   }
 
@@ -1913,7 +1926,7 @@ export class ActionService implements PendingOpsApi {
     const size = new PartSize();
     while (left.length > 0) {
       const part = left.slice(-size.n);
-      for (const e of part) e.unsure = e.still = false;
+      for (const e of part) e.unsure = e.still = e.maybe = false;
       let open = part;
       for (let round = 0; open.length > 0; round++) {
         if (this.stopped) throw new AppException('CANCELLED', 'Letterdock is closing.');
@@ -2055,10 +2068,15 @@ export class ActionService implements PendingOpsApi {
       }
       // Without a Message-ID and a date there is nothing to look for.
       for (const e of wanted) if (!e.messageIdHeader && e.dateMs === undefined) e.unsure = true;
-      const mails = wanted.map((e): MailId => ({ accountId, ...mailOf(e) }));
+      const mails = wanted.map((e): MailId => ({ accountId, ...mailOf(e), subject: e.subject }));
       await session
         .run('user', (c) => fetchMails(this.ctx, c, folder, mails))
-        .then((open) => mails.forEach((m, i) => open.has(m) && (wanted[i]!.unsure = true)))
+        .then(({ unsure, alike }) =>
+          mails.forEach((m, i) => {
+            if (unsure.has(m) || alike.has(m)) wanted[i]!.unsure = true;
+            wanted[i]!.maybe = alike.has(m);
+          }),
+        )
         .catch((e) => {
           unsure();
           this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'undo: looking on the server failed');

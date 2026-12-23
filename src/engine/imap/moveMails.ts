@@ -27,6 +27,8 @@ export interface MailId {
   key?: string;
   date?: number;
   size?: number | null;
+  /** Only used to tell another mail with this Message-ID, date and another size from this one. */
+  subject?: string;
 }
 
 /** The numbers of a mailbox. */
@@ -85,9 +87,9 @@ export function refusal(c: ImapFlow, what: string, f: CommandFailure | undefined
   });
 }
 
-/** The server has mail that it does not give out, and this one may be it. */
+/** The server has a mail that may be this one, and it does not give it out or it looks a little different. */
 export const notToldError = (what: string): AppError =>
-  new AppException('SERVER_REJECTED', `The ${what} was not done, because the server does not give out this message.`, { retryable: false }).appError;
+  new AppException('SERVER_REJECTED', `The ${what} was not done, because Letterdock could not tell for sure which message on the server it is.`, { retryable: false }).appError;
 
 /** SEARCH; no answer is an error, never "nothing found". */
 async function search(c: ImapFlow, q: Parameters<ImapFlow['search']>[0]): Promise<number[]> {
@@ -123,6 +125,8 @@ export interface Hit {
   sameSize: boolean;
   /** Both sizes are known and not the same: another mail with this Message-ID, or a server that counts anew. */
   otherSize: boolean;
+  /** `otherSize`, and the subject is another one too: it is not this mail. */
+  other: boolean;
   /** There are no more mails like this one in the folder than were asked for. */
   alone: boolean;
 }
@@ -140,6 +144,9 @@ const ID_QUERY = { uid: true, envelope: true, internalDate: true, size: true };
 /** More mails than this that may be one of those the server refused: do not ask for each. */
 const MAX_ASK = 100;
 
+/** The server compares days, in the time zone of the mail. */
+const around = (date: number) => ({ sentSince: new Date(date - DAY_MS), sentBefore: new Date(date + 2 * DAY_MS) });
+
 /** Without these there is nothing to compare. */
 const knownBy = (w: MailId): boolean => w.mid !== null || (w.key !== undefined && w.date !== undefined);
 const keyFor = (w: MailId): string => w.key ?? messageKey({ accountId: w.accountId, messageId: w.mid, dateMs: 0, from: null, subject: '' });
@@ -151,7 +158,11 @@ interface Listed {
   key: string;
   date: number;
   size: number | null;
+  subject: string;
 }
+
+/** (The History keeps the first 200 characters.) */
+const otherSubject = (w: MailId, h: Listed): boolean => w.subject !== undefined && w.subject.slice(0, 200) !== h.subject.slice(0, 200);
 
 /** What the mails of the open mailbox look like. `missed`: the server has these, and did not give them out; `said`: why. */
 async function list(
@@ -179,7 +190,7 @@ async function list(
   const mails = rows.map((m): Listed => {
     const r = fetchedToHeader(accountId, 0, m);
     const key = messageKey({ accountId, messageId: r.messageId, dateMs: r.dateMs, from: r.from?.address ?? null, subject: r.subject });
-    return { uid: m.uid, key, date: r.dateMs, size: r.size };
+    return { uid: m.uid, key, date: r.dateMs, size: r.size, subject: r.subject };
   });
   return { mails, missed: (all ?? []).filter((u) => !got.has(u)), said };
 }
@@ -187,7 +198,8 @@ async function list(
 /**
  * Look for mails in the open mailbox. With a Message-ID the date must be the same too (some senders use one id for
  * every mail); of several, the one with the same size is taken. Without one: date, sender and subject.
- * A mail that the server does not give out is taken when it is the only one there with this Message-ID.
+ * A mail that the server does not give out is taken when it is the only one there with this Message-ID, and the server
+ * finds it by its date and size too.
  * Two mails never get the same number.
  */
 export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly T[], from = 1): Promise<Search<T>> {
@@ -204,11 +216,16 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
         ? await search(c, { header: { 'message-id': w.mid } })
         : w.date === undefined
           ? []
-          : // The server compares days, in the time zone of the mail.
-            await search(c, { sentSince: new Date(w.date - DAY_MS), sentBefore: new Date(w.date + 2 * DAY_MS) });
+          : await search(c, around(w.date));
       answers.set(w, (uids = uids.filter((u) => u >= from)));
     }
     return uids;
+  };
+  /** The server does not show us this one: does it have the date and the size of `w`? */
+  const isIt = async (w: T, uid: number): Promise<boolean> => {
+    if (w.date === undefined) return false;
+    const size = w.size ? { larger: w.size - 1, smaller: w.size + 1 } : {};
+    return (await search(c, { uid: String(uid), ...around(w.date), ...size })).includes(uid);
   };
   let range = `${from}:*`;
   let asked: number[] | null = null;
@@ -234,10 +251,12 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
     for (const w of wanted) {
       if (out.has(w)) continue;
       const like = (byKey.get(keyFor(w)) ?? []).filter((h) => looksLike(w, h, exact));
-      const hit = like.find((h) => !taken.has(h.uid));
+      const free = like.filter((h) => !taken.has(h.uid));
+      const hit = free.find((h) => !otherSubject(w, h)) ?? free[0];
       if (!hit) continue;
       taken.add(hit.uid);
-      out.set(w, { uid: hit.uid, sameSize: exact, otherSize: !exact && w.size != null && hit.size !== null, alone: like.length <= same.get(kind(w))! });
+      const otherSize = !exact && w.size != null && hit.size !== null;
+      out.set(w, { uid: hit.uid, sameSize: exact, otherSize, other: otherSize && otherSubject(w, hit), alone: like.length <= same.get(kind(w))! });
     }
   };
   pass(true);
@@ -252,11 +271,12 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
     if (bad.size === 0 || unsure.has(w)) continue;
     const uids = answers.has(w) || asks++ < MAX_ASK ? await ask(w) : null;
     if (uids && !uids.some((u) => bad.has(u))) continue;
-    const uid = uids?.length === 1 && w.mid && same.get(kind(w)) === 1 && !taken.has(uids[0]!) ? uids[0]! : null;
+    const only = uids?.length === 1 && w.mid && same.get(kind(w)) === 1 && !taken.has(uids[0]!) ? uids[0]! : null;
+    const uid = only !== null && (await isIt(w, only)) ? only : null;
     if (uid === null) unsure.add(w);
     else {
       taken.add(uid);
-      out.set(w, { uid, sameSize: false, otherSize: false, alone: false });
+      out.set(w, { uid, sameSize: false, otherSize: false, other: false, alone: false });
     }
   }
   // Nothing at all came, and the server says that this passes: ask again later.
@@ -269,7 +289,8 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
  * the folder has another one, or a uid is not known, the mail is looked for. Null: it is not known which one that is,
  * so a uid only counts when it is the number of that mail. `uv` null: there is no such folder.
  * `forGood`: for a permanent delete a mail that is looked for must be known exactly, and there must be no second one like
- * it. `unclear`: these were not taken because of that. `unsure`: see findMails.
+ * it. `unclear`: these were not taken because of that. `unsure`: see findMails; also when all but the size is the same
+ * (another copy, or a server that counts anew).
  */
 export async function locate<T extends MailId & { uid: number | null }>(
   c: ImapFlow,
@@ -299,7 +320,10 @@ export async function locate<T extends MailId & { uid: number | null }>(
   }
   const { hits, unsure } = await findMails(c, items.filter((i) => rebuilt || i.uid === null || (expectedUv === null && !at.has(i))));
   for (const [i, hit] of hits) {
-    if (hit.otherSize) continue;
+    if (hit.otherSize) {
+      if (!hit.other) unsure.add(i);
+      continue;
+    }
     if (forGood && !(hit.sameSize && hit.alone && i.date !== undefined)) unclear.push(i);
     else at.set(i, hit.uid);
   }
@@ -342,7 +366,8 @@ export async function moveMails<T extends MoveItem>(
       const hit = found.hits.get(i);
       if (!at.has(i)) {
         if (hit) res.of.set(i, { is: 'moved', uid: hit.uid, was: null });
-        else if (here.unsure.has(i) && !i.sent) res.of.set(i, { is: 'home', uid: i.uid, why: 'refused', error: notToldError(o.what) });
+        // (Sent before, and it is not in the target: then it is this one here.)
+        else if (here.unsure.has(i) && !(i.sent && found.unsure.has(i))) res.of.set(i, { is: 'home', uid: null, why: 'refused', error: notToldError(o.what) });
         else res.of.set(i, i.sent || (knownBy(i) && found.unsure.has(i)) ? { is: 'moved', uid: null, was: null } : { is: 'gone' });
       }
       // Without the MOVE command a move is "copy, then delete": here only the copy was made.
@@ -460,7 +485,11 @@ export async function moveMails<T extends MoveItem>(
     for (const [i, hit] of behind.hits) out.set(i, hit);
     const used = new Set([...out.values()].map((v) => v.uid));
     const all = await findMails(c, items.filter((i) => !marked.includes(i)));
-    for (const [i, hit] of all.hits) if (!used.has(hit.uid) && !hit.otherSize) out.set(i, hit);
+    for (const [i, hit] of all.hits) {
+      if (used.has(hit.uid)) continue;
+      if (!hit.otherSize) out.set(i, hit);
+      else if (!hit.other) all.unsure.add(i);
+    }
     return { hits: out, unsure: new Set([...behind.unsure, ...all.unsure]) };
   }
 

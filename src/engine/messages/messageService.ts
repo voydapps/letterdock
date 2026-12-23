@@ -337,9 +337,10 @@ export class MessageService {
         if (same && !loc.else) uid = loc.uid;
         else if (same) uid = (await c.search({ uid: String(loc.uid) }, { uid: true }) || [])[0] ?? null;
         else {
-          const mail = { accountId: row.account_id, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size };
+          const mail = { accountId: row.account_id, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size, subject: row.subject };
           const { hits, unsure } = await findMails(c, [mail]);
-          uid = hits.get(mail)?.uid ?? null;
+          const hit = hits.get(mail);
+          uid = hit && !hit.other ? hit.uid : null;
           refused ||= unsure.size > 0;
         }
         if (uid !== null) break;

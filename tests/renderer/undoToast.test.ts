@@ -186,6 +186,16 @@ describe('one growing toast', () => {
     );
   });
 
+  it('says where to look when it is not certain, and does not offer the same again', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    answer = async () => ({ restored: [1], asked: 3, gone: 0, later: 0, unsure: 2, maybe: 2 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('1 of 3 restored. 2 may still be in Trash. Please look there.');
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
+  });
+
   it('nothing had to be restored: that is not "too late"', async () => {
     const t = await setup();
     await t.push('a-3');

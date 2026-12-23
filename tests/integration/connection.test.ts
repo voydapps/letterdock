@@ -36,8 +36,9 @@ async function boot(o: { timings?: Partial<ConnTimings> } & HarnessOptions = {})
     now: clock.now,
     log: pino({ level: 'debug' }, { write: (l: string) => void lines.push(JSON.parse(l) as LogLine) }),
     ...rest,
-    // rand 0.5: the "busy" waits are exactly the listed ones.
-    connTimings: { timers: clock.timers, rand: () => 0.5, authConfirmMs: 5 * SEC, ...timings },
+    // rand 0.5: the "busy" waits are exactly the listed ones. No watchdog: when the clock jumps by minutes,
+    // its question and the end of the 10 seconds for the answer would fall into the same moment.
+    connTimings: { watchdogMs: 1e12, timers: clock.timers, rand: () => 0.5, authConfirmMs: 5 * SEC, ...timings },
   });
 }
 afterEach(async () => {
@@ -321,6 +322,21 @@ describe('reconnecting', () => {
     await waitFor('online', () => isUp(acc.id));
     expect(inside(acc.id).idleClient).not.toBe(old);
     expect(old!.usable).toBe(false);
+  });
+
+  it('the watchdog replaces an IDLE connection that does not answer within seconds', async () => {
+    await boot({ timings: { watchdogMs: 10 * MIN } });
+    const acc = await upAndIdle();
+    const old = inside(acc.id).idleClient;
+    const hold = server.holdCommands(['NOOP']);
+    clock.advance(10 * MIN);
+    await waitFor('asked', () => hold.held() > 0);
+    clock.advance(10 * SEC);
+    await waitFor('lost', () => status(acc.id).state === 'retrying');
+    hold.release();
+    clock.advance(1 * SEC);
+    await settled(acc.id);
+    expect(inside(acc.id).idleClient).not.toBe(old);
   });
 
   it('starts offline when there is no network, connects on the first online event', async () => {

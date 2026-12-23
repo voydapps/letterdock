@@ -256,6 +256,51 @@ describe('a job of the user, and a connection that dies or hangs meanwhile', () 
     });
   }
 
+  /** Holds only the first of these commands: that connection is dead, and the others work. */
+  const holdFirst = (commands: string[]) => {
+    let n = 0;
+    return imap.holdCommands(commands, () => n++ === 0);
+  };
+  for (const [name, job] of Object.entries(JOBS)) {
+    it(`${name}: only its own connection is dead: done again over another one`, async () => {
+      await boot({ connTimings: { ...FAST, readSilenceMs: 1500 } });
+      const held = holdFirst(['UID SEARCH', 'SELECT', 'EXAMINE']);
+      const t0 = Date.now();
+      job.ok(await job.run());
+      expect(Date.now() - t0).toBeGreaterThan(1400);
+      expect(Date.now() - t0).toBeLessThan(4000);
+      expect(imap.connectionCount()).toBeLessThanOrEqual(3);
+      held.release();
+    });
+  }
+
+  it('a read that was done again may take long', async () => {
+    await boot({ connTimings: { ...FAST, readSilenceMs: 1500 } });
+    const held = imap.holdCommands(['STATUS']);
+    let runs = 0;
+    const running = session().read((c) => (runs++, c.status('INBOX', { messages: true })));
+    await waitFor('done again', () => runs === 2);
+    await quiet(3000); // twice the limit
+    held.release();
+    expect(await running).toMatchObject({ messages: 2 });
+    expect(runs).toBe(2);
+  });
+
+  it('an upload without an answer is not cut and not done again', async () => {
+    await boot({ connTimings: { ...FAST, readSilenceMs: 800 } });
+    const held = imap.holdCommands(['APPEND']);
+    let runs = 0;
+    const job = session().run('user', async (c) => {
+      runs++;
+      return c.append('INBOX', 'Subject: x\r\n\r\nx');
+    });
+    await waitFor('held', () => held.held() === 1);
+    await quiet(2500);
+    held.release();
+    expect(await job).toBeTruthy();
+    expect(runs).toBe(1);
+  });
+
   it('a search that only takes long on a live server: asked once, no login, not cut', async () => {
     await boot({ connTimings: FAST });
     await session().run('user', (c) => c.noop());

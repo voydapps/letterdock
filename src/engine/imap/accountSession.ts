@@ -973,11 +973,17 @@ export class AccountSession {
   /**
    * A read that the user waits for. When its connection is lost in the middle, it is done once more. Never for a
    * change on the server (a move, a delete, an upload): it may have worked, and only its owner can find that out.
+   * A connection that gives nothing for `readSilenceMs` is ended here, so it counts as lost. (Not both at the same
+   * time: a read stores what it gets, and a folder has one writer.) The second time there is no limit but the usual one.
    */
   private readonly lost = Symbol('lost');
   async read<T>(fn: (c: ImapFlow) => Promise<T>): Promise<T> {
     let lost = false;
     const once = async (c: ImapFlow): Promise<T | symbol> => {
+      const end = this.whenQuiet(c, () => {
+        this.pool?.doubt();
+        this.pool?.giveUp(c);
+      });
       try {
         const got = await fn(c);
         lost = !c.usable; // (some commands answer "nothing" then, instead of an error)
@@ -985,6 +991,8 @@ export class AccountSession {
       } catch (e) {
         lost = !c.usable;
         throw e;
+      } finally {
+        end();
       }
     };
     const got = await this.run('user', once).catch((e: unknown) => {
@@ -992,6 +1000,23 @@ export class AccountSession {
       return this.lost;
     });
     return got === this.lost ? this.run('user', fn) : (got as T);
+  }
+
+  /** Calls `fn` when this connection gives nothing for `readSilenceMs`. Returns the end of the watch. */
+  private whenQuiet(c: ImapFlow, fn: () => void): () => void {
+    const every = this.t.readSilenceMs / 20;
+    let bytes = c.stats().received;
+    let looks = 0; // (not the clock: after a long pause of the PC or the engine, the data is still to be read)
+    const timer = setInterval(() => {
+      const now = c.stats().received;
+      looks = now === bytes ? looks + 1 : 0;
+      bytes = now;
+      if (looks < 20) return;
+      clearInterval(timer);
+      this.ctx.log.info({ accountId: this.account.id }, 'a connection gave nothing for a long time; reading again over another one');
+      fn();
+    }, every);
+    return () => clearInterval(timer);
   }
 
   /**

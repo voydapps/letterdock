@@ -63,6 +63,11 @@ export interface ConnTimings {
    * connection is asked: no answer within `aliveTimeoutMs`, and all of them are replaced.
    */
   openSilenceMs: number;
+  /**
+   * A read of the user (a search, "load more", a click on a folder) got nothing for this long, and the main
+   * connection still answers: only its own connection is dead. It is ended, and the read is done again, once.
+   */
+  readSilenceMs: number;
 
   /** Wait before the first reconnect after a connection that worked was lost. */
   lostRetryMs: number;
@@ -121,6 +126,7 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   workRest: { afterMs: 3 * SEC, checkMs: 5 * SEC, graceMs: 10 * SEC },
   backgroundLongMs: 5 * SEC,
   openSilenceMs: 5 * SEC,
+  readSilenceMs: 20 * SEC, // (more than openSilenceMs + aliveTimeoutMs: a dead line is found first)
   lostRetryMs: SEC,
   backoffMs: backoffDelayMs,
   busyDelaysMs: [30 * SEC, MIN, 2 * MIN, 5 * MIN, 10 * MIN, 15 * MIN],

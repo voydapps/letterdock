@@ -384,3 +384,45 @@ describe('what the server really did', () => {
     expect(flagsOn('Archive', 'Two')).toEqual(expect.arrayContaining(['\\Flagged', '\\Seen']));
   });
 });
+
+describe('nothing is deleted for good by surprise', () => {
+  it('mail that was taken out of Trash and is deleted again goes to Trash again', async () => {
+    await boot({ folders: { Trash: [mail('One')] } });
+    await offline();
+    const id = idOf('Trash', 'One');
+    await act([id], { type: 'move', destFolderId: folder('INBOX') });
+    const res = await act([id], { type: 'delete' });
+    expect(res).not.toHaveProperty('permanent');
+    expect(here('Trash')).toEqual(['One']);
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['One']);
+  });
+
+  it('Empty Trash that waits deletes what was there, not what another device put there later', async () => {
+    await boot({ inbox: [mail('Mine')], folders: { Trash: [mail('Old')] } });
+    await offline();
+    await act([idOf('INBOX', 'Mine')], { type: 'delete' });
+    await call('folders.empty', { folderId: folder('Trash') });
+    server!.deliver('Trash', mail('Later'));
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['Later']);
+    await waitFor('here too', () => here('Trash').includes('Later'));
+    expect(here('Trash')).toEqual(['Later']);
+  });
+
+  it('a permanent delete behind a move that is refused does not happen, and the mail is shown again', async () => {
+    await boot({ inbox: [mail('One')] });
+    await offline();
+    const id = idOf('INBOX', 'One');
+    await act([id], { type: 'delete' });
+    await call('messages.apply', { messageIds: [id], action: { type: 'deletePermanent' }, confirm: true });
+    server!.rejectCommands(['UID MOVE']);
+    await online();
+    await sent();
+    expect(on('INBOX')).toEqual(['One']);
+    expect(here('INBOX')).toEqual(['One']);
+    expect(h!.eventsOfType('action:failed')).toMatchObject([{ kind: 'delete' }]);
+  });
+});

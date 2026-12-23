@@ -171,6 +171,48 @@ describe('after the update', () => {
   });
 });
 
+describe('the line adds up all accounts', () => {
+  /** Lose some mail of each account, start again with the check, and wait until the app had time to say it. */
+  async function loseAndCheck(first: string[], second: string[]): Promise<void> {
+    await boot({ inbox: [seed('A', 5), seed('B', 3), seed('C')] });
+    const other = (await h.addAccount({ email: 'other@example.com' })).id;
+    const allSynced = () =>
+      waitFor('both accounts synced', () => {
+        const states = h.engine.sessions.statuses().map((s) => s.state);
+        const folders = db()
+          .prepare('SELECT COUNT(DISTINCT account_id) AS accounts, SUM(uidnext IS NULL) AS unsynced FROM folder WHERE selectable = 1')
+          .get() as { accounts: number; unsynced: number };
+        return states.length === 2 && states.every((s) => s === 'online') && folders.accounts === 2 && folders.unsynced === 0;
+      });
+    await allSynced();
+    await h.engine.shutdown();
+    const d = new Database(opts.dbFile!);
+    for (const [id, gone] of [[acc, first], [other, second]] as const) {
+      if (gone.length === 0) continue;
+      expect(d.prepare(`${lose(...gone)} AND account_id = ?`).run(id).changes).toBe(gone.length);
+    }
+    d.close();
+    // Long enough that the second account starts before the line of the first one is out.
+    await start({ gapCheckDelayMs: 1500 });
+    h.engine.start();
+    await allSynced();
+    await allChecked();
+    await waitFor('told', () => h.eventsOfType('mail:found').length > 0);
+    await quiet(2500); // no second line
+    expect(db().prepare('SELECT COUNT(*) FROM message WHERE folder_id IN (SELECT id FROM folder WHERE role = ?)').pluck().get('inbox')).toBe(6);
+  }
+
+  it('two accounts: one line with the sum', async () => {
+    await loseAndCheck(['A'], ['B', 'C']);
+    expect(h.eventsOfType('mail:found')).toEqual([{ type: 'mail:found', count: 3 }]);
+  });
+
+  it('exactly one message: a count of 1, for the singular line', async () => {
+    await loseAndCheck([], ['B']);
+    expect(h.eventsOfType('mail:found')).toEqual([{ type: 'mail:found', count: 1 }]);
+  });
+});
+
 describe('together with a repair and with a folder that has new numbers', () => {
   const pin = (id: number) => call('pin.set', { messageIds: [id], pinned: true });
   const pinnedCount = () => db().prepare('SELECT COUNT(*) FROM message WHERE pinned_at IS NOT NULL').pluck().get();

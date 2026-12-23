@@ -236,8 +236,6 @@ interface UndoRecord {
   entries: MoveEntry[];
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
 /** How a batch of queued changes ended. 'stalled': nothing can be sent now. (Changes that wait can be 'done': `later`.) */
 type Outcome = 'done' | 'stalled';
 
@@ -528,6 +526,7 @@ export class ActionService implements PendingOpsApi {
     this.stopped = true;
     for (const t of this.retryTimers.values()) clearTimeout(t);
     this.retryTimers.clear();
+    for (const end of [...this.pauses]) end();
   }
 
   /** The pause before the next try of a change that did not work so many times. */
@@ -538,7 +537,21 @@ export class ActionService implements PendingOpsApi {
     return this.ctx.actionPauseScale ?? 1;
   }
 
-  /** Run a server call, retrying temporary network errors a few times in a row. */
+  /** What ends the pauses that run now. */
+  private readonly pauses = new Set<() => void>();
+  private pause(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      const end = () => {
+        clearTimeout(t);
+        this.pauses.delete(end);
+        resolve();
+      };
+      const t = setTimeout(end, ms);
+      this.pauses.add(end);
+    });
+  }
+
+  /** Run a server call, retrying temporary network errors a few times in a row (not when Letterdock closes). */
   private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     const delays = this.ctx.actionRetryDelaysMs ?? [1000, 4000];
     for (let attempt = 0; ; attempt++) {
@@ -547,8 +560,9 @@ export class ActionService implements PendingOpsApi {
       } catch (e) {
         const err = toAppError(e);
         // (Not now? Then this change rests, and the others must not wait for it.)
-        if (!err.retryable || err.code === 'SERVER_REJECTED' || attempt >= delays.length) throw e;
-        await sleep(delays[attempt]! * this.scale);
+        if (!err.retryable || err.code === 'SERVER_REJECTED' || attempt >= delays.length || this.stopped) throw e;
+        await this.pause(delays[attempt]! * this.scale);
+        if (this.stopped) throw e; // (it waits in the queue for the next start)
       }
     }
   }

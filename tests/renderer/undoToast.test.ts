@@ -166,7 +166,9 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-3'], count: 3 }]);
     answer = async () => ({ restored: [], asked: 3, gone: 3, later: 0, unsure: 0 });
     await act(async () => t.undo.undoLast());
-    expect(t.toasts.getState().items.map((i) => i.message)).toEqual(["It's too late to undo this."]);
+    expect(t.toasts.getState().items.map((i) => i.message)).toEqual([
+      "It's too late to undo this.",
+    ]);
   });
 
   it('counts what the engine was asked for: a mail that was never moved is not missing', async () => {

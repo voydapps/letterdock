@@ -358,13 +358,13 @@ export interface EngineContext {
   prefetchPauseMs?: number;
 }
 
-/** Everything of one account that waits for the server: queued changes plus draft uploads. */
 /** The part of the account status about changes that are not on the server yet. */
 export function pendingStatus(ctx: EngineContext, accountId: string): { pendingCount: number; pendingReason?: string } {
   const why = ctx.pendingOps?.waitingReason?.(accountId);
   return { pendingCount: pendingTotal(ctx, accountId), ...(why ? { pendingReason: why } : {}) };
 }
 
+/** Everything of one account that waits for the server: queued changes plus draft uploads. */
 export function pendingTotal(ctx: EngineContext, accountId: string): number {
   return (ctx.pendingOps?.count(accountId) ?? 0) + (ctx.drafts?.queuedCount(accountId) ?? 0);
 }

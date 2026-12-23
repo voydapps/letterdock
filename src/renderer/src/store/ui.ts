@@ -122,6 +122,8 @@ interface UiState {
   page: Page;
   settingsSection: SettingsSection;
   settingsAccountId: AccountId | null;
+  /** Text of the "Search settings" field. Opening any page empties it. */
+  settingsQuery: string;
   /** A part of the settings page to scroll to and focus once (cleared by that part). */
   settingsAnchor: SettingsAnchor | null;
   view: View;
@@ -197,6 +199,7 @@ export const useUi = create<UiState>()(
       page: 'mail',
       settingsSection: 'accounts',
       settingsAccountId: null,
+      settingsQuery: '',
       settingsAnchor: null,
       view: { kind: 'all' },
       prevView: { kind: 'all' },
@@ -243,6 +246,7 @@ export const useUi = create<UiState>()(
             section === 'mail' ? (anchor === 'quick-replies' ? 'writing' : 'reading') : (section ?? s.settingsSection),
           settingsAccountId: accountId === undefined ? null : accountId,
           settingsAnchor: anchor ?? null,
+          settingsQuery: '',
         })),
       closeSettings: () => set({ page: 'mail' }),
       startSearch: (query, accountId) =>

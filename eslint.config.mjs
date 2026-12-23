@@ -19,7 +19,7 @@ const layer = (from, patterns) => ({
 });
 
 export default tseslint.config(
-  { ignores: ['node_modules', 'out', 'dist', 'release', 'docs'] },
+  { ignores: ['node_modules', 'out', 'dist', 'release', 'docs', '.claude'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.8.0 - 2026-12-23
+<!-- hero: Clean up a sender in one go, select a whole folder, and undo what you did. -->
+### New
+- "Clean up this sender" moves all mail of a sender to Trash. You see the exact number first. Flagged, pinned and snoozed messages stay, and Sent, Drafts and Spam are never touched. It can also unsubscribe and look for older mail on the server.
+- A Senders page shows who sends you the most, what you never open, and your newsletters. Clean up or unsubscribe from many at once.
+- Choose what happens with new mail of a sender: always to Trash, keep only the newest, or to Trash after 3, 7 or 30 days. Your choices are listed in Automatic. They pause when you write to that person.
+- History shows for 30 days what was cleaned up, with Undo.
+- When you delete 3 unopened messages of one sender, Letterdock offers to clean up the rest, at most once a day. You can turn this off in Settings, Mail.
+- Select all messages of a folder or a search, not only the ones on screen. Press Ctrl+A twice, or use the box above the list. Big actions show their progress, can be stopped, and have one Undo.
+
+### Changed
+- One Undo message that counts along, with "Undo all". Ctrl+Z goes back up to 20 steps, for 10 minutes instead of 1.
+- Undo says what really came back, and what is still in Trash.
+- After you delete the open message, you stay on the list. You can choose to open the next message in Settings.
+- Mail that opens by itself is no longer marked as read.
+- Delete is the first button and shows its word.
+- Ticking messages is easier: the area is bigger, and you can drag over several.
+- Letterdock asks before it deletes more than 100 messages. You can keep the flagged and pinned ones.
+
+### Fixed
+- Deleting a folder no longer deletes mail in it that you have not seen, or that could not be moved out first.
+- Empty Trash no longer deletes mail that came in after you pressed it, or that you had just taken out.
+- One change that the mail server refuses for a while no longer holds up all the others.
+- Folders that you create, rename or delete without a connection now end up right, also when you use a name again.
+- The preview line in the mail list no longer shows codes such as `&zwnj;` or `&rsquo;`. You see the real text of the mail, and old previews are repaired by themselves.
+- Two messages with the same ID are no longer mixed up.
+- On mail servers that cannot move mail directly, a message no longer shows up twice while it is being moved.
+- New mail is now announced on some mail servers where notifications never came.
+- One message that the server cannot give out no longer stops a search on the server.
+
 ## 0.7.0 - 2026-12-23
 <!-- hero: Finds emails it missed before, sends each email once, and repairs itself. -->
 ### New

@@ -79,6 +79,8 @@ export interface EngineOptions {
   prefetchPauseMs?: number;
   /** Test-only: wait after the start before older mail is counted for the Senders page (default 20000). */
   senderFillDelayMs?: number;
+  /** Test-only: wait after the start before the one-time repair of list snippets (default 5000). */
+  snippetRepairDelayMs?: number;
   /** Messages per batch when rules run on a folder (default 500). */
   rulesBatchSize?: number;
   /** What Windows says about the network when the engine starts (default: online). */
@@ -125,6 +127,8 @@ export interface Engine {
   threadsReady(): Promise<void>;
   /** Test hook: resolves when list snippets that showed code are rebuilt from stored bodies. */
   snippetRepairReady(): Promise<void>;
+  /** Test hook: start the one-time repair again (it does nothing when its markers say it is done). */
+  restartSnippetRepair(): void;
 }
 
 export function createEngine(opts: EngineOptions): Engine {
@@ -218,7 +222,7 @@ export function createEngine(opts: EngineOptions): Engine {
   actions.onSnoozeRestored = () => void snooze.recheck();
   const senders = new SendersService(ctx, actions, sessions, unsubscribe, jobs);
   const threadBackfill = new ThreadBackfill(ctx);
-  const snippetRepair = new SnippetRepair(ctx);
+  const snippetRepair = new SnippetRepair(ctx, () => sessions.readSnippetsAgain());
   ctx.hub.threadSource = {
     keysOf: (ids) => ctx.messages.threadKeysOf(ids),
     drain: () => ctx.messages.drainTouchedThreads(),
@@ -487,6 +491,7 @@ export function createEngine(opts: EngineOptions): Engine {
     },
     threadsReady: () => threadBackfill.whenDone(),
     snippetRepairReady: () => snippetRepair.whenDone(),
+    restartSnippetRepair: () => snippetRepair.start(),
     async handle(channel, payload) {
       const h = (handlers as Record<string, (r: unknown) => unknown>)[channel];
       const i = (internal as Record<string, (r: unknown) => unknown>)[channel];
@@ -545,7 +550,7 @@ export function createEngine(opts: EngineOptions): Engine {
       phase('pinMute', () => pinMute.start());
       phase('snooze', () => snooze.start());
       phase('threadBackfill', () => threadBackfill.start());
-      phase('snippetRepair', () => snippetRepair.start());
+      phase('snippetRepair', () => snippetRepair.start(opts.snippetRepairDelayMs ?? 5000));
       phase('senders', () => senders.start(opts.senderFillDelayMs));
       // One-time learning from the headers that are already stored (runs in small chunks).
       phase('contactsBackfill', () => {

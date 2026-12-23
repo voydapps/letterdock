@@ -39,7 +39,7 @@ export type FolderOutcome = 'done' | 'stalled';
 export interface FolderOpsHost {
   withRetry<T>(fn: () => Promise<T>): Promise<T>;
   /** The folder is going away: put mail back that is on its way into it, and let moves out of it remember the path. */
-  leaveFolder(folder: FolderRow): void;
+  leaveFolder(folder: FolderRow): FolderId | null;
   /** Keep this change for later: 'done' = go on with the others, 'stalled' = everything waits. */
   later(ops: readonly FolderOp[], err: AppError): FolderOutcome;
   /** `requireOk` of the action service: a `false` answer from imapflow becomes an error. */
@@ -324,14 +324,15 @@ export class FolderOps {
   }
 
   /** A folder that only exists here: forget it, its create and the moves into it. */
-  private cancelLocalNew(row: FolderRow): void {
+  private cancelLocalNew(row: FolderRow): FolderId | null {
     const accountId = row.account_id;
-    this.host.leaveFolder(row);
+    const mailTo = this.host.leaveFolder(row);
     const ops = this.queue
       .folderOps(accountId)
       .filter((o) => o.kind !== 'folderDelete' && 'folderId' in o.p && o.p.folderId === row.id);
     this.queue.removeMany(ops);
     this.removeLocal(row);
+    return mailTo;
   }
 
   /**
@@ -526,8 +527,9 @@ export class FolderOps {
     folderName: string,
     reason: 'exists' | 'gone' | 'refused' | 'notEmpty' | 'notChecked',
     resolvedName?: string,
+    mailTo: FolderId | null = null,
   ): void {
-    this.ctx.hub.emit({ type: 'folder:conflict', accountId, op, folderName, reason, resolvedName });
+    this.ctx.hub.emit({ type: 'folder:conflict', accountId, op, folderName, reason, resolvedName, ...(mailTo !== null ? { mailTo } : {}) });
   }
 
   /** Undo the local half of a change the server refused for good. */
@@ -537,12 +539,12 @@ export class FolderOps {
         const row = this.ctx.folders.row(op.p.folderId);
         this.errors.set(String(op.p.folderId), err);
         this.finish(op);
+        let mailTo: FolderId | null = null;
         if (row) {
-          for (const child of this.localChildren(accountId, row)) this.cancelLocalNew(child);
-          this.cancelLocalNew(row);
+          for (const r of [...this.localChildren(accountId, row), row]) mailTo = this.cancelLocalNew(r) ?? mailTo;
           this.changed(accountId);
         }
-        this.notify(accountId, 'create', leafOf(op.p.path, row?.delimiter ?? null), 'refused');
+        this.notify(accountId, 'create', leafOf(op.p.path, row?.delimiter ?? null), 'refused', undefined, mailTo);
         break;
       }
       case 'folderRename': {

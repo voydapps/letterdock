@@ -169,6 +169,7 @@ export class AccountSession {
 
   private aliveCheck = false;
   private backfillRunning = false;
+  private backfillAgain = false;
   private backfilled = new Map<FolderId, number>();
   private readonly prefetcher: Prefetcher;
   private readonly gaps: GapRunner;
@@ -1265,6 +1266,12 @@ export class AccountSession {
     return this.onHistoryLane(() => pruneToWindow(this.ctx, this.account.id, syncDays));
   }
 
+  /** Empty snippets came up later. Before the first sync there is nothing to do: the backfill runs after it. */
+  readSnippetsAgain(): void {
+    if (this.backfillRunning) this.backfillAgain = true;
+    else if (this.isReady() && !this.needBootstrap) void this.backfillSnippets();
+  }
+
   /**
    * Fill list snippets for rows synced before snippets existed. Runs on the lowest-priority lane in
    * small batches, so user actions and sync always go first. Bounded per folder and per session.
@@ -1291,11 +1298,16 @@ export class AccountSession {
         }
         if (this.stopped) return;
       }
+      this.ctx.messages.tidySnippetsToReadAgain();
     } catch (e) {
       // E.g. the engine is shutting down. The backfill is best effort.
       this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'snippet backfill failed');
     } finally {
       this.backfillRunning = false;
+    }
+    if (this.backfillAgain && !this.stopped) {
+      this.backfillAgain = false;
+      await this.backfillSnippets();
     }
   }
 

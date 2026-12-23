@@ -13,6 +13,7 @@ Made by voyd.
 - Send later, rules that sort mail for you, and offline reading. New mail downloads in the background
 - Never sends a message twice by itself, also after a broken connection. If it is not sure a message left, it tells you
 - Repairs a damaged mail database, and keeps small backups on your PC to help with that
+- Clean up a sender in one go, see who sends you the most, and undo it for 30 days
 - Snooze, one-click unsubscribe, quick replies and a command box
 - Notification buttons (Mark as read, Archive, Delete) and an unread number on the taskbar
 - Open and save `.eml` files (Letterdock appears in Windows Default apps for `.eml`; it never makes itself the default)

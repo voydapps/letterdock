@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// History, for a clean-up of one single message: "0 of 1 restored" is not how people say it.
+// What the History says after Undo. One single message: "0 of 1 restored" is not how people say it.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,7 +10,18 @@ import type { AppEvent } from '../../src/shared/ipc';
 let root: Root | undefined;
 let listeners: ((e: AppEvent) => void)[] = [];
 
-async function show(entry: object, answer: object = {}) {
+const refused = (count: number) =>
+  act(async () =>
+    listeners.forEach((l) =>
+      l({
+        type: 'undo:changed',
+        notBack: 0,
+        refused: [{ undoToken: 'cleanup:1', count, maybe: 0 }],
+      }),
+    ),
+  );
+
+async function show(entry: object, answer: object | (() => unknown) = {}) {
   listeners = [];
   const e = {
     id: 1,
@@ -27,7 +38,11 @@ async function show(entry: object, answer: object = {}) {
   };
   (window as unknown as { api: unknown }).api = {
     invoke: async (channel: string) =>
-      channel === 'cleanupLog.undo' ? answer : { items: [e], nextCursor: null },
+      channel === 'cleanupLog.undo'
+        ? typeof answer === 'function'
+          ? answer()
+          : answer
+        : { items: [e], nextCursor: null },
     on: (_: unknown, cb?: (e: AppEvent) => void) => {
       listeners.push(cb ?? (_ as (e: AppEvent) => void));
       return () => undefined;
@@ -75,17 +90,59 @@ describe('History with one message', () => {
       host.querySelector<HTMLButtonElement>('button[aria-label^="Undo"]')!.click(),
     );
     expect(host.querySelector('.snd-said')!.textContent).toBe('1 message restored.');
-    await act(async () =>
-      listeners.forEach((l) =>
-        l({
-          type: 'undo:changed',
-          notBack: 0,
-          refused: [{ undoToken: 'cleanup:1', count: 1, maybe: 0 }],
-        }),
-      ),
-    );
+    await refused(1);
     expect(host.querySelector('.snd-said')!.textContent).toBe(
       'The message was not restored. It is still in Trash.',
     );
+  });
+});
+
+describe('Undo in the History, and what the server says later', () => {
+  const button = (host: HTMLElement) =>
+    host.querySelector<HTMLButtonElement>('button[aria-label^="Undo"]')!;
+  const said = (host: HTMLElement) => host.querySelector('.snd-said')?.textContent;
+  const all = { asked: 450, restored: 450, gone: 0, later: 0, unsure: 0 };
+  const stay = (n: number) => `${n} messages could not be put back. They are still in Trash.`;
+
+  it('pressed twice while it runs: one call, the focus stays, and the refusal is still said', async () => {
+    let answer!: (r: object) => void;
+    let calls = 0;
+    const host = await show({ count: 450 }, () => {
+      calls++;
+      return new Promise((r) => (answer = r));
+    });
+    const b = button(host);
+    b.focus();
+    await act(async () => b.click());
+    expect(b.getAttribute('aria-disabled')).toBe('true');
+    expect(document.activeElement).toBe(b);
+    await refused(200);
+    await act(async () => b.click());
+    expect(calls).toBe(1);
+    await act(async () => answer(all));
+    expect(said(host)).toBe(stay(200));
+    expect(b.getAttribute('aria-disabled')).toBeNull();
+  });
+
+  it('a press that the engine does not take changes nothing of what is said; the next one does', async () => {
+    let n = 0;
+    const host = await show({ count: 450 }, async () => {
+      if (++n === 2) throw { code: 'INVALID_INPUT', message: 'This is being undone already.' };
+      return all;
+    });
+    await act(async () => button(host).click());
+    await refused(200);
+    expect(said(host)).toBe(stay(200));
+    await act(async () => button(host).click());
+    expect(said(host)).toBe(stay(200));
+    await act(async () => button(host).click());
+    expect([n, said(host)]).toEqual([3, '450 messages restored.']);
+  });
+
+  it('never says more messages than the entry has', async () => {
+    const host = await show({ count: 450 }, all);
+    await act(async () => button(host).click());
+    await refused(1350);
+    expect(said(host)).toBe(stay(450));
   });
 });

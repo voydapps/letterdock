@@ -9,7 +9,7 @@ import { AccountService } from './accounts/accountService';
 import { EventHub, type EngineContext, type SecretsClient } from './context';
 import type { Db } from './db/connection';
 import { DISK_FULL_TEXT, isDiskFull, noteDbError } from './db/dbErrors';
-import { DB_FILE, openMailDatabase } from './db/open';
+import { DB_FILE, openMailDatabase, repairToldTo } from './db/open';
 import { Housekeeping } from './housekeeping';
 import { AppException } from '../shared/errors';
 import { AccountRepo } from './db/repos/accountRepo';
@@ -72,6 +72,8 @@ export interface EngineOptions {
   prefetchStartDelayMs?: number;
   /** Test-only: pause between two background downloads of one account (default 250). */
   prefetchGapMs?: number;
+  /** Test-only: wait before the check for missing mail starts (default 15000). */
+  gapCheckDelayMs?: number;
   /** Test-only: pause of an account after a server rate-limit answer (default 10 minutes). */
   prefetchPauseMs?: number;
   /** Test-only: wait after the start before older mail is counted for the Senders page (default 20000). */
@@ -156,6 +158,7 @@ export function createEngine(opts: EngineOptions): Engine {
     prefetchStartDelayMs: opts.prefetchStartDelayMs,
     prefetchGapMs: opts.prefetchGapMs,
     prefetchPauseMs: opts.prefetchPauseMs,
+    gapCheckDelayMs: opts.gapCheckDelayMs,
     rulesBatchSize: opts.rulesBatchSize,
     connTimings: opts.connTimings,
     recentMoves: new Map(),
@@ -182,7 +185,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const lightUndo = new LightUndo(() => ctx.now());
   const snooze = new SnoozeService(ctx, actions, lightUndo);
   const pinMute = new PinMuteService(ctx, actions, lightUndo);
-  const unsubscribe = new UnsubscribeService(ctx, messages, compose, actions);
+  const unsubscribe = new UnsubscribeService(ctx, messages, compose);
   ctx.light = {
     async onNewMail(folder, res) {
       if (res.kind === 'initial') pinMute.markAgain(res.added);
@@ -206,6 +209,7 @@ export function createEngine(opts: EngineOptions): Engine {
     dbFile: opts.db ? null : join(opts.dataDir, DB_FILE),
     nativeBinding: opts.nativeBinding,
   });
+  ctx.onAccountRemoving = (id) => housekeeping.accountRemoving(id);
   ctx.onAccountRemoved = () => housekeeping.accountRemoved();
   const jobs = new Jobs(ctx);
   const selection = new SelectionService(ctx, actions, search, jobs);
@@ -261,8 +265,8 @@ export function createEngine(opts: EngineOptions): Engine {
         : senders.hasToken(r.undoToken)
           ? senders.undoToken(r.undoToken)
           : actions.undo(r.undoToken),
-    'messages.countFromSender': (r) => unsubscribe.countFromSender(senders.idsFromSender(r.accountId, r.address)),
-    'messages.trashFromSender': (r) => unsubscribe.trashFromSender(r.accountId, senders.idsFromSender(r.accountId, r.address)),
+    'messages.countFromSender': (r) => senders.countFromSender(r.accountId, r.address),
+    'messages.trashFromSender': (r) => senders.trashFromSender(r.accountId, r.address),
     'senders.list': (r) => senders.list(r),
     'senders.unsubscribeInfo': (r) => senders.unsubscribeInfo(r.addresses, r.accountIds),
     'cleanup.preview': (r) => senders.preview(r),
@@ -275,8 +279,8 @@ export function createEngine(opts: EngineOptions): Engine {
     'cleanupLog.list': (r) => senders.log.list(r),
     'cleanupLog.items': (r) => senders.log.items(r.id),
     'cleanupLog.undo': async (r) => {
-      const { restored, gone, later } = await senders.log.undo(r.id);
-      return { restored, gone, later };
+      const { asked, restored, gone, later, unsure } = await senders.log.undo(r.id);
+      return { asked, restored, gone, later, unsure };
     },
     'unsubscribe.info': (r) => unsubscribe.info(r.messageId),
     'unsubscribe.forgetHistory': () => unsubscribe.forgetHistory(),
@@ -549,6 +553,7 @@ export function createEngine(opts: EngineOptions): Engine {
         );
       });
       phase('housekeeping', () => housekeeping.start());
+      if ('repaired' in opened && opened.repaired) repairToldTo(db);
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');
     },

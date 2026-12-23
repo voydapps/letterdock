@@ -13,6 +13,14 @@ export function rowKey(r: Pick<MessageRow, 'account_id' | 'message_id' | 'date_m
   });
 }
 
+/**
+ * The same mail in several folders of a Gmail account: Message-ID, date and size are equal. The Message-ID alone is
+ * not enough: a copy from a mailing list and a direct copy have the same one, and they are two messages.
+ */
+export function copyKey(r: { account_id: string; message_id: string; date_ms: number; size: number | null }): string {
+  return `${r.account_id}\n${r.message_id}\n${r.date_ms}\n${r.size ?? ''}`;
+}
+
 /** The rows of remembered messages that are still the same mail (undo of snooze, pin and mute). */
 export function stillSame(ctx: EngineContext, items: readonly { id: number; key: string }[]): MessageRow[] {
   const out: MessageRow[] = [];

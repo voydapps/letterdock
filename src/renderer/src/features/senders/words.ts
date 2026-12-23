@@ -4,7 +4,6 @@ import type {
   SenderChoiceMode,
   SenderChoiceValue,
   SenderPeriod,
-  SenderRow,
 } from '../../../../shared/ipc';
 
 export const num = (n: number) => n.toLocaleString('en-US');
@@ -66,15 +65,4 @@ export function alsoWords(key: ChoiceKey): string {
   if (key === 'newest') return 'only their newest mail will stay';
   if (key === 'none') return 'the choice for new mail is removed';
   return `new mail from them will go to Trash after ${key} days`;
-}
-
-/**
- * How many of this sender's messages can move, for the period of the page. `toCleanInPeriod` comes
- * from the engine; without it only "All" is known (`toClean` is all mail). Null: not known.
- */
-export function movableOf(
-  row: SenderRow & { toCleanInPeriod?: number },
-  period: SenderPeriod,
-): number | null {
-  return row.toCleanInPeriod ?? (period === 'all' ? row.toClean : null);
 }

@@ -62,12 +62,11 @@ export function HistoryTab() {
       // The same step must not be undone again by Ctrl+Z or the toast.
       useUndo.getState().drop(`cleanup:${e.id}`);
       // Totals of this entry, so the line agrees with the row after a second Undo.
-      const res = r as typeof r & { unsure?: number };
       const words = restoreWords({
-        ...res,
+        ...r,
         asked: e.count,
-        restored: e.restored + res.restored,
-        gone: e.gone + res.gone,
+        restored: e.restored + r.restored,
+        gone: e.gone + r.gone,
       });
       setSaid((s) => ({ ...s, [e.id]: words }));
       undone.current = e.id;

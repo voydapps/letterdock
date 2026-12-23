@@ -398,7 +398,7 @@ describe('permanent delete on Gmail', () => {
     // The fake server cannot be told apart from Gmail by its host: mark the account as Gmail.
     c.h.engine.ctx.db.prepare("UPDATE account SET provider = 'gmail' WHERE id = ?").run(c.acc.id);
     const lunch = c.h.inboxMessages(c.acc.id).find((m) => m.subject === 'Lunch?')!;
-    const viaTrash = vi.spyOn(c.h.engine.actions as unknown as { gmailToTrash: () => unknown }, 'gmailToTrash');
+    const moves = vi.spyOn(c.h.engine.actions.queue, 'addMove');
     const res = (await c.h.engine.handle('messages.apply', {
       messageIds: [lunch.id],
       action: { type: 'deletePermanent' },
@@ -406,7 +406,7 @@ describe('permanent delete on Gmail', () => {
     })) as ApplyActionRes;
     expect(res.permanent).toBe(true);
     await c.h.engine.actions.drain();
-    expect(viaTrash).toHaveBeenCalledTimes(1);
+    expect(moves).toHaveBeenCalledTimes(1); // to Trash first, then deleted there
     await waitFor('gone from the Inbox on the server', () => subjectsOn(c.server, 'INBOX').length === 2);
     await waitFor('queue empty', () => pendingKinds(c.h).length === 0);
     // Not left in Trash either.

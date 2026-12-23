@@ -135,6 +135,56 @@ describe('one growing toast', () => {
     await t.tick(60_000);
     expect(t.text()).toBe('21 of 23 restored.');
   });
+
+  it('says what the server did not tell yet, and Ctrl+Z takes back the rest later', async () => {
+    const t = await setup();
+    await t.push('a-8');
+    answer = async () => ({ restored: [1, 2, 3, 4], asked: 8, gone: 1, later: 2, unsure: 1 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe(
+      '4 of 8 restored. 1 is no longer in Trash. 2 can be restored when you are online. 1 could not be checked yet.',
+    );
+    answer = async () => ({ restored: [5, 6, 7], asked: 3, gone: 0, later: 0, unsure: 0 });
+    await act(async () => t.undo.undoLast());
+    expect(calls).toEqual(['a-8', 'a-8']);
+    expect(t.text()).toBe('3 messages restored.');
+    await act(async () => t.undo.undoLast());
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each([
+    [1, '1 is no longer where it was moved to.'],
+    [2, '2 are no longer where they were moved to.'],
+  ])('mail that was archived (%i gone)', async (gone, words) => {
+    const t = await setup();
+    await t.push('a-5', 'archive');
+    answer = async () => ({
+      restored: Array.from({ length: 5 - gone }, (_, i) => i),
+      asked: 5,
+      gone,
+      later: 0,
+      unsure: 0,
+    });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe(`${5 - gone} of 5 restored. ${words}`);
+  });
+
+  it('an undo that failed for now can be tried again; one that is over cannot', async () => {
+    const t = await setup();
+    await t.push('a-2', 'archive');
+    answer = async () => {
+      throw { code: 'HOST_UNREACHABLE', message: 'Not now.', retryable: true };
+    };
+    await act(async () => t.undo.undoLast());
+    expect(t.undo.useUndo.getState().steps).toMatchObject([{ tokens: ['a-2'], count: 2 }]);
+    answer = async () => {
+      throw { code: 'NOT_FOUND', message: 'gone', retryable: false };
+    };
+    await act(async () => t.undo.undoLast());
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
+  });
 });
 
 describe('Ctrl+Z', () => {

@@ -108,6 +108,7 @@ export const countMessages = (n: number) => `${n.toLocaleString('en-US')} ${word
 
 /**
  * What an Undo brought back, saying only what is known. `unsure`: the server did not confirm yet.
+ * `notTrash`: the mail was moved to another folder than Trash (or to several).
  */
 export function restoreWords(r: {
   asked: number;
@@ -115,13 +116,19 @@ export function restoreWords(r: {
   gone?: number;
   later?: number;
   unsure?: number;
+  notTrash?: boolean;
 }): string {
   const n = (v: number) => v.toLocaleString('en-US');
   if (r.restored >= r.asked && !r.later && !r.unsure)
     return `${countMessages(r.restored)} restored.`;
+  const place = !r.notTrash
+    ? 'in Trash'
+    : r.gone === 1
+      ? 'where it was moved to'
+      : 'where they were moved to';
   return [
     `${n(r.restored)} of ${n(r.asked)} restored.`,
-    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer in Trash.` : '',
+    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer ${place}.` : '',
     r.later ? `${n(r.later)} can be restored when you are online.` : '',
     r.unsure ? `${n(r.unsure)} could not be checked yet.` : '',
   ]
@@ -202,24 +209,56 @@ function queued<T>(fn: () => Promise<T>): Promise<T> {
 interface Outcome {
   restored: number;
   failed: number;
+  /** Of `failed`, as far as the engine said it. */
+  gone: number;
+  later: number;
+  unsure: number;
+  /** Where the mail was taken from, when all steps say the same. */
+  kinds: Set<StepKind>;
+  /** What can be undone again: the server did not say yet where that mail is. */
+  again: UndoStep[];
   error: { code: string; message: string } | null;
 }
 
 /** Send the tokens of these steps back, newest first. Toasts of other kinds lose their Undo button. */
 async function takeBack(steps: UndoStep[]): Promise<Outcome> {
-  const out: Outcome = { restored: 0, failed: 0, error: null };
+  const out: Outcome = {
+    restored: 0,
+    failed: 0,
+    gone: 0,
+    later: 0,
+    unsure: 0,
+    kinds: new Set(),
+    again: [],
+    error: null,
+  };
   for (const step of [...steps].reverse()) {
     dropToastsFor(step.tokens);
+    out.kinds.add(step.kind);
     let restored = 0;
+    let open = 0;
+    const tokens: string[] = [];
     for (const token of [...step.tokens].reverse()) {
       try {
-        restored += (await call('messages.undo', { undoToken: token })).restored.length;
+        const r = await call('messages.undo', { undoToken: token });
+        restored += r.restored.length;
+        out.gone += r.gone ?? 0;
+        out.later += r.later ?? 0;
+        out.unsure += r.unsure ?? 0;
+        const rest = (r.later ?? 0) + (r.unsure ?? 0);
+        if (rest === 0) continue;
+        tokens.unshift(token);
+        open += rest;
       } catch (e) {
         const err = asAppError(e);
         out.error = { code: err.code, message: err.message };
+        if (err.retryable) tokens.unshift(token);
       }
     }
     out.restored += restored;
+    if (step.kind !== 'other' && tokens.length > 0) {
+      out.again.push({ ...step, tokens, count: open || Math.max(1, step.count - restored) });
+    }
     // Snooze, pin and mute count rows in other ways: only an error counts against them.
     if (step.kind !== 'other') out.failed += Math.max(0, step.count - restored);
     else if (restored === 0) out.failed += step.count;
@@ -233,6 +272,14 @@ function dropToastsFor(tokens: string[]): void {
   }));
 }
 
+/** Steps that the same Undo can finish later go back to their place (Ctrl+Z takes them again). */
+function keepForLater(o: Outcome): void {
+  if (o.again.length === 0) return;
+  useUndo.setState((s) => ({
+    steps: [...s.steps, ...o.again].sort((a, b) => a.seq - b.seq).slice(-UNDO_MAX_STEPS),
+  }));
+}
+
 /** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */
 function resultOf(o: Outcome): UndoResult | null {
   if (o.restored === 0) {
@@ -243,7 +290,14 @@ function resultOf(o: Outcome): UndoResult | null {
   }
   if (o.failed > 0) {
     return {
-      text: restoreWords({ asked: o.restored + o.failed, restored: o.restored }),
+      text: restoreWords({
+        asked: o.restored + o.failed,
+        restored: o.restored,
+        gone: o.gone,
+        later: o.later,
+        unsure: o.unsure,
+        notTrash: !(o.kinds.size === 1 && o.kinds.has('delete')),
+      }),
       partial: true,
     };
   }
@@ -271,7 +325,9 @@ export function undoShown(): Promise<void> {
     announce: '',
   });
   return queued(async () => {
-    const result = ownWords(resultOf(await takeBack(steps)), steps);
+    const out = await takeBack(steps);
+    keepForLater(out);
+    const result = ownWords(resultOf(out), steps);
     // A new action in the meantime owns the toast again.
     if (result && useUndo.getState().shown.length === 0) showResult(result);
     void useList.getState().refresh();
@@ -297,7 +353,9 @@ function undoStep(step: UndoStep): Promise<void> {
   const shown = before.shown.filter((x) => x !== step.seq);
   useUndo.setState({ steps: before.steps.filter((x) => x.seq !== step.seq), shown, note: null });
   return queued(async () => {
-    const result = ownWords(resultOf(await takeBack([step])), [step]);
+    const out = await takeBack([step]);
+    keepForLater(out);
+    const result = ownWords(resultOf(out), [step]);
     if (result) {
       const cur = useUndo.getState();
       const rest = summarize(cur.steps, cur.shown);

@@ -8,9 +8,11 @@ import { dirname, join } from 'node:path';
 import { ImapFlow } from 'imapflow';
 import hoodiecrow, {
   type CommandHandler,
+  type HoodiecrowConnection,
   type HoodiecrowMailbox,
   type HoodiecrowServer,
 } from 'hoodiecrow-imap';
+import { reportSource, step } from './stuckReport';
 
 export const TEST_USER = 'testuser';
 export const TEST_PASSWORD = 'testpass';
@@ -35,7 +37,7 @@ export interface FakeImapOptions {
   /** Hoodiecrow plugins; defaults to a typical modern server (IDLE, CONDSTORE, MOVE, ...). */
   plugins?: string[];
   inbox?: SeedMessage[];
-  /** Extra seed messages per folder path (the folder must exist in the default layout). */
+  /** Seed messages per folder path. A name that is not in the default layout is a folder of the user. */
   folders?: Record<string, SeedMessage[]>;
   /** Adds a top-level "All Mail" folder with the \All special use (Gmail-like layout). */
   gmailLayout?: boolean;
@@ -187,6 +189,7 @@ function buildStorage(o: FakeImapOptions): Record<string, unknown> {
     Archive: f('\\Archive', extra['Archive']),
     Projects: f(null, extra['Projects']),
   };
+  for (const [name, list] of Object.entries(extra)) if (!all[name] && name !== 'All Mail') all[name] = f(null, list);
   for (const name of o.omitFolders ?? []) delete all[name];
   return {
     INBOX: seed(o.inbox),
@@ -221,6 +224,13 @@ export interface FakeImapServer {
   dropConnections(): void;
   /** Cut the connection when one of these commands arrives (until `allowCommands()`). */
   dropOnCommands(commands: string[]): void;
+  /**
+   * The server does the work of the next `times` uses of these commands, but the connection breaks before
+   * the client gets an answer.
+   */
+  loseAnswers(commands: string[], times?: number): void;
+  /** UID MOVE says OK, but this message of the mailbox stays where it is. */
+  keepOnMove(path: string, uid: number): void;
   /** Make the server answer these commands (e.g. "UID MOVE") with NO until `allowCommands()`. */
   rejectCommands(commands: string[], text?: string): void;
   /**
@@ -252,6 +262,44 @@ export interface FakeImapServer {
   loginCount(): number;
   connectionCount(): number;
   close(): Promise<void>;
+}
+
+/** The last lines of every connection, for the report of a test that hangs. */
+function wireLog(server: HoodiecrowServer): () => string {
+  const KEEP = 150;
+  const start = Date.now();
+  const names = new WeakMap<HoodiecrowConnection, string>();
+  // Only kept here; made into text when a report is asked for.
+  const lines: { at: number; name: string; dir: '>' | '<'; l: { tag?: string; command?: string; attributes?: unknown } }[] = [];
+  let conns = 0;
+  const note = (c: HoodiecrowConnection, dir: '>' | '<', l: (typeof lines)[number]['l']) => {
+    let name = names.get(c);
+    if (!name) names.set(c, (name = `c${++conns}`));
+    lines.push({ at: Date.now() - start, name, dir, l });
+    if (lines.length > KEEP) lines.shift();
+  };
+  const values = (a: unknown): string =>
+    Array.isArray(a) ? a.map(values).join(' ') : String((a as { value?: unknown } | null)?.value ?? (typeof a === 'object' ? '' : a)).slice(0, 60);
+  const text = ({ at, name, dir, l }: (typeof lines)[number]) => {
+    // (No arguments of a login, and no text of a mail.)
+    const rest = l.attributes && !/^(AUTH|LOGIN)/i.test(l.command ?? '') ? values(l.attributes) : '';
+    return `  ${String(at).padStart(6)} ${name} ${dir} ${l.tag} ${l.command ?? ''} ${rest}`.slice(0, 220);
+  };
+  server.commandChecks.push((c, parsed) => {
+    note(c, '>', parsed);
+    return undefined;
+  });
+  server.outputHandlers.push((c, response) => {
+    const r = response as { tag?: string; command?: string; attributes?: unknown };
+    if (r.tag === '*' && /^(OK|FLAGS|LIST|CAPABILITY)$/.test(r.command ?? '')) return; // the same every time
+    note(c, '<', r);
+  });
+  return () => {
+    const boxes = Object.entries(server.folderCache)
+      .filter(([, m]) => m.messages?.length)
+      .map(([path, m]) => `  ${path}: ${m.messages.map((x) => `${x.uid} ${/^Message-ID:\s*(\S+)/im.exec(String(x.raw))?.[1] ?? '-'}`).join(', ')}`);
+    return ['IMAP server, mail:', ...boxes, `IMAP server, last ${lines.length} lines of ${server.connections.size} open connections:`, ...lines.map(text)].join('\n');
+  };
 }
 
 export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeImapServer> {
@@ -288,6 +336,7 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     });
   }
 
+  const forget = reportSource(wireLog(server));
   const originals = new Map<string, CommandHandler | false>();
 
   const mailbox = (path: string): HoodiecrowMailbox => {
@@ -306,11 +355,11 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
       tls: { ca: CA_PEM },
     });
     c.on('error', () => undefined);
-    await c.connect();
+    await step('other mail client: connect', c.connect());
     try {
-      return await fn(c);
+      return await step('other mail client: work', fn(c));
     } finally {
-      await c.logout().catch(() => c.close());
+      await step('other mail client: logout', c.logout().catch(() => c.close()));
     }
   };
 
@@ -438,6 +487,35 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
         });
       }
     },
+    keepOnMove(path, uid) {
+      const original = server.getCommandHandler('UID MOVE');
+      originals.set('UID MOVE', original);
+      server.setCommandHandler('UID MOVE', (conn, parsed, data, callback) => {
+        if (!original) return callback();
+        const m = mailbox(path);
+        const kept = m.messages.find((x) => x.uid === uid);
+        if (kept) m.messages.splice(m.messages.indexOf(kept), 1);
+        original(conn, parsed, data, () => {
+          if (kept) m.messages.splice(m.messages.filter((x) => x.uid < uid).length, 0, kept);
+          callback();
+        });
+      });
+    },
+    loseAnswers(commands, times = 1) {
+      let left = times;
+      for (const name of commands) {
+        const key = name.toUpperCase();
+        if (!originals.has(key)) originals.set(key, server.getCommandHandler(key));
+        const original = originals.get(key);
+        server.setCommandHandler(key, (conn, parsed, data, callback) => {
+          if (!original) return callback();
+          if (left <= 0) return original(conn, parsed, data, callback);
+          left--;
+          conn.send = () => undefined;
+          original(conn, parsed, data, () => conn.socket?.destroy());
+        });
+      }
+    },
     allowCommands() {
       for (const [key, handler] of originals) {
         if (handler) server.setCommandHandler(key, handler);
@@ -452,6 +530,9 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     },
     loginCount: () => logins,
     connectionCount: () => server.connections.size,
-    close: () => new Promise<void>((res) => server.close(() => res())),
+    close: () => {
+      forget();
+      return step('IMAP server: close', new Promise<void>((res) => server.close(() => res())));
+    },
   };
 }

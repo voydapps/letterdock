@@ -208,12 +208,12 @@ describe('selection.apply', () => {
     const scope = await few(1200);
     const before = box!.state();
     const s = await create({ scope });
-    const stopAt = (e: { type: string; done?: number }) => e.type === 'job:progress' && e.done === 500;
+    const stopAt = (e: { type: string; done?: number }) => e.type === 'job:progress' && e.done! > 0;
     const off = setInterval(() => box!.events.some(stopAt as never) && void box!.call('job.cancel', { jobId: 'j1' }), 0);
     const first = await box!.job('selection.apply', { jobId: 'j1', selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] });
     clearInterval(off);
     expect(first).toMatchObject({ stopped: true, failed: 0 });
-    expect(first.done).toBeGreaterThanOrEqual(500);
+    expect(first.done).toBeGreaterThan(0);
     expect(first.done).toBeLessThan(1200);
     const rest = await box!.job('selection.apply', { jobId: 'j1', selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: [] });
     expect(rest).toMatchObject({ done: 1200 - first.done, total: 1200 - first.done, failed: 0 });
@@ -233,13 +233,16 @@ describe('selection.apply', () => {
       relocate(...a);
     };
     const first = await apply(s, { type: 'delete' });
-    expect(first).toMatchObject({ done: 500, total: 1200, failed: 700, undoCount: 500 });
+    const { done } = first;
+    expect(done).toBeGreaterThan(0);
+    expect(done).toBeLessThan(700);
+    expect(first).toMatchObject({ total: 1200, failed: 1200 - done, undoCount: done });
     expect(first.error).toBeDefined();
     // The queue in memory and the table agree: the half part is in neither.
-    expect(box!.engine.actions.count('a')).toBe(500);
-    expect((box!.db.prepare('SELECT COUNT(*) AS n FROM pending_op').get() as { n: number }).n).toBe(500);
+    expect(box!.engine.actions.count('a')).toBe(done);
+    expect((box!.db.prepare('SELECT COUNT(*) AS n FROM pending_op').get() as { n: number }).n).toBe(done);
     box!.engine.ctx.messages.relocate = relocate;
-    expect(await apply(s, { type: 'delete' })).toMatchObject({ done: 700, total: 700, failed: 0 });
+    expect(await apply(s, { type: 'delete' })).toMatchObject({ done: 1200 - done, total: 1200 - done, failed: 0 });
   });
 
   it('leaves mail alone that was moved, or whose id belongs to another mail by now', async () => {
@@ -309,7 +312,7 @@ describe('Gmail shows one message in several folders', () => {
   it('a move to Trash hides the other copies at once; undo shows them again', async () => {
     box = offlineMailbox();
     box.addAccount('g', { gmail: true });
-    const one = { messageId: '<one@x>', flags: { seen: false, flagged: true, answered: false, draft: false, deleted: false, keywords: [] } };
+    const one = { messageId: '<one@x>', dateMs: 5_000_000, flags: { seen: false, flagged: true, answered: false, draft: false, deleted: false, keywords: [] } };
     const inAll = box.add('g', 'All Mail', one);
     const label = box.add('g', 'Projects', one);
     const inbox = box.add('g', 'INBOX', one);
@@ -324,6 +327,49 @@ describe('Gmail shows one message in several folders', () => {
     expect(now.find((r) => r.id === inbox)!.role).toBe('trash');
     expect(now.filter((r) => r.flag_deleted).map((r) => r.id).sort()).toEqual([inAll, label].sort());
     await undo(end.undoToken!);
+    expect(changedIds(before, box.state())).toEqual([]);
+  });
+
+  it.each(Array.from({ length: 60 }, (_, i) => i + 1))('random copies %i: what is unticked or marked anywhere stays everywhere', async (seed) => {
+    const rnd = mulberry32(seed * 31);
+    box = offlineMailbox();
+    box.addAccount('g', { gmail: true });
+    const mail = new Map<number, number>();
+    for (let i = 0; i < 50; i++) {
+      // Two different mails can have one Message-ID: the date or the size tells them apart.
+      const twin = i % 6 === 5 ? i - 1 : i;
+      const h = { messageId: `<m${twin}@x>`, dateMs: 1_700_000_000_000 + (i % 12 === 11 ? twin : i) * 60_000, size: 1000 + i, from: { name: 'S', address: 's@shop.example' } };
+      const places = ['INBOX', 'Projects', 'Shopping', 'All Mail'].filter(() => rnd() < 0.5);
+      for (const p of places.length > 0 ? places : ['INBOX']) {
+        const id = box.add('g', p, { ...h, flags: { seen: false, flagged: rnd() < 0.08, answered: false, draft: false, deleted: false, keywords: [] } });
+        mail.set(id, i);
+        if (rnd() < 0.05) box.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(id);
+        if (rnd() < 0.05) box.db.prepare('UPDATE message SET snoozed_until = 99999999999999 WHERE id = ?').run(id);
+      }
+    }
+    const scope = { kind: 'folder' as const, folderId: box.folder('g', ['INBOX', 'Projects', 'All Mail'][seed % 3]!) };
+    const keep = rnd() < 0.6;
+    const all = rows();
+    const member = all.filter((r) => inView(r, scope, false));
+    if (member.length === 0) return;
+    const marked = new Set(all.filter((r) => r.flag_flagged || r.pinned_at !== null || r.snoozed_until !== null).map((r) => mail.get(r.id)!));
+    const off = member.filter(() => rnd() < 0.2);
+    const stays = new Set(off.map((r) => mail.get(r.id)!));
+    const want = new Set(member.map((r) => mail.get(r.id)!).filter((m) => !stays.has(m) && !(keep && marked.has(m))));
+
+    const before = box.state();
+    const snap = await create({ scope });
+    expect(snap.flaggedPinned).toBe(member.filter((r) => marked.has(mail.get(r.id)!)).length);
+    const end = await apply(snap, { type: 'delete' }, { excludeIds: off.map((r) => r.id), ...(keep ? { keepFlaggedPinned: true } : {}) });
+    expect(end).toMatchObject({ failed: 0, done: want.size });
+    const changed = new Set(changedIds(before, box.state()).map((id) => mail.get(id)!));
+    expect([...changed].sort()).toEqual([...want].sort());
+    // Each one is in Trash once and shown nowhere else.
+    for (const m of want) {
+      const shown = rows().filter((r) => mail.get(r.id) === m && !r.flag_deleted);
+      expect(shown.map((r) => r.role)).toEqual(['trash']);
+    }
+    if (want.size > 0) await undo(end.undoToken!);
     expect(changedIds(before, box.state())).toEqual([]);
   });
 

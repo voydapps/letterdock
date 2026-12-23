@@ -137,7 +137,7 @@ export function fakeSenders(d: FakeSendersDeps) {
   function entryOf(kind: 'clean' | 'auto', address: string, senders: number, mails: Mail[], choice?: SenderChoice): Entry {
     return {
       id: logId++, ts: Date.now(), kind, address, name: nameOf(address), senders, mode: choice?.mode ?? null, days: choice?.days ?? null,
-      count: mails.length, restored: 0, gone: 0, undone: false,
+      count: mails.length, restored: 0, gone: 0, unsure: 0, asked: 0, undone: false,
       items: mails.map((m) => ({ id: m.id, folderId: m.folderId, subject: m.subject, back: false })),
     };
   }
@@ -200,12 +200,19 @@ export function fakeSenders(d: FakeSendersDeps) {
     told();
   }
 
-  function undoEntry(e: Entry): { restored: number; gone: number; later: number; unsure?: number; ids: number[] } {
+  function undoEntry(e: Entry): { asked: number; restored: number; gone: number; later: number; unsure: number; ids: number[] } {
     const back: { m: Mail; folderId: number }[] = [];
     let gone = 0;
+    let later = 0;
     let unsure = 0;
     const waiting = e.items.filter((x) => !x.back);
+    // `state=offline`: the first undo cannot look up every third message; "Undo" again finds them.
+    const offline = state === 'offline' && e.unsure === 0;
     for (const [at, i] of waiting.entries()) {
+      if (offline && at % 3 === 0) {
+        later++;
+        continue;
+      }
       if (halfUndo && at >= Math.ceil(waiting.length / 2)) {
         if (halfUndo === 'unsure') unsure++;
         else {
@@ -224,10 +231,12 @@ export function fakeSenders(d: FakeSendersDeps) {
     moveTo(back);
     e.restored += back.length;
     e.gone += gone;
-    e.undone = unsure === 0 && (!halfUndo || gone === 0);
+    e.unsure = later + unsure;
+    e.undone = e.unsure === 0;
+    e.asked = e.restored + e.gone + e.unsure;
     halfUndo = null;
     told();
-    return { restored: back.length, gone, later: 0, ...(unsure ? { unsure } : {}), ids: back.map((b) => b.m.id) };
+    return { asked: back.length + gone + later + unsure, restored: back.length, gone, later, unsure, ids: back.map((b) => b.m.id) };
   }
 
   /** A choice moved mail of this sender (as if it just arrived). */
@@ -268,7 +277,7 @@ export function fakeSenders(d: FakeSendersDeps) {
       by.set(a, [...(by.get(a) ?? []), m]);
     }
     if (r.chip === 'withChoice') for (const a of choices.keys()) if (!by.has(a)) by.set(a, []);
-    let rows = [...by].map(([address, l]): SenderRow & { toCleanInPeriod: number } => ({
+    let rows = [...by].map(([address, l]): SenderRow => ({
       address,
       name: nameOf(address) ?? choices.get(address)?.name ?? null,
       mail: l.length,
@@ -410,14 +419,14 @@ export function fakeSenders(d: FakeSendersDeps) {
     undo(token: string): Promise<unknown> | undefined {
       const e = log.find((x) => `cleanup:${x.id}` === token);
       if (!e) return token.startsWith('cleanup:') ? no('NOT_FOUND', 'Too late to undo.') : undefined;
-      const { ids } = undoEntry(e);
+      const { ids, asked, gone, later, unsure } = undoEntry(e);
       for (const [a, c] of e.before ?? []) {
         if (c) choices.set(a, c);
         else choices.delete(a);
       }
       delete e.before;
       told();
-      return wait({ restored: ids }, 200);
+      return wait({ restored: ids, asked, gone, later, unsure }, 200);
     },
     /** The user moved these to Trash. */
     deleted(mails: Mail[]): void {

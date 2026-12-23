@@ -9,6 +9,7 @@
 import type { AppError } from '../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/connection';
+import type { Mark } from '../imap/moveMails';
 
 export type FlagColumn = 'flag_seen' | 'flag_flagged';
 
@@ -26,18 +27,38 @@ export interface FlagPayload {
   prev: boolean;
 }
 
-/** Move one message. `origUid`/`srcFolderId` describe where it is on the SERVER. */
+/**
+ * Move one message. The life of a move:
+ *   waiting : nothing was sent. A new wish for the same mail replaces it, an undo cancels it.
+ *   running : `inFlight`. Everybody waits until it is over and looks again.
+ *   sent    : `sent` is written right before the command goes out. The server may have done it (the connection
+ *             broke, the app crashed). It is never cancelled: what the user wants next is a second move behind it
+ *             (`after`), and the first one, when its result is known, tells the second where the mail is.
+ * It ends only with what the server says: moved, still there, or gone (imap/moveMails.ts).
+ */
 export interface MovePayload {
   msgId: number;
   mid: string | null;
   key?: string;
   srcFolderId: number;
   destFolderId: number;
-  origUid: number;
-  /** UIDVALIDITY of the source folder when the op was queued. */
+  /** Uid in the source folder on the SERVER. Null: not known (see `after`), the mail is looked for. */
+  origUid: number | null;
+  /** UIDVALIDITY of the source folder that `origUid` belongs to. */
   srcUv: number | null;
-  /** Set when the source folder was deleted on this PC after the move was queued: its server path. */
+  /** The move in front of this one (`pending_op.id`): the mail is where that one leaves it. */
+  after?: number;
+  /** The numbers of the target folder right before the command went out. */
+  sent?: Mark;
+  /** Date and size: with the Message-ID they tell this mail from another one on the server. */
+  date?: number;
+  size?: number | null;
+  /**
+   * Set when the folder is not on this PC any more: its path on the server. From then on the ids above mean
+   * nothing (SQLite gives them to new folders).
+   */
   srcPath?: string;
+  destPath?: string;
   /**
    * Gmail, move to Trash: the rows of the same mail in other folders. They are hidden (`flag_deleted`) as
    * long as this waits, shown again when it is cancelled or refused, and removed when the server did it.
@@ -45,6 +66,8 @@ export interface MovePayload {
   copies?: { id: number; key: string }[];
   /** The clean-up that made this move (`cleanup_log.id`): a refused move is taken out of its History entry. */
   logId?: number;
+  /** The clean-up that this move takes back. */
+  undoOf?: number;
 }
 
 /** Delete one message for good. */
@@ -73,6 +96,14 @@ export interface FolderRenamePayload {
 export interface FolderDeletePayload {
   path: string;
   delimiter: string | null;
+  /**
+   * What the user could know of the folder when it was deleted: every mail below `next`, and `known`. Null: the
+   * folder was never read. `here`: this is known more exactly, of the mail from `from` on (a UID set). Anything else
+   * in the folder on the server stops the delete.
+   */
+  seen?: { uv: number; next: number; known: number[]; here?: { from: number; uids: string } } | null;
+  /** A mail that should have left the folder is still in it: do not delete. */
+  keep?: true;
 }
 
 /** Delete every message of a folder (Trash / Junk). The local rows are hidden until it ran. */
@@ -80,6 +111,9 @@ export interface FolderEmptyPayload {
   folderId: number;
   /** The rows that were hidden when the op was queued (they are removed when it ran). */
   ids: number[];
+  /** The folder as it was then: mail that comes later (from `next` on) is not deleted, except these rows. */
+  uv?: number | null;
+  next?: number | null;
 }
 
 /** Set the Answered or Forwarded flag on the source of a reply or forward. Best effort. */
@@ -291,6 +325,11 @@ export class PendingQueue {
     return this.ops.get(accountId) ?? [];
   }
 
+  /** The moves of every account. */
+  *moveOps(): Iterable<MoveOp> {
+    for (const l of this.ops.values()) for (const o of l) if (o.kind === 'move') yield o;
+  }
+
   count(accountId: string): number {
     return this.ops.get(accountId)?.length ?? 0;
   }
@@ -313,18 +352,28 @@ export class PendingQueue {
     return s;
   }
 
-  /** A move that has not started yet for this message, if any. */
-  findMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
-    return this.about(accountId, msgId).find(
-      (o): o is MoveOp => o.kind === 'move' && !o.inFlight && (!who || sameMail(o.p, who)),
-    );
+  private moves(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp[] {
+    return this.about(accountId, msgId).filter((o): o is MoveOp => o.kind === 'move' && (!who || sameMail(o.p, who)));
   }
 
-  /** The move of this message that is waiting or running, if any. */
-  findAnyMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
-    return this.about(accountId, msgId).find(
-      (o): o is MoveOp => o.kind === 'move' && (!who || sameMail(o.p, who)),
-    );
+  /** The first move of this message: where the mail is on the server until that one ran. */
+  firstMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
+    return this.moves(accountId, msgId, who)[0];
+  }
+
+  /** The last one: what the user wants. */
+  lastMove(accountId: string, msgId: number, who?: { mid: string | null; key?: string }): MoveOp | undefined {
+    return this.moves(accountId, msgId, who).at(-1);
+  }
+
+  /** The move that waits for the result of this one. */
+  behind(op: MoveOp): MoveOp | undefined {
+    return this.moves(op.accountId, op.p.msgId).find((o) => o.p.after === op.id);
+  }
+
+  /** Waiting changes of one kind about this message. */
+  waiting<K extends 'delete' | 'flag'>(accountId: string, msgId: number, kind: K): Extract<PendingOp, { kind: K }>[] {
+    return this.about(accountId, msgId).filter((o): o is Extract<PendingOp, { kind: K }> => o.kind === kind && !o.inFlight);
   }
 
   /**
@@ -437,8 +486,10 @@ export class PendingQueue {
 
   /** Save a changed payload (e.g. a move whose destination was changed before it ran). */
   persistPayload(op: PendingOp): void {
-    this.db.prepare('UPDATE pending_op SET payload_json = ? WHERE id = ?').run(JSON.stringify(op.p), op.id);
+    this.payloadStmt ??= this.db.prepare('UPDATE pending_op SET payload_json = ? WHERE id = ?');
+    this.payloadStmt.run(JSON.stringify(op.p), op.id);
   }
+  private payloadStmt?: Statement;
 
   private removeQuiet(op: PendingOp): void {
     const l = this.ops.get(op.accountId);
@@ -528,7 +579,13 @@ function sameBatch(a: PendingOp, b: PendingOp): boolean {
       return (
         a.p.srcFolderId === x.p.srcFolderId &&
         a.p.destFolderId === x.p.destFolderId &&
-        a.p.srcUv === x.p.srcUv
+        a.p.srcUv === x.p.srcUv &&
+        a.p.srcPath === x.p.srcPath &&
+        a.p.destPath === x.p.destPath &&
+        a.p.sent?.uv === x.p.sent?.uv &&
+        a.p.sent?.next === x.p.sent?.next &&
+        a.p.after === undefined &&
+        x.p.after === undefined
       );
     }
     case 'delete':

@@ -11,6 +11,8 @@ Made by voyd.
 - Unlimited email accounts (IMAP/SMTP), all in one place
 - One inbox for all accounts, conversations with replied and forwarded marks, search across accounts
 - Send later, rules that sort mail for you, and offline reading. New mail downloads in the background
+- Never sends a message twice by itself, also after a broken connection. If it is not sure a message left, it tells you
+- Repairs a damaged mail database, and keeps small backups on your PC to help with that
 - Snooze, one-click unsubscribe, quick replies and a command box
 - Notification buttons (Mark as read, Archive, Delete) and an unread number on the taskbar
 - Open and save `.eml` files (Letterdock appears in Windows Default apps for `.eml`; it never makes itself the default)
@@ -48,6 +50,8 @@ All pictures use made-up people and mail. Regenerate them with `npm run site:scr
 Get the latest installer from the [Releases page](https://github.com/voydapps/letterdock/releases/latest). Download `Letterdock-Setup-<version>.exe` and run it.
 
 The installer is not code-signed yet. Windows SmartScreen may show "Windows protected your PC". This is expected. Click **More info**, then **Run anyway**.
+
+Going back to an older version is not supported.
 
 ## Gmail: use an app password
 

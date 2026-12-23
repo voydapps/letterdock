@@ -5,6 +5,9 @@
 // same id later, and its folder. In the same step as the change each one is checked again. Mail that arrived
 // later, or that was moved in the meantime, is not touched. The same selection can be applied again: what
 // the first job moved is not in its folder any more, so only the rest is left.
+//
+// Gmail shows one message in several folders, and a change of one row changes the message. So what the user unticked,
+// and what has a mark, is left alone in every folder that shows it.
 import { randomUUID } from 'node:crypto';
 import type {
   MessageAction,
@@ -16,11 +19,11 @@ import type {
 import { AppException, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { excludedFromUnified } from '../db/repos/accountRepo';
-import { scopeFilter, type MessageRow } from '../db/repos/messageRepo';
+import { MARKED_SQL, scopeFilter, type MessageRow } from '../db/repos/messageRepo';
 import { chunk } from '../imap/syncDiff';
 import type { SearchService } from '../search/searchService';
-import { breathe, PART, type ActionService, type MoveEntry } from './actionService';
-import { rowKey } from './identity';
+import { breathe, inParts, PartSize, type ActionService, type MoveEntry } from './actionService';
+import { copyKey, rowKey } from './identity';
 import type { JobControl, JobEnd, Jobs } from './jobs';
 
 export const SELECTION_KEEP_MS = 10 * 60_000;
@@ -37,6 +40,7 @@ interface Item {
   key: string | null;
   thread: string;
   dateMs: number;
+  size: number | null;
 }
 
 interface Selection {
@@ -63,7 +67,7 @@ export class SelectionService {
   create(req: SelectionCreateReq): SelectionSnapshot {
     if (!req.scope === !req.search) throw new AppException('INVALID_INPUT', 'Give a list or a search.');
     const db = this.ctx.db;
-    const cols = `m.id, m.account_id, m.folder_id, m.message_id, m.thread_id, m.date_ms, m.flag_flagged, m.pinned_at`;
+    const cols = `m.id, m.account_id, m.folder_id, m.message_id, m.thread_id, m.date_ms, m.size, m.flag_flagged = 1 OR m.pinned_at IS NOT NULL OR m.snoozed_until IS NOT NULL`;
     // Account by account, so a part touches few folders (their counts are read again after every part). Inbox
     // first: when Gmail shows one message twice, the Inbox row is the one that moves (and comes back).
     const order = `ORDER BY m.account_id, CASE f.role WHEN 'inbox' THEN 0 WHEN 'archive' THEN 2 WHEN 'all' THEN 2 ELSE 1 END, m.date_ms DESC, m.id DESC`;
@@ -85,14 +89,17 @@ export class SelectionService {
     const items: Item[] = [];
     const threads = new Set<string>();
     const per = new Map<string, { messages: number; flaggedPinned: number }>();
-    for (const [id, accountId, folderId, mid, threadId, dateMs, flagged, pinned] of rows) {
+    const marks = this.markedOnGmail(new Set(rows.map((r) => r[1])));
+    for (const [id, accountId, folderId, mid, threadId, dateMs, size, marked] of rows) {
       const thread = req.grouped ? threadKey(accountId, threadId, id) : '';
-      items.push({ id, accountId, folderId, mid, key: mid === null ? rowKey(this.ctx.messages.row(id)!) : null, thread, dateMs });
+      items.push({ id, accountId, folderId, mid, key: mid === null ? rowKey(this.ctx.messages.row(id)!) : null, thread, dateMs, size });
       if (req.grouped) threads.add(thread);
       let a = per.get(accountId);
       if (!a) per.set(accountId, (a = { messages: 0, flaggedPinned: 0 }));
       a.messages++;
-      if (flagged === 1 || pinned !== null) a.flaggedPinned++;
+      if (marked === 1 || (marks.size > 0 && mid !== null && marks.has(copyKey({ account_id: accountId, message_id: mid, date_ms: dateMs, size })))) {
+        a.flaggedPinned++;
+      }
     }
     let threadOf: Selection['threadOf'] = null;
     if (req.grouped) {
@@ -113,6 +120,21 @@ export class SelectionService {
       flaggedPinned: [...per.values()].reduce((n, a) => n + a.flaggedPinned, 0),
       maxId: (db.prepare('SELECT COALESCE(MAX(id), 0) AS n FROM message').get() as { n: number }).n,
     };
+  }
+
+  /** The messages with a mark of the Gmail accounts among these. */
+  private markedOnGmail(accountIds: ReadonlySet<string>): Set<string> {
+    const out = new Set<string>();
+    const get = this.ctx.db
+      .prepare(`SELECT message_id, date_ms, size FROM message INDEXED BY idx_msg_from WHERE account_id = ? AND flag_deleted = 0 AND message_id IS NOT NULL AND ${MARKED_SQL}`)
+      .raw();
+    for (const a of accountIds) {
+      if (!this.actions.isGmail(a)) continue;
+      for (const [mid, date, size] of get.all(a) as [string, number, number | null][]) {
+        out.add(copyKey({ account_id: a, message_id: mid, date_ms: date, size }));
+      }
+    }
+    return out;
   }
 
   private forgetOld(): void {
@@ -147,7 +169,7 @@ export class SelectionService {
     sel.usedAt = this.ctx.now();
     const { action } = req;
     if (action.type === 'deletePermanent' && req.confirm !== true) {
-      throw new AppException('INVALID_INPUT', 'Deleting permanently must be confirmed first.');
+      throw new AppException('INVALID_INPUT', 'Deleting messages for good must be confirmed first.');
     }
     const { items, left } = this.withoutExcluded(sel, req.excludeIds);
     if (action.type === 'move') this.checkDestination(action.destFolderId, items);
@@ -160,7 +182,7 @@ export class SelectionService {
         row.folder_id === i.folderId &&
         (i.mid !== null ? row.message_id === i.mid : row.message_id === null && rowKey(row) === i.key) &&
         !left(row) &&
-        !(req.keepFlaggedPinned && (row.flag_flagged === 1 || row.pinned_at !== null))
+        !(req.keepFlaggedPinned && this.marked(row))
       );
     };
     const moved: MoveEntry[] = [];
@@ -169,7 +191,8 @@ export class SelectionService {
     let failed = 0;
     let error: JobEnd['error'];
     ctl.progress({ done, total, failed });
-    for (const part of chunk(todo, PART)) {
+    const size = new PartSize();
+    for (const part of inParts(todo, size)) {
       if (ctl.cancelled) break;
       try {
         const r = await this.actions.applyPart(part.map((i) => i.id), action, {
@@ -177,6 +200,7 @@ export class SelectionService {
           accept,
           trashOnly: req.confirm !== true,
         });
+        size.took(r.ms, part.length);
         moved.push(...r.moved);
         done += r.res.succeeded.length;
         failed += r.res.failed.length;
@@ -200,8 +224,19 @@ export class SelectionService {
       failed,
       ...(ctl.cancelled && !error && done + failed < total ? { stopped: true } : {}),
       ...(error ? { error } : {}),
-      ...(moved.length > 0 ? { undoToken: this.actions.rememberUndo(moved), undoCount: moved.length } : {}),
+      ...(moved.length > 0
+        ? {
+            undoToken: this.actions.rememberUndo(moved),
+            undoCount: moved.length,
+            unsure: this.actions.unanswered(new Set(moved.map((m) => m.id)), 'msgId'),
+          }
+        : {}),
     };
+  }
+
+  private marked(row: MessageRow): boolean {
+    if (this.actions.isGmail(row.account_id)) return this.ctx.messages.copyMarked(row);
+    return row.flag_flagged === 1 || row.pinned_at !== null || row.snoozed_until !== null;
   }
 
   /**
@@ -211,23 +246,53 @@ export class SelectionService {
    */
   private withoutExcluded(sel: Selection, excludeIds: MessageId[]): { items: Item[]; left: (row: MessageRow) => boolean } {
     if (excludeIds.length === 0) return { items: sel.items, left: () => false };
+    const changed = () => new AppException('INVALID_INPUT', 'The list changed in the meantime. Select the messages again.');
+    /** One message in several folders of a Gmail account. */
+    const copies = new Set<string>();
+    const mailOf = (accountId: string, mid: string | null, dateMs: number, size: number | null): string | null =>
+      mid !== null && this.actions.isGmail(accountId) ? copyKey({ account_id: accountId, message_id: mid, date_ms: dateMs, size }) : null;
+    const itemMail = (i: Item) => mailOf(i.accountId, i.mid, i.dateMs, i.size);
+    const rowMail = (r: MessageRow) => mailOf(r.account_id, r.message_id, r.date_ms, r.size);
+    const add = (k: string | null) => k !== null && copies.add(k);
+    const isCopy = (k: string | null) => k !== null && copies.has(k);
+
     if (!sel.grouped) {
       const out = new Set(excludeIds);
-      return { items: sel.items.filter((i) => !out.has(i.id)), left: () => false };
+      const inside = new Set<MessageId>();
+      for (const i of sel.items) {
+        if (!out.has(i.id)) continue;
+        inside.add(i.id);
+        add(itemMail(i));
+      }
+      // The list may have shown the copy in another folder: a search shows one of them, and so does the snapshot.
+      const others = new Set<string>();
+      for (const id of out) {
+        if (inside.has(id)) continue;
+        const row = this.ctx.messages.row(id);
+        if (!row) throw changed();
+        add(rowMail(row));
+        if (row.message_id !== null) others.add(`${row.account_id}\n${row.message_id}`);
+      }
+      return {
+        items: sel.items.filter((i) => !out.has(i.id) && !isCopy(itemMail(i)) && !(i.mid !== null && others.has(`${i.accountId}\n${i.mid}`))),
+        left: (row) => isCopy(rowMail(row)),
+      };
     }
     const out = new Set<string>();
     for (const id of excludeIds) {
       const then = sel.threadOf!.get(id);
       const row = this.ctx.messages.row(id);
-      if (then === undefined && !row) {
-        throw new AppException('INVALID_INPUT', 'The list changed in the meantime. Select the messages again.');
-      }
+      if (then === undefined && !row) throw changed();
       if (then !== undefined) out.add(then);
-      if (row) out.add(threadKey(row.account_id, row.thread_id, row.id));
+      if (row) {
+        out.add(threadKey(row.account_id, row.thread_id, row.id));
+        add(rowMail(row));
+      }
     }
+    for (const i of sel.items) if (out.has(i.thread)) add(itemMail(i));
     return {
-      items: sel.items.filter((i) => !out.has(i.thread)),
-      left: (row) => out.has(threadKey(row.account_id, row.thread_id, row.id)),
+      items: sel.items.filter((i) => !out.has(i.thread) && !isCopy(itemMail(i))),
+      left: (row) => out.has(threadKey(row.account_id, row.thread_id, row.id)) || isCopy(rowMail(row)),
     };
   }
 
@@ -264,4 +329,4 @@ export class SelectionService {
   }
 }
 
-type Raw = [number, string, number, string | null, string | null, number, number, number | null];
+type Raw = [number, string, number, string | null, string | null, number, number | null, number];

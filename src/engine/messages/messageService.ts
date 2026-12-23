@@ -19,6 +19,8 @@ import { isDiskFull } from '../db/dbErrors';
 import { MAX_BODY_TRIES } from '../db/repos/messageRepo';
 import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
+import { findMails, openBox } from '../imap/moveMails';
+import { rowKey } from './identity';
 import { clearCommandFailure, takeCommandFailure, type Priority } from '../imap/connectionPool';
 import { mapNetworkError } from '../imap/errors';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
@@ -273,10 +275,11 @@ export class MessageService {
     }
   }
 
-  /** Where the server has this message right now: the folder path, uid and Message-ID to look for. */
-  private async sourceLocation(
-    row: MessageRow,
-  ): Promise<{ path: string; uid: number; uv: number | null; mid: string | null }> {
+  /**
+   * Where the server has this message right now. `uid` null: it has to be looked for. `else`: another folder it
+   * may be in (its move was sent, but the answer did not come).
+   */
+  private async sourceLocation(row: MessageRow): Promise<{ path: string; uid: number | null; uv: number | null; else?: string }> {
     const pending = this.ctx.pendingOps;
     let cur: MessageRow = row;
     if (cur.uid <= 0) {
@@ -289,22 +292,10 @@ export class MessageService {
         mv = cur.uid <= 0 ? pending?.findMove?.(cur.account_id, cur.id) : undefined;
       }
       if (cur.uid <= 0) {
-        const src = mv ? this.ctx.folders.row(mv.srcFolderId) : null;
-        if (!mv || !src) {
-          throw new AppException(
-            'NOT_FOUND',
-            'This message is being moved. Try again in a moment.',
-            {
-              retryable: true,
-            },
-          );
+        if (!mv?.path) {
+          throw new AppException('NOT_FOUND', 'This message is being moved. Try again in a moment.', { retryable: true });
         }
-        return {
-          path: pending?.serverPath?.(src) ?? src.path,
-          uid: mv.origUid,
-          uv: mv.srcUv,
-          mid: mv.mid,
-        };
+        return { path: mv.path, uid: mv.uid, uv: mv.uv, ...(!mv.sure && mv.destPath ? { else: mv.destPath } : {}) };
       }
     }
     const folder = this.ctx.folders.row(cur.folder_id);
@@ -312,8 +303,7 @@ export class MessageService {
     return {
       path: pending?.serverPath?.(folder) ?? folder.path,
       uid: cur.uid,
-      uv: null,
-      mid: null,
+      uv: this.ctx.folders.syncState(folder.id)?.uidvalidity ?? null,
     };
   }
 
@@ -328,27 +318,22 @@ export class MessageService {
       if (ctl?.aborted) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
       if (ctl) ctl.started = true;
       clearCommandFailure(c);
-      const mb = await c.mailboxOpen(loc.path, { readOnly: true });
-      if (lane === 'background' && loc.uv === null) {
-        // The folder was rebuilt on the server since the last sync: the stored uid may now belong to
-        // another message. Do not download it; the next sync of the folder rebuilds the rows.
-        const known = this.ctx.folders.syncState(row.folder_id)?.uidvalidity ?? null;
-        if (known !== null && Number(mb.uidValidity) !== known) {
-          throw new AppException('NOT_FOUND', 'The folder changed on the server.');
+      let uid: number | null = null;
+      for (const path of [loc.path, ...(loc.else ? [loc.else] : [])]) {
+        const mb = await openBox(c, path, true);
+        if (!mb) continue;
+        const same = path === loc.path && loc.uid !== null && (loc.uv === null || Number(mb.uidValidity) === loc.uv);
+        // The next sync of a folder that was rebuilt on the server rebuilds its rows: nothing to do now.
+        if (!same && lane === 'background') throw new AppException('NOT_FOUND', 'The folder changed on the server.');
+        if (same && !loc.else) uid = loc.uid;
+        else if (same) uid = (await c.search({ uid: String(loc.uid) }, { uid: true }) || [])[0] ?? null;
+        else {
+          const mail = { accountId: row.account_id, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size };
+          uid = (await findMails(c, [mail])).get(mail)?.uid ?? null;
         }
+        if (uid !== null) break;
       }
-      let uid = loc.uid;
-      if (loc.uv !== null && Number(mb.uidValidity) !== loc.uv) {
-        // The folder was rebuilt on the server: find the message again by its Message-ID.
-        const found = loc.mid
-          ? await c.search({ header: { 'message-id': loc.mid } }, { uid: true })
-          : [];
-        const list = found || [];
-        if (list.length === 0) {
-          throw new AppException('NOT_FOUND', 'This message is no longer on the server.');
-        }
-        uid = list[list.length - 1]!;
-      }
+      if (uid === null) throw new AppException('NOT_FOUND', 'This message is no longer on the server.');
       const m = await c.fetchOne(String(uid), { source: true }, { uid: true });
       if (!m || !m.source) {
         // imapflow answers a refused FETCH with "nothing". Tell a busy server from a missing message.

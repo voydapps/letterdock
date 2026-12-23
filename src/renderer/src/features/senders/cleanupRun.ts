@@ -1,5 +1,5 @@
 // Runs a clean-up: the progress toast, one undo step with its own words, and what went wrong.
-import type { CleanupRunReq, JobProgress } from '../../../../shared/ipc';
+import type { CleanupRunReq } from '../../../../shared/ipc';
 import { asAppError, call } from '../../lib/api';
 import { jobBusy, waitForJob } from '../../lib/bulk';
 import { LIST_KEEP_PLACE_EVENT } from '../../lib/shortcuts';
@@ -38,8 +38,8 @@ export async function runCleanup(o: CleanupRun): Promise<boolean> {
   }
   await reloadList();
   const moved = end.undoCount ?? 0;
-  // A move the server did not confirm yet. The engine names the field when it has it.
-  const unsure = (end as JobProgress & { unsure?: number }).unsure ?? 0;
+  // Moves the server did not confirm yet.
+  const unsure = end.unsure ?? 0;
   const later = unsure > 0 ? `${unsure.toLocaleString('en-US')} could not be checked yet.` : '';
   if (moved > 0 && end.undoToken) {
     const title = `${countMessages(moved)} ${o.from} moved to Trash${end.stopped ? '. Stopped.' : ''}`;

@@ -1,135 +1,9 @@
 // Sync logic against an in-memory fake of the imapflow client surface. No network.
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ImapFlow } from 'imapflow';
-import { loadOlder, syncFolder } from '../../src/engine/imap/syncFolder';
-import { makeAccount, makeCtx } from '../helpers';
-
-interface FakeMsg {
-  uid: number;
-  flags: Set<string>;
-  internalDate: Date;
-  modseq: bigint;
-  subject: string;
-}
-
-class FakeImap {
-  msgs: FakeMsg[] = [];
-  uidValidity = 100n;
-  condstore = false;
-  modseq = 1n;
-  calls: string[] = [];
-  failFetchAfter: number | null = null;
-  private fetches = 0;
-
-  add(uid: number, daysAgo = 1, flags: string[] = []): void {
-    this.modseq++;
-    this.msgs.push({
-      uid,
-      flags: new Set(flags),
-      internalDate: new Date(1_700_000_000_000 - daysAgo * 86_400_000),
-      modseq: this.modseq,
-      subject: `msg ${uid}`,
-    });
-  }
-  setFlags(uid: number, flags: string[]): void {
-    this.modseq++;
-    const m = this.msgs.find((x) => x.uid === uid)!;
-    m.flags = new Set(flags);
-    m.modseq = this.modseq;
-  }
-  expunge(uid: number, bumpModseq = true): void {
-    if (bumpModseq) this.modseq++;
-    this.msgs = this.msgs.filter((m) => m.uid !== uid);
-  }
-  get maxUid(): number {
-    return this.msgs.reduce((a, m) => Math.max(a, m.uid), 0);
-  }
-
-  async mailboxOpen() {
-    this.calls.push('open');
-    return {
-      path: 'INBOX',
-      uidValidity: this.uidValidity,
-      uidNext: this.maxUid + 1,
-      exists: this.msgs.length,
-      highestModseq: this.condstore ? this.modseq : undefined,
-    };
-  }
-
-  private expand(range: string): Set<number> {
-    const out = new Set<number>();
-    for (const part of range.split(',')) {
-      const [a, b] = part.split(':');
-      const lo = a === '*' ? this.maxUid : Number(a);
-      const hi = b === undefined ? lo : b === '*' ? this.maxUid : Number(b);
-      for (let u = Math.min(lo, hi); u <= Math.max(lo, hi); u++) out.add(u);
-    }
-    return out;
-  }
-
-  async search(q: { since?: Date; uid?: string }) {
-    this.calls.push('search');
-    let list = this.msgs;
-    if (q.since) list = list.filter((m) => m.internalDate >= q.since!);
-    if (q.uid) {
-      const set = this.expand(q.uid);
-      list = list.filter((m) => set.has(m.uid));
-    }
-    return list.map((m) => m.uid);
-  }
-
-  async fetchAll(range: string, query: Record<string, unknown>, opts: { changedSince?: bigint }) {
-    this.calls.push(opts.changedSince !== undefined ? 'fetch-changedsince' : 'fetch');
-    this.fetches++;
-    if (this.failFetchAfter !== null && this.fetches > this.failFetchAfter) {
-      throw new Error('connection lost');
-    }
-    const set = this.expand(range);
-    return this.msgs
-      .filter((m) => set.has(m.uid))
-      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince)
-      .map((m) => ({
-        seq: m.uid,
-        uid: m.uid,
-        flags: m.flags,
-        size: 500,
-        internalDate: m.internalDate,
-        modseq: this.condstore ? m.modseq : undefined,
-        ...(query.envelope
-          ? {
-              envelope: {
-                subject: m.subject,
-                messageId: `<${m.uid}@x>`,
-                date: m.internalDate,
-                from: [{ name: 'A', address: 'a@x.com' }],
-                to: [{ address: 'me@example.com' }],
-              },
-              bodyStructure: { type: 'text/plain' },
-            }
-          : {}),
-      }));
-  }
-}
-
-function setup(role: 'inbox' | null = 'inbox') {
-  const t = makeCtx();
-  t.ctx.accounts.insert(makeAccount(), 1);
-  t.ctx.folders.syncListed('acc-1', [
-    {
-      path: role ? 'INBOX' : 'Other',
-      name: role ? 'INBOX' : 'Other',
-      delimiter: '/',
-      role,
-      subscribed: true,
-      selectable: true,
-    },
-  ]);
-  const folder = () => t.ctx.folders.rowsForAccount('acc-1')[0];
-  const fake = new FakeImap();
-  const run = () => syncFolder(t.ctx, fake as unknown as ImapFlow, folder(), 90);
-  const uids = () => t.ctx.messages.flagRows(folder().id).map((r) => r.uid);
-  return { ...t, fake, run, folder, uids };
-}
+import { widenFolder } from '../../src/engine/imap/history';
+import { loadOlder } from '../../src/engine/imap/syncFolder';
+import { setupSync as setup } from '../fakes/fakeImapClient';
 
 describe('initial sync', () => {
   let s: ReturnType<typeof setup>;
@@ -330,6 +204,94 @@ describe('incremental sync with CONDSTORE', () => {
     expect(s.ctx.messages.flagRows(s.folder().id).find((r) => r.uid === 2)?.seen).toBe(true);
     expect(res.removed).toHaveLength(1);
     expect(s.folder().highestmodseq).toBe(s.fake.modseq.toString());
+  });
+});
+
+describe('a wider window', () => {
+  it('older copies of drafts are checked like every other copy (a thrown away one does not come back)', async () => {
+    const s = setup('drafts');
+    s.fake.add(1, 100); // outside the 90 days
+    s.fake.add(2);
+    await s.run();
+    expect(s.uids()).toEqual([2]);
+    const seen: number[] = [];
+    s.ctx.drafts = {
+      reconcile: (_folder: number, ids: number[]) => {
+        seen.push(...ids);
+        for (const id of ids) s.ctx.messages.deleteById(id);
+        return ids;
+      },
+    } as unknown as typeof s.ctx.drafts;
+    await widenFolder(s.ctx, s.fake as unknown as ImapFlow, s.folder(), 200);
+    expect(seen).toHaveLength(1);
+    expect(s.uids()).toEqual([2]);
+  });
+});
+
+describe('the mailbox changes while a sync runs', () => {
+  for (const condstore of [true, false]) {
+    const flags = condstore ? 'fetch-changedsince' : 'fetch-flags';
+    const how = condstore ? 'with CONDSTORE' : 'without CONDSTORE';
+    const synced = async (n = 2) => {
+      const s = setup();
+      s.fake.condstore = condstore;
+      for (let u = 1; u <= n; u++) s.fake.add(u);
+      await s.run();
+      return s;
+    };
+
+    it(`mail that arrives after the new mail was fetched comes with the next sync (${how})`, async () => {
+      const s = await synced();
+      s.fake.add(3);
+      // Number 4 arrives before the question about changed flags: its answer tells about 4 as well.
+      s.fake.before[flags] = () => s.fake.add(4);
+      await s.run();
+      s.fake.before = {};
+      expect(s.uids()).toEqual([1, 2, 3]);
+      const res = await s.run();
+      expect(s.uids()).toEqual([1, 2, 3, 4]);
+      expect(res.newUnread).toHaveLength(1);
+      expect((await s.run()).added).toEqual([]);
+    });
+
+    it(`mail that is deleted elsewhere just after the list of all mail was read goes with the next sync (${how})`, async () => {
+      const s = await synced(3);
+      s.fake.add(4);
+      s.fake.after[condstore ? 'search' : flags] = () => s.fake.expunge(1, false);
+      await s.run();
+      s.fake.after = {};
+      await s.run();
+      expect(s.uids()).toEqual([2, 3, 4]);
+    });
+
+    it(`a row that another connection just put into the folder stays (${how})`, async () => {
+      const s = await synced();
+      s.fake.expunge(2);
+      // Our own upload or move: the row gets its number from the server while the sync still has the old list.
+      s.fake.after[condstore ? 'search' : flags] = () => {
+        s.fake.add(3);
+        const id = s.ctx.messages.idAt(s.folder().id, 1)!;
+        s.ctx.messages.relocate(id, s.folder().id, 3);
+      };
+      await s.run();
+      expect(s.uids()).toEqual([3]);
+    });
+  }
+
+  it('a flag change during the first sync is noticed by the next one', async () => {
+    const s = setup(null);
+    s.fake.condstore = true;
+    for (let u = 1; u <= 150; u++) s.fake.add(u);
+    // The newest 100 are read first. Then one of them changes, and after it one of the others.
+    s.fake.after.fetch = () => {
+      s.fake.after = {};
+      s.fake.setFlags(140, ['\\Seen']);
+      s.fake.setFlags(10, ['\\Seen']);
+    };
+    await s.run();
+    await s.run();
+    const rows = s.ctx.messages.flagRows(s.folder().id);
+    expect(rows.filter((r) => r.seen).map((r) => r.uid)).toEqual([10, 140]);
   });
 });
 

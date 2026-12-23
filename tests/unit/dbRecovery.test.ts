@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { backupDir, backupNow, KEEP_BACKUPS, listBackups } from '../../src/engine/db/backup';
+import { backupDir, backupNow, KEEP_BACKUPS, listBackups, noteRemovedAccount } from '../../src/engine/db/backup';
 import { openDatabase, type Db } from '../../src/engine/db/connection';
 import { dbProblemKind, NewerDatabaseError } from '../../src/engine/db/dbErrors';
 import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
-import { DAMAGED_DIR, openMailDatabase, OUTBOX_AFTER_REPAIR, type OpenMailOptions } from '../../src/engine/db/open';
+import { DAMAGED_DIR, openMailDatabase, OUTBOX_AFTER_REPAIR, repairToldTo, type OpenMailOptions } from '../../src/engine/db/open';
 import { AccountRepo } from '../../src/engine/db/repos/accountRepo';
 import { FolderRepo } from '../../src/engine/db/repos/folderRepo';
 import { MessageRepo } from '../../src/engine/db/repos/messageRepo';
@@ -95,7 +95,7 @@ function expectEssentials(db: Db, ids: { pinned: number; source: number }): void
   expect(n(db, 'SELECT COUNT(*) AS n FROM image_allow')).toBe(1);
   expect(n(db, 'SELECT COUNT(*) AS n FROM contact')).toBe(1);
   expect(n(db, 'SELECT COUNT(*) AS n FROM muted_threads')).toBe(1);
-  expect(db.prepare('SELECT k FROM kv').all()).toEqual([{ k: 'contacts.backfill' }]);
+  expect(db.prepare("SELECT k FROM kv WHERE k <> 'repair.summary'").all()).toEqual([{ k: 'contacts.backfill' }]);
   // The folder is synced from the start again, but only if it is still the same folder on the server.
   expect(db.prepare('SELECT uidvalidity, uidnext, oldest_synced_uid, history_complete FROM folder').get()).toEqual({ uidvalidity: 77, uidnext: null, oldest_synced_uid: null, history_complete: 0 });
   // Never sent by itself after a repair; the pointer to a message that is gone is cleared.
@@ -247,6 +247,139 @@ describe('repair', () => {
   });
 });
 
+describe('what a repair must not lose or bring back', () => {
+  const uuid = '3f2b8a10-5c4d-4e6f-9a7b-0123456789ab.eml';
+
+  it('the file of an unsent message with a 0.7 name is moved aside, not left for the clean-up', () => {
+    const dir = tempDir();
+    seed(dir);
+    writeFileSync(join(dir, 'outbox', uuid), 'the only copy');
+    writeFileSync(file(dir), 'garbage garbage');
+    const { repaired } = mail(dir, { recovery: 'repair' });
+    expect(readFileSync(join(repaired!.looseDir!, `outbox-${uuid}`), 'utf8')).toBe('the only copy');
+    expect(repaired!.looseFiles).toBe(3); // ... and the two old ones, 9.eml and scheduled/5.eml
+  });
+
+  it('a repair that is finished by the next start still moves these files and tells the user', () => {
+    const dir = tempDir();
+    seed(dir);
+    const db0 = new Database(file(dir));
+    backupNow(db0, { dataDir: dir, now: NOW - 5000 });
+    db0.close();
+    writeFileSync(join(dir, 'outbox', uuid), 'the only copy');
+    writeFileSync(file(dir), 'garbage garbage');
+    writeFileSync(join(dir, DAMAGED_DIR), 'in the way'); // the old database cannot be moved: the swap breaks off
+    expect(() => mail(dir, { recovery: 'repair' })).toThrow();
+    expect(existsSync(`${file(dir)}.ready`)).toBe(true);
+    rmSync(join(dir, DAMAGED_DIR));
+
+    const { db, repaired } = mail(dir);
+    expect(repaired).toMatchObject({ accounts: 2, rules: 1, backupAt: NOW - 5000, looseFiles: 1, movedTo: join(dir, DAMAGED_DIR, 'mail-20261223-120000.db') });
+    expect(readFileSync(join(repaired!.looseDir!, `outbox-${uuid}`), 'utf8')).toBe('the only copy');
+    db.close();
+    // The app stopped before it could show that: the next start tells it again, until the engine was up once.
+    const again = mail(dir);
+    expect(again.repaired).toMatchObject({ accounts: 2, looseFiles: 0 });
+    repairToldTo(again.db);
+    again.db.close();
+    expect(mail(dir).repaired).toBeUndefined();
+  });
+
+  it('files that cannot be moved now are tried again at the next start', () => {
+    const dir = tempDir();
+    seed(dir);
+    writeFileSync(join(dir, 'outbox', uuid), 'the only copy');
+    writeFileSync(file(dir), 'garbage garbage');
+    mkdirSync(join(dir, DAMAGED_DIR), { recursive: true });
+    writeFileSync(join(dir, DAMAGED_DIR, 'unsent-20261223-120000'), 'in the way');
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect(existsSync(join(dir, 'outbox', uuid))).toBe(true);
+    expect(n(db, "SELECT COUNT(*) AS n FROM kv WHERE k = 'repair.loose'")).toBe(1); // the clean-up waits for this
+    db.close();
+    const again = mail(dir, { now: () => NOW + 60_000 });
+    expect(again.repaired!.looseFiles).toBe(3);
+    expect(n(again.db, "SELECT COUNT(*) AS n FROM kv WHERE k = 'repair.loose'")).toBe(0);
+  });
+
+  it('drafts of a backup: uploaded ones go, unsaved ones become drafts of their own, finished ones stay away', () => {
+    const dir = tempDir();
+    seed(dir);
+    const db0 = new Database(file(dir));
+    const add = (id: string, over: Record<string, unknown>) => {
+      const r = { text: '{"x":1}', dirty: 0, folder: null, rev: 0, ...over };
+      db0.prepare('INSERT INTO draft_state (draft_id, account_id, mode, message_id, content_json, updated_at, server_dirty, server_folder_id, rev, local_message_pk) VALUES (?,?,?,?,?,1,?,?,?,NULL)').run(id, 'acc-1', 'new', `<${id}@x>`, r.text, r.dirty, r.folder, r.rev);
+    };
+    add('uploaded', { folder: 1, rev: 3 });
+    add('changed', { folder: 1, rev: 4, dirty: 1 });
+    add('undone', { folder: 1, rev: 0 }); // the text of a taken-back message: never uploaded
+    add('empty', { text: null });
+    add('sentSince', { folder: 1, rev: 1, dirty: 1 });
+    add('inOutbox', { dirty: 1, rev: 1 });
+    db0.prepare("UPDATE outbox SET meta_json = '{\"req\":{\"draftId\":\"inOutbox\"}}'").run();
+    backupNow(db0, { dataDir: dir, now: NOW - 1000 });
+    db0.prepare("INSERT INTO contact_sent_mid VALUES ('acc-1', '<sentSince@x>', 1)").run();
+    db0.close();
+    damage(dir, 'draft_state', 0);
+    const { db } = mail(dir, { recovery: 'repair' });
+    const rows = db.prepare('SELECT draft_id AS id, message_id AS mid, check_mid AS was, server_dirty AS dirty, server_folder_id AS folder FROM draft_state ORDER BY draft_id').all() as { id: string; mid: string; was: string }[];
+    expect(rows.map((r) => r.id)).toEqual(['changed', 'd1', 'undone']);
+    for (const r of rows) {
+      expect(r).toMatchObject({ was: `<${r.id}@x>`, dirty: 1, folder: null });
+      expect(r.mid).toMatch(/^<.{36}@example\.com>$/);
+    }
+    expect(new Set(rows.map((r) => r.mid)).size).toBe(3);
+    // Another repair from the same backup gives the same text the same Message-ID, and other text another one.
+    db.close();
+    writeFileSync(file(dir), 'garbage garbage');
+    const again = mail(dir, { recovery: 'repair' }).db;
+    // (Now nothing of the live file is left, so only the Sent folder can tell about "sentSince".)
+    const read = (from: Db) => from.prepare("SELECT draft_id AS id, message_id AS mid, check_mid AS was FROM draft_state WHERE draft_id <> 'sentSince' ORDER BY draft_id").all() as typeof rows;
+    expect(read(again).map((r) => r.mid)).toEqual(rows.map((r) => r.mid));
+    // A backup of a repaired database: the Message-ID of before the first repair is still the one to look for.
+    again.prepare("UPDATE draft_state SET content_json = '{\"x\":2}' WHERE draft_id = 'undone'").run();
+    backupNow(again, { dataDir: dir, now: NOW + 1000 });
+    again.close();
+    writeFileSync(file(dir), 'garbage garbage');
+    const third = read(mail(dir, { recovery: 'repair' }).db);
+    expect(third.map((r) => r.was)).toEqual(['<changed@x>', '<d1@x>', '<undone@x>']);
+    expect(third.map((r, i) => r.mid === rows[i]!.mid)).toEqual([true, true, false]);
+  });
+
+  it('drafts of the live database are left as they are', () => {
+    const dir = tempDir();
+    seed(dir);
+    damage(dir, 'body');
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect(db.prepare('SELECT message_id, check_mid FROM draft_state').get()).toEqual({ message_id: '<d1@x>', check_mid: null });
+  });
+
+  it('a "failed" message of a backup may have been sent since then', () => {
+    const dir = tempDir();
+    seed(dir);
+    const db0 = new Database(file(dir));
+    db0.prepare("UPDATE outbox SET state = 'failed', last_error = 'refused'").run();
+    backupNow(db0, { dataDir: dir, now: NOW - 1000 });
+    db0.close();
+    writeFileSync(file(dir), 'garbage garbage');
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect(db.prepare('SELECT state, maybe_sent, last_error FROM outbox').get()).toEqual({ state: 'failed', maybe_sent: 1, last_error: OUTBOX_AFTER_REPAIR });
+  });
+
+  it('an account that was removed does not come back from an older backup', () => {
+    const dir = tempDir();
+    seed(dir);
+    const db0 = new Database(file(dir));
+    backupNow(db0, { dataDir: dir, now: NOW - 1000 });
+    db0.close();
+    noteRemovedAccount(dir, 'acc-1'); // removed, and the app was closed before a new backup was made
+    writeFileSync(file(dir), 'garbage garbage');
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect(new AccountRepo(db).list().map((a) => a.id)).toEqual(['acc-2']);
+    expect(n(db, 'SELECT COUNT(*) AS n FROM scheduled_send') + n(db, 'SELECT COUNT(*) AS n FROM draft_state')).toBe(0);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+  });
+});
+
 describe('opening', () => {
   it('a database of a newer version is refused and not touched; staying with this version keeps the essentials', () => {
     const dir = tempDir();
@@ -344,7 +477,7 @@ describe('nothing is sent a second time after a repair', () => {
     };
     sched(6, 'sending'); // its Outbox row is there
     sched(7, 'sending'); // ... and this one is lost
-    db.prepare("INSERT INTO draft_tombstone VALUES ('acc-1', '<old@x>', 1)").run();
+    db.prepare("INSERT INTO draft_tombstone (account_id, message_id, created_at) VALUES ('acc-1', '<old@x>', 1)").run();
     db.prepare("INSERT INTO draft_old_copy VALUES ('acc-1', '<old2@x>', 1, 5, 77, 1)").run();
     db.prepare("UPDATE draft_state SET source_key = 'fingerprint'").run();
     db.close();

@@ -66,16 +66,28 @@ it.skipIf(!process.env['PERF_SENDERS'])('senders and select all on a big mailbox
     const first = await time('senders.list, first page of 200', () => list());
     await time('senders.list, second page', () => list({ cursor: first.nextCursor }));
     await time('senders.list, by name with a search', () => list({ sort: 'name', query: 'sender 1' }));
+    await time('senders.list, 90 days', () => list({ period: '90' }));
     lines.push(`senders: ${first.total}, biggest ${first.items[0]!.mail}`);
     await time('cleanup.preview, biggest sender', () => box.call('cleanup.preview', { addresses: [first.items[0]!.address] }));
     await time('cleanup.preview, 200 senders', () => box.call('cleanup.preview', { addresses: first.items.map((i) => i.address) }));
+
+    const many = [...first.items.map((i) => i.address)];
+    for (let c = first.nextCursor; c && many.length < 3000; ) {
+      const p = await list({ cursor: c });
+      many.push(...p.items.map((i) => i.address));
+      c = p.nextCursor;
+    }
+    await time(`cleanup.preview, ${many.length} senders`, () => box.call('cleanup.preview', { addresses: many }));
+    // An account without mail: the job only counts.
+    box.addAccount('empty');
+    await time(`cleanup.run, counting for ${many.length} senders`, () => box.job('cleanup.run', { addresses: many, includeProtected: true, accountIds: ['empty'] }));
 
     await box.call('senderChoice.set', { addresses: first.items.slice(0, 100).map((i) => i.address), choice: { mode: 'trash' } });
     const folder = ctx.folders.rowByRole('a7', 'inbox')!;
     await box.engine.senders.afterSync(folder, { added: [] });
     const at = Date.now() + 1000;
     const fresh = box.add('a7', 'INBOX', { messageId: '<fresh@x>', from: { address: first.items[0]!.address }, internalMs: at, dateMs: at });
-    box.db.prepare("UPDATE sender_mail SET added_ms = ? WHERE mid = '<fresh@x>'").run(at);
+    box.db.prepare("UPDATE sender_mail SET added_ms = ? WHERE mid LIKE '<fresh@x>%'").run(at);
     await time('choices on one new mail (100 choices)', () => box.engine.senders.afterSync(folder, { added: [fresh] }));
     expect(ctx.messages.row(fresh)!.folder_id).toBe(ctx.folders.rowByRole('a7', 'trash')!.id);
     await time('hourly pass (100 choices, 20 accounts)', () => box.engine.senders.choices.passAll());
@@ -86,6 +98,9 @@ it.skipIf(!process.env['PERF_SENDERS'])('senders and select all on a big mailbox
     expect(end).toMatchObject({ done: snap.messages, failed: 0 });
     const back = await time(`undo ${snap.messages}`, () => box.call<{ restored: number[] }>('messages.undo', { undoToken: end.undoToken }));
     expect(back.restored).toHaveLength(snap.messages);
+    const clean = await time(`cleanup.run, ${many.length} senders, offline`, () => box.job('cleanup.run', { addresses: many, includeProtected: true }));
+    lines.push(`clean-up: ${clean.done} moved`);
+    await time(`undo from the History`, () => box.call('cleanupLog.undo', { id: clean.logId }));
   } finally {
     await box.close();
     rmSync(dir, { recursive: true, force: true });

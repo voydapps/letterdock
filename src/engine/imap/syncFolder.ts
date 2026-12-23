@@ -3,8 +3,11 @@ import type { ImapFlow } from 'imapflow';
 import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
+import { withoutLeaving } from './leaving';
 import { fillSnippets } from './snippets';
 import { fetchedToHeader, flagsToSet, type FetchedLike } from './parse';
+import { noteGaps } from './gapCheck';
+import { checkStoredRows, syncedRange } from './rowCheck';
 import {
   checkUidValidity,
   chunk,
@@ -45,6 +48,7 @@ const HEADER_QUERY = {
 export async function fetchHeaders(client: ImapFlow, uids: number[]): Promise<FetchedLike[]> {
   if (uids.length === 0) return [];
   const rows = await client.fetchAll(toSequenceSet(uids), HEADER_QUERY, { uid: true });
+  stillConnected(client);
   return rows as unknown as FetchedLike[];
 }
 
@@ -81,13 +85,14 @@ export function learnContacts(ctx: EngineContext, addedIds: number[]): void {
  * Store fetched headers. In a Drafts folder, a row that is only a second copy of a draft we show
  * already (same Message-ID) is dropped again, so the list never shows a draft twice.
  */
-function upsertFetched(
+export function upsertFetched(
   ctx: EngineContext,
   folder: FolderRow,
+  uv: number,
   fetched: FetchedLike[],
 ): { added: number[]; updated: number[] } {
   const r = ctx.messages.upsertHeaders(
-    fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m)),
+    withoutLeaving(ctx, folder, uv, fetched.map((m) => fetchedToHeader(folder.account_id, folder.id, m))),
   );
   if (folder.role === 'drafts' && ctx.drafts && r.added.length > 0) {
     const gone = new Set(ctx.drafts.reconcile(folder.id, r.added));
@@ -97,6 +102,35 @@ function upsertFetched(
     }
   }
   return r;
+}
+
+/**
+ * imapflow answers `false` when a search was refused or the connection broke. That is not "no messages":
+ * taken as an empty list it would remove the folder's mail from this PC, or mark it as completely read.
+ */
+export function answered(found: number[] | false | undefined): number[] {
+  if (Array.isArray(found)) return found;
+  throw noAnswer();
+}
+export const noAnswer = () => Object.assign(new Error('the server did not answer'), { code: 'NoConnection' });
+
+/** The same for FETCH: on a connection that is gone it ends without a row and without an error. */
+export function stillConnected(client: ImapFlow): void {
+  if (client.usable === false || client.mailbox === false) throw noAnswer();
+}
+
+/**
+ * The mailbox as it was when we opened it. imapflow keeps changing the object it returned: every answer that
+ * mentions a newer message, also one we did not ask for, moves `uidNext`, `highestModseq` and `exists` on.
+ * Saved as our cursors, those numbers would skip mail that this sync never fetched, for good.
+ */
+async function openMailbox(client: ImapFlow, path: string): Promise<Mailbox> {
+  return { ...(await client.mailboxOpen(path, { readOnly: true })) };
+}
+
+/** Where the next sync starts: behind what the folder had when it was opened and what we fetched since. */
+function nextUid(mb: Mailbox, fetched: number[]): number {
+  return fetched.reduce((max, uid) => Math.max(max, uid + 1), mb.uidNext || 1);
 }
 
 function emptyResult(kind: SyncResult['kind']): SyncResult {
@@ -109,7 +143,7 @@ export async function syncFolder(
   folder: FolderRow,
   syncDays: number,
 ): Promise<SyncResult> {
-  const mb = await client.mailboxOpen(folder.path, { readOnly: true });
+  const mb = await openMailbox(client, folder.path);
   const uidValidity = Number(mb.uidValidity);
   const state = ctx.folders.syncState(folder.id)!;
   const decision = checkUidValidity(state.uidvalidity, uidValidity);
@@ -126,9 +160,10 @@ export async function syncFolder(
 
   async function runSync(): Promise<SyncResult> {
   let result: SyncResult;
-  if (decision === 'reset') {
+  // (No cursors: the first sync after a repair, or one that was interrupted. It checks the rows itself.)
+  if (decision === 'reset' && state.uidnext !== null) {
     ctx.log.warn({ folderId: folder.id }, 'UIDVALIDITY changed; purging folder');
-    const removed = ctx.messages.purgeFolder(folder.id);
+    const removed = ctx.messages.purgeFolder(folder.id, true); // initialSync checks the rest
     ctx.folders.resetSyncState(folder.id);
     ctx.hub.changed({ folderIds: [folder.id], removed });
     result = await initialSync(ctx, client, folder, mb, syncDays);
@@ -163,14 +198,20 @@ async function initialSync(
   syncDays: number,
 ): Promise<SyncResult> {
   const res = emptyResult('initial');
+  const checked = await checkStoredRows(ctx, client, folder, mb);
+  res.updated.push(...checked.updated);
+  res.removed.push(...checked.removed);
+  // After a UIDVALIDITY change: the rows that stayed have their new UIDs now.
+  if (folder.uidvalidity !== null) ctx.folders.saveSyncState(folder.id, { uidvalidity: Number(mb.uidValidity) });
   const since = new Date(ctx.now() - syncDays * 86_400_000);
-  const found = mb.exists > 0 ? (await client.search({ since }, { uid: true })) || [] : [];
+  const found = mb.exists > 0 ? answered(await client.search({ since }, { uid: true })) : [];
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
   const picks = pickInitialUids(found, max);
+  const next = nextUid(mb, picks);
   let done = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const fetched = await fetchHeaders(client, batch);
-    const { added, updated } = upsertFetched(ctx, folder, fetched);
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), fetched);
     learnContacts(ctx, added);
     res.added.push(...added);
     res.updated.push(...updated);
@@ -192,11 +233,11 @@ async function initialSync(
   // Only now do we persist cursors, so an interrupted sync restarts cleanly.
   ctx.folders.saveSyncState(folder.id, {
     uidvalidity: Number(mb.uidValidity),
-    uidnext: mb.uidNext,
+    uidnext: next,
     highestmodseq: mb.highestModseq !== undefined ? mb.highestModseq.toString() : null,
     serverExists: mb.exists,
     lastSyncAt: ctx.now(),
-    oldestSyncedUid: picks.length > 0 ? Math.min(...picks) : mb.uidNext,
+    oldestSyncedUid: picks.length > 0 ? Math.min(...picks) : next,
     historyComplete: mb.exists <= picks.length,
   });
   return res;
@@ -233,14 +274,17 @@ async function incrementalSync(
   const fromUid = state.uidnext ?? 1;
   const oldest = state.oldestSyncedUid ?? 1;
 
-  // 1. New messages.
-  if (mb.exists > 0 && mb.uidNext > fromUid) {
+  let next = Math.max(nextUid(mb, []), fromUid);
+
+  // 1. New messages. (A server that does not tell UIDNEXT is always asked.)
+  if (mb.exists > 0 && (!mb.uidNext || mb.uidNext > fromUid)) {
     const rows = (
       (await client.fetchAll(`${fromUid}:*`, HEADER_QUERY, {
         uid: true,
       })) as unknown as FetchedLike[]
     ).filter((m) => m.uid >= fromUid);
-    const { added, updated } = upsertFetched(ctx, folder, rows);
+    next = Math.max(next, nextUid(mb, rows.map((m) => m.uid)));
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);
     res.added.push(...added);
@@ -260,6 +304,7 @@ async function incrementalSync(
   // 2. Flag changes and expunges.
   let serverUids: Set<number> | null = null;
   let flagUpdates: ReturnType<typeof diffFlags> = [];
+  const range = syncedRange(ctx, folder.id, oldest);
   if (mb.exists === 0) {
     serverUids = new Set();
   } else {
@@ -267,7 +312,7 @@ async function incrementalSync(
     const queued = ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id);
     // All rows, also older ones that a search on the server brought: CONDSTORE reports changes of any age.
     const local = ctx.messages
-      .flagRows(folder.id)
+      .flagRows(folder.id, 1)
       .filter((r) => !queued || !queued.has(r.id));
     const canCondstore = serverModseq !== null && state.highestmodseq !== null;
     let usedCondstore = false;
@@ -284,7 +329,7 @@ async function incrementalSync(
           modseq: m.modseq?.toString() ?? null,
         }));
         flagUpdates = diffFlags(local, remote);
-        const all = (await client.search({ uid: `${oldest}:*` }, { uid: true })) || [];
+        const all = answered(await client.search({ uid: range.set }, { uid: true }));
         serverUids = new Set(all);
         usedCondstore = true;
       } catch (e) {
@@ -296,7 +341,7 @@ async function incrementalSync(
     }
     if (!usedCondstore) {
       const all = (await client.fetchAll(
-        `${oldest}:*`,
+        range.set,
         { uid: true, flags: true },
         { uid: true },
       )) as unknown as FetchedLike[];
@@ -307,17 +352,23 @@ async function incrementalSync(
       );
     }
   }
+  // Nothing is removed, and no cursor moves on, with an answer that is not complete.
+  stillConnected(client);
   if (flagUpdates.length > 0) {
     res.updated.push(...ctx.messages.applyFlags(folder.id, flagUpdates));
   }
   if (serverUids) {
-    const localUids = ctx.messages.flagRows(folder.id, oldest).map((r) => r.uid);
-    const gone = findExpunged(localUids, serverUids, oldest);
+    // Rows from `next` on are not in our picture of the folder: an upload or a move of ours that ran on
+    // another connection meanwhile has just put them there.
+    const localUids = ctx.messages.flagRows(folder.id, 1).map((r) => r.uid).filter((uid) => uid < next && range.asked(uid));
+    const gone = findExpunged(localUids, serverUids);
     if (gone.length > 0) res.removed.push(...ctx.messages.deleteByUids(folder.id, gone));
+    // The same answer the other way round: mail that is on the server and not here (looked at later).
+    noteGaps(ctx, folder, serverUids, oldest, next);
   }
 
   ctx.folders.saveSyncState(folder.id, {
-    uidnext: Math.max(mb.uidNext, fromUid),
+    uidnext: next,
     highestmodseq: serverModseq,
     serverExists: mb.exists,
     lastSyncAt: ctx.now(),
@@ -360,12 +411,12 @@ export async function loadOlder(
     // Folder changed under us; a normal sync will purge and restart.
     return { fetched: 0, reachedStart: false };
   }
-  const older = (await client.search({ uid: `1:${oldest - 1}` }, { uid: true })) || [];
+  const older = answered(await client.search({ uid: `1:${oldest - 1}` }, { uid: true }));
   const picks = pickInitialUids(older, OLDER_PAGE);
   let fetched = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const rows = await fetchHeaders(client, batch);
-    const { added, updated } = upsertFetched(ctx, folder, rows);
+    const { added, updated } = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     fetched += added.length;
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);

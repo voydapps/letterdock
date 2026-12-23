@@ -236,7 +236,9 @@ function isTrackingUrl(u: string): boolean {
  */
 export function cleanSnippetText(src: string): string {
   let s = replaceImageMarks(stripCss(stripJsonBlobs(src)))
-    .replace(/\[\s*(?:image|img|inline image|cid)\b\S*/gi, ' ');
+    .replace(/\[\s*(?:(?:image|img|inline image|cid)\b|data:[a-z]+\/)\S*/gi, ' ')
+    // Pictures written into the text: data:image/png;base64,iVBOR...
+    .replace(/\bdata:[a-z]+\/[a-z0-9.+-]{1,60}[;,]\S*/gi, ' ');
   // Markdown-style [text](url): keep the text.
   s = unwrapMarkdownLinks(s)
     // Links in angle brackets or square brackets, and bare URLs.
@@ -293,6 +295,22 @@ function snippetFrom(fullText: string | null, fullHtml: string | null, max: numb
   return html ? finishSnippet(cleanSnippetText(stripHtml(html)), max) : '';
 }
 
+/**
+ * Is this stored text one that the mail parser made from the HTML (before 0.7), not a part of the mail?
+ * `source`: the raw message, when it is stored. For the repair job only.
+ */
+export function isGeneratedText(text: string, html: string, source: Uint8Array | null): boolean {
+  if (source) {
+    const raw = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1');
+    if (!/^content-type:\s*text\/plain\b/im.test(raw)) return true;
+  }
+  if (/\[data:[a-z]+\//i.test(text.slice(0, PREVIEW_INPUT_CHARS))) return true;
+  // The same words, but some in capitals (headings).
+  const a = makeSnippet(text, null).slice(0, 40);
+  const b = makeSnippet(null, html).slice(0, 40);
+  return a !== b && a.toLowerCase() === b.toLowerCase();
+}
+
 /** Last guard: escaped markup (&lt;div&gt;) still there after cleaning is stripped once more. */
 function finishSnippet(s: string, max: number): string {
   if (s && looksLikeMarkup(s)) s = cleanSnippetText(stripHtml(s));
@@ -301,7 +319,10 @@ function finishSnippet(s: string, max: number): string {
 
 /** Text stored in the search index, capped at 100 KB (ARCHITECTURE 5.5). */
 export function ftsText(text: string | null, html: string | null): string {
-  const src = text && text.trim() ? text : html ? stripHtml(html.slice(0, SEARCH_INPUT_CHARS)) : '';
+  const plain = text && text.trim() ? text : '';
+  const fromHtml = html ? stripHtml(html.slice(0, SEARCH_INPUT_CHARS)) : '';
+  // The text part can be just a footer, or "open this in your browser": then the words are in the HTML.
+  const src = !plain ? fromHtml : fromHtml.length > plain.trim().length ? `${plain}\n${fromHtml}` : plain;
   return src.slice(0, 100 * 1024);
 }
 

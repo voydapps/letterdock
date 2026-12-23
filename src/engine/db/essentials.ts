@@ -14,6 +14,14 @@ const KEPT_KV = ['contacts.backfill'];
 /** Waiting changes that can be repeated safely. Permanent deletes are left out: the user can do them again. */
 const KEPT_OPS = ['flag', 'move', 'replied', 'folderCreate', 'folderRename'];
 
+/**
+ * Notes in the kv table of a repaired database, written before it is used, so they survive a stop at any
+ * later point. SUMMARY: what the repair kept (shown to the user once). LOOSE: files of unsent mail without
+ * a row are not moved aside yet; until then nothing may delete them.
+ */
+export const REPAIR_SUMMARY_KEY = 'repair.summary';
+export const REPAIR_LOOSE_KEY = 'repair.loose';
+
 export interface CopyOptions {
   /** Also copy changes that wait for the server (only from the live database: old ones are out of date). */
   pendingOps: boolean;
@@ -165,7 +173,10 @@ function copyMessages(src: Db, dst: Db, info: TableInfo): boolean {
   return ok;
 }
 
-/** Remove what points at something that was not copied. */
+/**
+ * Remove what points at something that was not copied. The kept rows may be out of date: without `uidnext`,
+ * the first sync of their folder compares each of them with the server (imap/rowCheck.ts).
+ */
 function tidy(dst: Db): void {
   dst.exec(`
     DELETE FROM message WHERE uid <= 0
@@ -186,6 +197,8 @@ function tidy(dst: Db): void {
     DELETE FROM message_fts WHERE rowid NOT IN (SELECT id FROM message);
     UPDATE draft_state SET source_message_pk = NULL WHERE source_message_pk NOT IN (SELECT id FROM message);
     UPDATE draft_state SET local_message_pk = NULL WHERE local_message_pk NOT IN (SELECT id FROM message);
+    UPDATE message SET draft_sync = NULL WHERE draft_sync IS NOT NULL
+      AND id NOT IN (SELECT local_message_pk FROM draft_state WHERE local_message_pk IS NOT NULL);
   `);
   const has = dst.prepare('SELECT 1 FROM message WHERE id = ?');
   for (const t of ['outbox', 'scheduled_send']) {

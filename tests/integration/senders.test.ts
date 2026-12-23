@@ -44,9 +44,10 @@ async function ready(accountId: string): Promise<void> {
   await waitForInboxCursors(h!, [accountId]);
   await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
 }
-async function boot(o: FakeImapOptions, ho: HarnessOptions = {}, acc: object = {}) {
+async function boot(o: FakeImapOptions, ho: HarnessOptions = {}, acc: object = {}, before?: () => Promise<void>) {
   server = await startFakeImap(o);
   h = await createHarness(server, ho);
+  await before?.();
   const a = await h.addAccount(acc);
   await ready(a.id);
   return a;
@@ -95,7 +96,7 @@ describe('choices, with a server', () => {
     await call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'trash' } });
     await call('senderChoice.set', { addresses: ['bob@x.example'], choice: { mode: 'age', days: 3 } });
     await h!.cleanup();
-    server!.deliver('INBOX', mail('While off'));
+    server!.deliver('INBOX', mail('While off', { daysAgo: -4 })); // the server confirms the date
     h = await createHarness(server!, { ...o, now: () => Date.now() + 4 * DAY });
     // By the (moved) clock of this engine the choice was made 4 days ago and "While off" came after it.
     h.engine.start();
@@ -125,25 +126,39 @@ describe('choices, with a server', () => {
   });
 
   it('a move that the server refuses is not in the History, and is not tried again', async () => {
-    const acc = await boot({ inbox: [mail('One', { daysAgo: 5 })] });
+    const acc = await boot({ inbox: [mail('One', { daysAgo: 5 }), mail('Today', { from: 'bob@x.example' })] });
     server!.rejectCommands(['UID MOVE']);
     await call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'age', days: 3 } });
     await h!.engine.senders.choices.passAll();
     await waitFor('refused', () => h!.eventsOfType('action:failed').length === 1);
-    expect(here(acc.id, 'inbox')).toEqual(['One']);
+    expect(here(acc.id, 'inbox')).toEqual(['One', 'Today']);
     expect(await history()).toMatchObject({ items: [], today: 0 });
     expect(await call('senderChoice.list')).toMatchObject([{ moved: 0 }]);
     server!.allowCommands();
     await h!.engine.senders.choices.passAll();
     await h!.engine.actions.drain();
-    expect(here(acc.id, 'inbox')).toEqual(['One']);
-    expect(on('INBOX')).toEqual(['One']);
+    expect(here(acc.id, 'inbox')).toEqual(['One', 'Today']);
+    expect(on('INBOX')).toEqual(['One', 'Today']);
+  });
+
+  it('a new account: a choice from before does not touch the people the user writes to there', async () => {
+    const acc = await boot({
+      inbox: [mail('From Ana', { from: 'Ana <ana@x.example>', daysAgo: 6 }), mail('Old', { daysAgo: 6 }), mail('Today', { from: 'bob@x.example' })],
+      folders: { Sent: [{ raw: rawMessage({ subject: 'Hi', messageId: '<hi@x>', from: 'me@example.com', to: 'ana@x.example', date: new Date() }), flags: ['\\Seen'] }] },
+    }, {}, {}, async () => {
+      await call('senderChoice.set', { addresses: [NEWS, 'ana@x.example'], choice: { mode: 'age', days: 3 } });
+    });
+    await inTrash(acc.id, 'Old');
+    await h!.engine.senders.choices.idle();
+    expect(here(acc.id, 'inbox')).toEqual(['From Ana', 'Today']);
+    expect(await call('senderChoice.list')).toMatchObject([{ address: 'ana@x.example', paused: true, moved: 0 }, { address: NEWS, moved: 1 }]);
   });
 
   it('a rebuilt Inbox (new UIDVALIDITY) is no new mail', async () => {
-    const acc = await boot({ inbox: [mail('One'), mail('Two')] });
+    const [one, two] = [mail('One'), mail('Two')]; // (made once: another date line would be another mail)
+    const acc = await boot({ inbox: [one, two] });
     await call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'trash' } });
-    server!.resetMailbox('INBOX', [mail('Two'), mail('One')]);
+    server!.resetMailbox('INBOX', [two, one]);
     await h!.engine.sessions.get(acc.id).syncFolderById(h!.folderByRole(acc.id, 'inbox').id);
     await h!.engine.senders.choices.passAll();
     expect(here(acc.id, 'inbox')).toEqual(['One', 'Two']);
@@ -171,7 +186,7 @@ describe('clean up, with a server', () => {
     h = await createHarness(server!, o);
     h.engine.start();
     await ready(acc.id);
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 2, gone: 1, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 3, restored: 2, gone: 1, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One', 'Star']);
     expect(on('Projects')).toEqual(['Three']);
@@ -192,7 +207,7 @@ describe('clean up, with a server', () => {
     expect(on('Trash')).toEqual(['One', 'Three']);
     expect(h!.inboxMessages(acc.id)).toMatchObject([{ subject: 'Two', flagged: true }]);
     expect((await history()).items).toMatchObject([{ count: 2, restored: 0 }]);
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 2, gone: 0, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0, unsure: 0 });
   });
 
   it('the server did the move, but the answer never came (crash): undo finds the mail in Trash', async () => {
@@ -208,7 +223,7 @@ describe('clean up, with a server', () => {
     await call('system.networkChanged', { online: true });
     await waitFor('sent', () => h!.engine.sessions.statuses()[0]?.state === 'online' && h!.engine.actions.count(acc.id) === 0);
     expect(on('Trash')).toEqual(['One', 'Two']);
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 2, gone: 0, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 2, gone: 0, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One', 'Two']);
     expect(on('Trash')).toEqual([]);
@@ -221,10 +236,10 @@ describe('clean up, with a server', () => {
     // The row is gone here (an emptied cache), the mail is in Trash on the server.
     for (const m of h!.folderMessages(h!.folderByRole(acc.id, 'trash').id)) h!.engine.ctx.messages.deleteById(m.id);
     await call('system.networkChanged', { online: false });
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 0, gone: 0, later: 1 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 1, restored: 0, gone: 0, later: 1, unsure: 0 });
     await call('system.networkChanged', { online: true });
     await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
-    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 1, gone: 0, later: 0 });
+    expect(await call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0, unsure: 0 });
     await sent(acc.id);
     expect(on('INBOX')).toEqual(['One']);
   });
@@ -314,7 +329,7 @@ describe('clean up, with a server', () => {
       expect(log).toMatchObject([{ kind: 'clean', count: moved.length }]);
       expect(box.engine.actions.count('a')).toBe(moved.length);
       expect(await box.call('senderChoice.list')).toEqual([]); // saved at the end only
-      expect(await box.call('cleanupLog.undo', { id: log[0]!.id })).toEqual({ restored: moved.length, gone: 0, later: 0 });
+      expect(await box.call('cleanupLog.undo', { id: log[0]!.id })).toEqual({ asked: moved.length, restored: moved.length, gone: 0, later: 0, unsure: 0 });
       expect(changedIds(before, box.state())).toEqual([]);
       expect(box.engine.actions.count('a')).toBe(0);
     } finally {

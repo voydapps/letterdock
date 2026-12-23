@@ -5,7 +5,7 @@ import type { ContactService } from './contacts/contactService';
 import type { Db } from './db/connection';
 import type { AccountRepo } from './db/repos/accountRepo';
 import type { FolderRepo, FolderRow, ListedFolder } from './db/repos/folderRepo';
-import type { MessageRepo, MessageRow } from './db/repos/messageRepo';
+import type { HeaderInput, MessageRepo, MessageRow } from './db/repos/messageRepo';
 import type { ConnTimings } from './imap/connTimings';
 import type { Logger } from './logger';
 import type { PrefetchResult } from './messages/prefetch';
@@ -170,13 +170,15 @@ export interface PendingOpsApi {
   folderGen?(accountId: string): number;
   /** The folder is created or renamed here but not on the server yet: do not sync it. */
   isFolderPending?(accountId: string, folderId: number): boolean;
-  /** The move of this message that waits or runs, if any. */
+  /** While moves of this message wait: where the server has it (`uid` null or `sure` false: look for it). */
   findMove?(
     accountId: string,
     msgId: number,
-  ):
-    | { srcFolderId: number; origUid: number; srcUv: number | null; mid: string | null; inFlight: boolean }
-    | undefined;
+  ): { path: string | null; uid: number | null; uv: number | null; sure: boolean; destPath: string | null; inFlight: boolean } | undefined;
+  /** Which of these headers of a folder are mail whose move out of it waits (their uids). A move learns the new number. */
+  leaving?(accountId: string, folderId: number, uv: number, rows: readonly HeaderInput[]): Set<number>;
+  /** These folders are gone from the server; their rows are about to be removed. */
+  foldersGone?(accountId: string, folders: FolderRow[]): void;
 }
 
 /** Drafts as the sync and action code sees them (implemented by ComposeService). */
@@ -222,8 +224,6 @@ export type SendPoint = 'beforeConnect' | 'handedOver' | 'accepted' | 'marked' |
 
 /** The send-later scheduler, as the compose code sees it (implemented by ScheduledService). */
 export interface SchedulerApi {
-  /** Picked files that scheduled messages still need (the cleanup must keep them). */
-  protectedTokens(): Set<string>;
   /**
    * A message that came from a scheduled send is finished for the schedule: 'sent', 'failed' for good, or
    * 'unclear' (it may have been sent). The last two wait in the Outbox for the user.
@@ -266,6 +266,8 @@ export interface SendersApi {
   afterSync(folder: FolderRow, res: { added: number[] }): Promise<void>;
   /** The user opened this message. */
   opened(row: MessageRow): void;
+  /** Mail that was missing here was just stored (imap/gapCheck.ts). Call it in the same step. */
+  foundLate(folder: FolderRow, ids: readonly number[]): void;
 }
 
 export interface EngineContext {
@@ -313,6 +315,8 @@ export interface EngineContext {
   sendRetryDelaysMs?: number[];
   /** Waits between two looks into the Sent folder for a message that may have been sent. */
   sentCheckDelaysMs?: number[];
+  /** Wait before an Outbox step that broke off (a full disk) is looked at again. Default 60000. */
+  outboxRetryMs?: number;
   /** Test-only: called at the named points of a send, so a test can stop the process exactly there. */
   sendCheckpoint?: (point: SendPoint) => Promise<void> | void;
   /** Test-only: extra CA certificate trusted for SMTP TLS. Never set in production. */
@@ -329,6 +333,12 @@ export interface EngineContext {
   prefetchStartDelayMs?: number;
   /** Pause between two background downloads of one account. Default 250. */
   prefetchGapMs?: number;
+  /** Wait before the check for missing mail starts (see imap/gapRunner.ts). Default 15000. */
+  gapCheckDelayMs?: number;
+  /** Pause between two steps of that check. Default 300. */
+  gapPauseMs?: number;
+  /** An account is about to be removed (written down first: older backups still hold its data). */
+  onAccountRemoving?: (accountId: string) => void;
   /** An account was removed: older backups that still hold its data are replaced. */
   onAccountRemoved?: () => void;
   /** Pause of an account after a server rate-limit answer. Default 10 minutes. */

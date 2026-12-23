@@ -90,6 +90,8 @@ describe('loadOlder during the first sync', () => {
         .every((f) => f.uidvalidity !== null),
     );
     await new Promise((r) => setTimeout(r, 100));
+    // ... and the last folder is really done: its run would be counted as a second writer.
+    await waitFor('no sync runs', () => h!.engine.sessions.get(accountId).getStatus().state === 'online');
   }
 
   /** Count jobs that run at the same time on the account (sync and load older both use `run`). */

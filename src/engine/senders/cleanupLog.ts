@@ -11,7 +11,7 @@ import type {
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import type { ActionService, MoveEntry } from '../messages/actionService';
-import { DAY_MS } from './senderMail';
+import { DAY_MS, type SenderMail } from './senderMail';
 
 const KEEP_MS = 30 * DAY_MS;
 const MAX_ENTRIES = 1000;
@@ -57,11 +57,15 @@ export function dayOf(ms: number): string {
 }
 
 export class CleanupLog {
+  /** Entries that are being undone. */
   private running = new Set<number>();
+  /** Entries that a job is still writing to. */
+  private busy = new Map<number, number>();
 
   constructor(
     private readonly ctx: EngineContext,
     private readonly actions: ActionService,
+    private readonly mail: SenderMail,
   ) {}
 
   // ---------- writing ----------
@@ -72,6 +76,20 @@ export class CleanupLog {
       .prepare('INSERT INTO cleanup_log (ts, kind, address, name, senders, mode, days, day) VALUES (?,?,?,?,?,?,?,?)')
       .run(now, e.kind, e.address, e.name, e.senders ?? 1, e.mode ?? null, e.days ?? null, dayOf(now));
     return Number(r.lastInsertRowid);
+  }
+
+  /**
+   * A job writes to this entry: it is not removed, however old or empty it is, until the returned function is called.
+   * Then it is removed when nothing was moved.
+   */
+  keep(logId: number): () => void {
+    this.busy.set(logId, (this.busy.get(logId) ?? 0) + 1);
+    return () => {
+      const n = this.busy.get(logId)! - 1;
+      if (n > 0) this.busy.set(logId, n);
+      else this.busy.delete(logId);
+      this.dropIfEmpty(logId);
+    };
   }
 
   /** Today's entry of a choice, as long as nothing of it was undone. */
@@ -94,8 +112,7 @@ export class CleanupLog {
        VALUES (?,?,?,?,?,?,?,?,?)`,
     );
     for (const m of moved) {
-      const from = m.restoreFolderId ?? m.srcFolderId;
-      const folder = this.ctx.folders.row(from);
+      const folder = this.ctx.folders.row(m.srcFolderId);
       const row = this.ctx.messages.row(m.id)!;
       ins.run(logId, m.accountId, m.key!, m.messageIdHeader, m.dateMs ?? row.date_ms, m.id, folder?.id ?? null, folder?.path ?? '', row.subject.slice(0, 200));
     }
@@ -108,6 +125,7 @@ export class CleanupLog {
 
   /** An entry without messages and without a choice says nothing. */
   dropIfEmpty(logId: number): void {
+    if (this.busy.has(logId)) return;
     this.ctx.db.prepare('DELETE FROM cleanup_log WHERE id = ? AND count = 0 AND choices_json IS NULL').run(logId);
   }
 
@@ -133,18 +151,39 @@ export class CleanupLog {
     return res;
   }
 
+  /** Undo queued the way back, but the server did not do it: in Trash again, or gone from there. */
+  notRestored(entries: { key: string; logId: number; gone: boolean }[]): void {
+    const mark = this.ctx.db.prepare(
+      'UPDATE cleanup_item SET state = ?, tried = 1 WHERE id = (SELECT id FROM cleanup_item WHERE key = ? AND log_id = ? AND state = 1 LIMIT 1)',
+    );
+    const count = this.ctx.db.prepare('UPDATE cleanup_log SET restored = restored - 1, gone = gone + ? WHERE id = ?');
+    let n = 0;
+    for (const e of entries) {
+      if (mark.run(e.gone ? 2 : 0, e.key, e.logId).changes === 0) continue;
+      count.run(e.gone ? 1 : 0, e.logId);
+      n++;
+    }
+    if (n > 0) this.changed();
+  }
+
   prune(): void {
     const db = this.ctx.db;
     const before = db.prepare('SELECT COUNT(*) FROM cleanup_log').pluck().get() as number;
     if (before === 0) return;
-    db.prepare('DELETE FROM cleanup_log WHERE ts < ?').run(this.ctx.now() - KEEP_MS);
-    db.prepare('DELETE FROM cleanup_log WHERE id NOT IN (SELECT id FROM cleanup_log ORDER BY ts DESC, id DESC LIMIT ?)').run(MAX_ENTRIES);
+    const busy = JSON.stringify([...this.busy.keys(), ...this.running]);
+    const FREE = 'id NOT IN (SELECT value FROM json_each(?))';
+    // Entries are written one after the other: one with an earlier time than the entry before it was written while
+    // the clock of the PC was behind. It is at least as young as that one.
+    db.prepare(
+      `DELETE FROM cleanup_log WHERE ${FREE} AND id IN (SELECT id FROM (SELECT id, MAX(ts) OVER (ORDER BY id) AS t FROM cleanup_log) WHERE t < ?)`,
+    ).run(busy, this.mail.safeNow() - KEEP_MS);
+    db.prepare(`DELETE FROM cleanup_log WHERE ${FREE} AND id NOT IN (SELECT id FROM cleanup_log ORDER BY id DESC LIMIT ?)`).run(busy, MAX_ENTRIES);
     // The newest entry always stays, however big it is.
     db.prepare(
-      `DELETE FROM cleanup_log WHERE id IN (
-         SELECT id FROM (SELECT id, SUM(count) OVER (ORDER BY ts DESC, id DESC) AS upto, ROW_NUMBER() OVER (ORDER BY ts DESC, id DESC) AS nr FROM cleanup_log)
+      `DELETE FROM cleanup_log WHERE ${FREE} AND id IN (
+         SELECT id FROM (SELECT id, SUM(count) OVER (ORDER BY id DESC) AS upto, ROW_NUMBER() OVER (ORDER BY id DESC) AS nr FROM cleanup_log)
           WHERE upto > ? AND nr > 1)`,
-    ).run(MAX_ITEMS);
+    ).run(busy, MAX_ITEMS);
     if ((db.prepare('SELECT COUNT(*) FROM cleanup_log').pluck().get() as number) !== before) this.changed();
   }
 
@@ -173,10 +212,12 @@ export class CleanupLog {
     const at = req.cursor ? this.row(req.cursor) : null;
     const rows = this.ctx.db
       .prepare(
-        `SELECT l.*, EXISTS (SELECT 1 FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0) AS open FROM cleanup_log l WHERE count > 0 ${at ? 'AND (ts < @ts OR (ts = @ts AND id < @id))' : ''}
+        `SELECT l.*, EXISTS (SELECT 1 FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0) AS open,
+                (SELECT COUNT(*) FROM cleanup_item i WHERE i.log_id = l.id AND i.state = 0 AND i.tried = 1) AS unsure
+           FROM cleanup_log l WHERE count > 0 ${at ? 'AND (ts < @ts OR (ts = @ts AND id < @id))' : ''}
           ORDER BY ts DESC, id DESC LIMIT @limit`,
       )
-      .all({ limit: limit + 1, ...(at ? { ts: at.ts, id: at.id } : {}) }) as (LogRow & { open: number })[];
+      .all({ limit: limit + 1, ...(at ? { ts: at.ts, id: at.id } : {}) }) as (LogRow & { open: number; unsure: number })[];
     const items = rows.slice(0, limit).map(
       (r): CleanupLogEntry => ({
         id: r.id,
@@ -190,6 +231,8 @@ export class CleanupLog {
         count: r.count,
         restored: r.restored,
         gone: r.gone,
+        unsure: r.unsure,
+        asked: r.restored + r.gone + r.unsure,
         // Not from the numbers: the mail of a removed account is not listed any more.
         undone: r.open === 0,
       }),
@@ -224,13 +267,13 @@ export class CleanupLog {
     try {
       const itemOf = new Map<MoveEntry, number>();
       const left: MoveEntry[] = [];
-      let noTrash = 0;
+      const nowhere: number[] = [];
       for (const i of this.ctx.db.prepare('SELECT * FROM cleanup_item WHERE log_id = ? AND state = 0 ORDER BY id').all(id) as ItemRow[]) {
         const trash = this.ctx.folders.rowByRole(i.account_id, 'trash');
         const from = (i.folder_id !== null ? this.ctx.folders.row(i.folder_id) : null) ?? this.ctx.folders.rowByPath(i.account_id, i.folder_path);
         const target = from ?? this.ctx.folders.rowByRole(i.account_id, 'inbox');
         if (!trash || !target) {
-          noTrash++;
+          nowhere.push(i.id);
           continue;
         }
         const e: MoveEntry = {
@@ -238,7 +281,6 @@ export class CleanupLog {
           accountId: i.account_id,
           srcFolderId: target.id,
           destFolderId: trash.id,
-          origUid: 0,
           messageIdHeader: i.message_id,
           key: i.key,
           dateMs: i.date_ms,
@@ -249,18 +291,21 @@ export class CleanupLog {
       const mark = this.ctx.db.prepare('UPDATE cleanup_item SET state = ? WHERE id = ?');
       const count = this.ctx.db.prepare('UPDATE cleanup_log SET restored = restored + ?, gone = gone + ? WHERE id = ?');
       const r = await this.actions.moveBack(left, (back) => {
-        for (const e of back) mark.run(1, itemOf.get(e));
-        count.run(back.length, 0, id);
-      });
+        count.run(back.reduce((n, e) => n + mark.run(1, itemOf.get(e)).changes, 0), 0, id);
+      }, id);
       // A message that is not found only counts as gone when the server could be asked for it.
-      const gone = [...r.elsewhere, ...r.lost.filter((e) => !e.unsure)];
-      if (gone.length > 0) {
-        this.ctx.db.transaction(() => {
-          for (const e of gone) mark.run(2, itemOf.get(e));
-          count.run(0, gone.length, id);
-        })();
-      }
-      return { ids: r.restored, restored: r.restored.length, gone: gone.length, later: r.elsewhere.length + r.lost.length - gone.length + noTrash };
+      // An item that is not there any more was held back or refused while this waited: it was never moved at all.
+      let gone = 0;
+      this.ctx.db.transaction(() => {
+        for (const e of [...r.elsewhere, ...r.lost.filter((x) => !x.unsure)]) gone += mark.run(2, itemOf.get(e)).changes;
+        if (gone > 0) count.run(0, gone, id);
+      })();
+      const open = r.lost.filter((e) => e.unsure);
+      const tried = this.ctx.db.prepare('UPDATE cleanup_item SET tried = 1 WHERE id = ?');
+      this.ctx.db.transaction(() => [...open.map((e) => itemOf.get(e)!), ...nowhere].forEach((i) => tried.run(i)))();
+      const later = open.filter((e) => e.offline).length;
+      const n = { restored: r.restored.length, gone, later, unsure: open.length - later + nowhere.length };
+      return { ids: r.restored, asked: n.restored + n.gone + n.later + n.unsure, ...n };
     } finally {
       this.running.delete(id);
       this.changed();

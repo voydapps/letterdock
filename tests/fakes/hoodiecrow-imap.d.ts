@@ -14,11 +14,17 @@ declare module 'hoodiecrow-imap' {
   }
   export interface HoodiecrowConnection {
     socket?: { destroy(): void };
+    /** Removes messages at once and tells every connection. */
+    expungeSpecificMessages(mailbox: HoodiecrowMailbox, which: (m: HoodiecrowMessage) => boolean): void;
     send(response: unknown, description: string, parsed: unknown, data: unknown): void;
   }
   export interface HoodiecrowServer {
     connections: Set<HoodiecrowConnection>;
     folderCache: Record<string, HoodiecrowMailbox>;
+    /** Asked before every command; a returned refusal is sent instead of running it. */
+    commandChecks: ((c: HoodiecrowConnection, parsed: { tag: string; command?: string; attributes?: unknown }) => { text: string } | undefined)[];
+    /** Told about every response line. */
+    outputHandlers: ((c: HoodiecrowConnection, response: unknown) => void)[];
     getMailbox(path: string): HoodiecrowMailbox | undefined;
     appendMessage(
       mailbox: string | HoodiecrowMailbox,

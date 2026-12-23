@@ -7,7 +7,6 @@
 import { promisify } from 'node:util';
 import { inflate as inflateCb } from 'node:zlib';
 import type {
-  ApplyActionRes,
   MessageId,
   UnsubscribeAuth,
   UnsubscribeInfo,
@@ -27,8 +26,6 @@ import {
 import type { EngineContext } from '../context';
 import type { MessageRow } from '../db/repos/messageRepo';
 import type { ComposeService } from '../smtp/composeService';
-import { chunk } from '../imap/syncDiff';
-import { breathe, PART, type ActionService, type MoveEntry } from './actionService';
 import type { MessageService } from './messageService';
 
 const inflate = promisify(inflateCb);
@@ -48,7 +45,6 @@ export class UnsubscribeService {
     private readonly ctx: EngineContext,
     private readonly messages: MessageService,
     private readonly compose: ComposeService,
-    private readonly actions: ActionService,
   ) {}
 
   private requireRow(id: MessageId): MessageRow {
@@ -206,28 +202,5 @@ export class UnsubscribeService {
       },
       { noDelay: true },
     );
-  }
-
-  // ---------- "Move all from this sender to Trash" ----------
-
-  // (`cleanup.preview` and `cleanup.run` do more; these stay for the menu entry of 0.6. The same mail counts.)
-
-  countFromSender(ids: MessageId[]): { count: number } {
-    return { count: ids.length };
-  }
-
-  async trashFromSender(accountId: string, ids: MessageId[]): Promise<ApplyActionRes> {
-    const trash = this.ctx.folders.rowByRole(accountId, 'trash');
-    if (ids.length === 0 || !trash) return { succeeded: [], failed: [] };
-    const all: ApplyActionRes = { succeeded: [], failed: [] };
-    const moved: MoveEntry[] = [];
-    for (const part of chunk(ids, PART)) {
-      const r = await this.actions.applyPart(part, { type: 'move', destFolderId: trash.id }, { by: 'app' });
-      all.succeeded.push(...r.res.succeeded);
-      all.failed.push(...r.res.failed);
-      moved.push(...r.moved);
-      if (part.length === PART) await breathe();
-    }
-    return moved.length > 0 ? { ...all, undoToken: this.actions.rememberUndo(moved), undoCount: moved.length } : all;
   }
 }

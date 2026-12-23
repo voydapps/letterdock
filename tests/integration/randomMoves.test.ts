@@ -1,0 +1,349 @@
+// Random work on a made-up mailbox with a server that is not always kind: moves, clean-ups, "Select all", undo at any
+// moment, a phone that sets flags, lost answers, folders that are rebuilt or deleted, Gmail with one mail in several
+// folders. Whatever happens:
+//   - mail the user did not choose does not change;
+//   - no mail disappears from the server without an order to delete it for good, and none is there twice;
+//   - undo and the History report only what is true on the server;
+//   - at the end this PC and the server show the same.
+import { afterEach, expect, it } from 'vitest';
+import { gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
+import type { GapHost } from '../../src/engine/imap/gapRunner';
+import type { ApplyActionRes, CleanupLogRes, SelectionSnapshot, UndoRes } from '../../src/shared/ipc';
+import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
+import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
+import { mulberry32 } from '../fakes/offlineMailbox';
+
+const NEWS = 'news@shop.example';
+const SEEDS = Number(process.env['RANDOM_SEEDS'] ?? 24);
+const STEPS = 14;
+let server: FakeImapServer | null = null;
+let h: Harness | null = null;
+let phone: ReturnType<typeof setInterval> | null = null;
+afterEach(async () => {
+  if (phone) clearInterval(phone);
+  phone = null;
+  await h?.cleanup();
+  await server?.close().catch(() => undefined);
+  h = server = null;
+});
+
+interface Mail {
+  /** Where it was at first. */
+  home: string;
+  /** Where it must be: after a move or an undo that said yes. Null: not known exactly. */
+  at: string | null;
+  chosen: boolean;
+  mayDie: boolean;
+  flags: Set<string>;
+}
+interface Step {
+  token: string;
+  /** Where the mails were before. */
+  from: Map<number, { name: string; path: string }>;
+}
+
+it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { timeout: 60_000 }, async (seed) => {
+  const rnd = mulberry32(seed * 104_729);
+  const pick = <T>(l: readonly T[]): T => l[Math.floor(rnd() * l.length)]!;
+  const some = <T>(l: readonly T[], share: number): T[] => l.filter(() => rnd() < share);
+  const kind = (['plain', 'noUidPlus', 'noMove', 'gmail'] as const)[seed % 4]!;
+  const said: string[] = [kind];
+  const say = (s: string) => void said.push(s);
+
+  // ---------- the mailbox ----------
+  const all = kind === 'gmail' ? 'All Mail' : null;
+  const TRASH = 'Trash';
+  const homes = ['INBOX', 'INBOX', 'INBOX', 'Projects', 'Shopping'];
+  const mails = new Map<string, Mail>();
+  const start = Date.now() - 86_400_000;
+  const rawOf = new Map<string, { raw: string; flags: string[]; internaldate: Date }>();
+  const boxes: Record<string, { raw: string; flags: string[]; internaldate: Date }[]> = { INBOX: [], Projects: [], Shopping: [] };
+  for (let i = 0; i < 16; i++) {
+    const name = `Mail ${i}`;
+    const home = pick(homes);
+    const at = new Date(start + i * 60_000);
+    let raw = rawMessage({ subject: name, messageId: `<m${i}@x>`, from: rnd() < 0.7 ? `News <${NEWS}>` : 'Bob <bob@x.example>', date: at });
+    if (i % 8 === 7 && kind !== 'gmail') raw = raw.replace(/^Message-ID:.*\r\n/im, '');
+    const flags = rnd() < 0.15 ? ['\\Flagged'] : [];
+    rawOf.set(name, { raw, flags, internaldate: at });
+    boxes[home]!.push(rawOf.get(name)!);
+    mails.set(name, { home, at: home, chosen: false, mayDie: false, flags: new Set(flags) });
+  }
+  const { INBOX, ...folders } = boxes;
+  if (all) folders[all] = [...rawOf.values()];
+  server = await startFakeImap({
+    inbox: INBOX!,
+    folders,
+    gmailLayout: kind === 'gmail',
+    plugins:
+      kind === 'noUidPlus' ? DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS')
+      : kind === 'noMove' ? DEFAULT_PLUGINS.filter((p) => p !== 'MOVE')
+      : DEFAULT_PLUGINS,
+  });
+  const srv = server;
+  h = await createHarness(srv);
+  const { engine } = h;
+  const acc = (await h.addAccount()).id;
+  await waitFor('all folders synced', () => {
+    const f = engine.ctx.folders.rowsForAccount(acc);
+    return f.length > 5 && f.every((x) => x.uidvalidity !== null || x.role === 'all');
+  });
+  await waitForInboxCursors(h, [acc]);
+  if (kind === 'gmail') engine.ctx.db.prepare("UPDATE account SET provider = 'gmail' WHERE id = ?").run(acc);
+
+  const call = <T>(ch: string, req?: unknown) => engine.handle(ch, req) as Promise<T>;
+  const nameIn = (raw: unknown) => /Subject: (.*)\r?\n/.exec(String(raw))![1]!;
+  const on = (path: string) => (srv.raw.getMailbox(path)?.messages ?? []).map((m) => ({ name: nameIn(m.raw), uid: m.uid, flags: m.flags }));
+  const paths = () => ['INBOX', 'Projects', 'Shopping', 'Archive', TRASH, ...(all ? [all] : [])].filter((p) => srv.raw.getMailbox(p) !== undefined);
+  const row = (path: string) => engine.ctx.folders.rowByPath(acc, path);
+  /** Also pinned mail, which the page lists apart. */
+  const rows = (path: string) =>
+    engine.ctx.db
+      .prepare('SELECT id, subject FROM message WHERE folder_id = ? AND flag_deleted = 0 ORDER BY date_ms DESC')
+      .all(row(path)?.id ?? -1) as { id: number; subject: string }[];
+  const visible = (more: string[] = []) => ['INBOX', 'Projects', 'Shopping', ...more].flatMap((path) => rows(path).map((m) => ({ id: m.id, name: m.subject, path })));
+  const whereOnServer = (name: string) => paths().filter((p) => on(p).some((m) => m.name === name));
+
+  /**
+   * What Gmail does by itself: a mail in Trash is in no other folder, every other one is in All Mail; one set of flags.
+   * In one step: a list that is acted on later would take away mail that was moved in the meantime.
+   */
+  const gmailRules = () => {
+    const c = [...srv.raw.connections][0];
+    if (!all || !c) return;
+    const inTrash = new Set(on(TRASH).map((m) => m.name));
+    const labels = ['INBOX', 'Projects', 'Shopping', 'Archive'].filter((p) => srv.raw.getMailbox(p));
+    for (const p of [...labels, all]) {
+      if (on(p).some((m) => inTrash.has(m.name))) c.expungeSpecificMessages(srv.mailbox(p), (m) => inTrash.has(nameIn(m.raw)));
+    }
+    const inAll = new Set(on(all).map((m) => m.name));
+    for (const p of labels) {
+      for (const m of on(p)) {
+        if (inAll.has(m.name)) continue;
+        inAll.add(m.name);
+        srv.deliver(all, { ...rawOf.get(m.name)!, flags: [...m.flags].filter((f) => f !== '\\Recent') });
+      }
+    }
+  };
+  if (all) phone = setInterval(gmailRules, 5);
+
+  /** One step of the check for missing mail, as the app runs it. */
+  const gap = (path: string, work: GapWork): Promise<GapAnswer> =>
+    (engine.sessions.get(acc) as unknown as { gaps: { host: GapHost } }).gaps.host.step(row(path)!.id, (c) =>
+      gapStep(engine.ctx, c, row(path)?.id ?? -1, () => 90, work),
+    );
+
+  // ---------- the work ----------
+  const twoOfIt = new Set<string>();
+  const steps: Step[] = [];
+  let online = true;
+  let jobs = 0;
+  const net = async (on_: boolean) => {
+    online = on_;
+    await call('system.networkChanged', { online: on_ });
+    await waitFor('the state', () => (engine.sessions.statuses()[0]?.state === 'offline') !== on_);
+  };
+  const job = async (channel: string, req: object) => {
+    const jobId = `j${++jobs}`;
+    await call(channel, { jobId, ...req });
+    return waitFor('job finished', () => h!.eventsOfType('job:progress').find((e) => e.jobId === jobId && e.finished));
+  };
+  const moved = (list: { id: number; name: string; path: string }[], to: string | null, token?: string) => {
+    for (const m of list) Object.assign(mails.get(m.name)!, { chosen: true, at: to });
+    if (token) steps.push({ token, from: new Map(list.map((m) => [m.id, m])) });
+  };
+  const clean = async () => {
+    const before = visible(['Archive']);
+    const end = await job('cleanup.run', { addresses: [NEWS], includeProtected: false });
+    // What it took is in its History entry (a folder that is rebuilt in the meantime gives every row another id).
+    const took = new Set(
+      end.undoToken ? (engine.ctx.db.prepare('SELECT subject FROM cleanup_item WHERE log_id = (SELECT max(id) FROM cleanup_log)').pluck().all() as string[]) : [],
+    );
+    const gone = [...took].map((name) => before.find((m) => m.name === name) ?? { id: -1, name, path: '' });
+    say(`clean-up: ${end.done}`);
+    // A flag that the phone set in the meantime keeps a mail, so it is not known yet which ones go.
+    moved(gone, null, end.undoToken);
+  };
+  const actions: [number, () => Promise<unknown>][] = [
+    [4, async () => {
+      const list = some(visible(), 0.25);
+      const dest = pick(['Projects', 'Shopping', 'INBOX', TRASH, 'Archive'].filter((p) => row(p)));
+      const mine = list.filter((m) => m.path !== dest);
+      if (mine.length === 0) return;
+      const r = await call<ApplyActionRes>('messages.apply', { messageIds: mine.map((m) => m.id), action: { type: 'move', destFolderId: row(dest)!.id } });
+      const ok = new Set(r.succeeded);
+      say(`move ${mine.map((m) => m.name.slice(5)).join(',')} to ${dest}${r.failed.length > 0 ? ` (${r.failed.length} failed)` : ''}`);
+      moved(mine.filter((m) => ok.has(m.id)), dest, r.undoToken);
+    }],
+    [2, clean],
+    [1, async () => {
+      const list = rows('INBOX').map((m) => ({ id: m.id, name: m.subject, path: 'INBOX' }));
+      const out = some(list, 0.3);
+      const s = await call<SelectionSnapshot>('selection.create', { scope: { kind: 'folder', folderId: row('INBOX')!.id }, unreadOnly: false, grouped: false });
+      const end = await job('selection.apply', { selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: out.map((m) => m.id) });
+      say(`select all but ${out.map((m) => m.name.slice(5)).join(',')}: ${end.done}`);
+      const inTrash = new Set(rows(TRASH).map((m) => m.subject));
+      const chosen = list.filter((m) => !out.some((o) => o.id === m.id));
+      moved(chosen, TRASH, end.undoToken);
+      for (const m of chosen) if (!inTrash.has(m.name)) mails.get(m.name)!.at = null; // the folder was read anew in the meantime
+    }],
+    [4, async () => {
+      if (steps.length === 0) return;
+      const s = steps.splice(Math.floor(rnd() * steps.length), 1)[0]!;
+      const r = await call<UndoRes>('messages.undo', { undoToken: s.token }).catch((e: { appError?: { code: string; retryable?: boolean } }) => {
+        if (!['NOT_FOUND', 'HOST_UNREACHABLE'].includes(e.appError?.code ?? '')) throw e;
+        if (e.appError!.retryable) steps.push(s); // the token must still work
+        return { restored: [] } as UndoRes;
+      });
+      if (r.later || r.unsure) steps.push(s);
+      if (r.asked !== undefined) expect(r.asked).toBe(r.restored.length + r.gone! + r.later! + r.unsure!);
+      for (const id of r.restored) {
+        // (A row that was made again has another id: find the mail by its name.)
+        const subject = engine.ctx.messages.row(id)?.subject; // (null: it is being read from the server again)
+        const m = [...s.from.values()].find((x) => x.name === subject);
+        // Gmail puts it back in the folder it was taken from: that can be All Mail.
+        const path = all ? engine.ctx.folders.row(engine.ctx.messages.row(id)?.folder_id ?? -1)?.path : m?.path;
+        if (m) mails.get(m.name)!.at = path && row(path) && path !== 'Shopping' && path !== all ? path : null;
+      }
+      if (r.restored.length > 0) for (const m of s.from.values()) if (!r.restored.some((id) => engine.ctx.messages.row(id)?.subject === m.name) && mails.get(m.name)!.at === TRASH) mails.get(m.name)!.at = null;
+      say(`undo: ${r.restored.length} of ${s.from.size}${r.later || r.unsure ? `, ${r.later}+${r.unsure} later` : ''}`);
+    }],
+    [3, async () => {
+      // The phone flags or unflags a mail.
+      const p = pick(paths().filter((x) => x !== all));
+      const m = pick(on(p));
+      if (!m) return;
+      const flag = pick(['\\Flagged', '\\Flagged', '\\Answered']);
+      const { flags } = mails.get(m.name)!;
+      const add = !flags.has(flag);
+      // Without MOVE a mail can be in two folders for a while, and then the flag is only on one of the two.
+      if (kind === 'noMove' && whereOnServer(m.name).length > 1) twoOfIt.add(m.name);
+      if (add) flags.add(flag);
+      else flags.delete(flag);
+      say(`phone ${add ? 'sets' : 'takes'} ${flag} ${m.name}`);
+      for (const x of all ? paths() : [p]) {
+        const box = srv.mailbox(x) as unknown as { HIGHESTMODSEQ?: number; messages: { raw: unknown; flags: string[]; MODSEQ?: number }[] };
+        for (const c of box.messages) {
+          if (nameIn(c.raw) !== m.name) continue;
+          c.flags = add ? [...c.flags, flag] : c.flags.filter((f) => f !== flag);
+          c.MODSEQ = box.HIGHESTMODSEQ = (box.HIGHESTMODSEQ ?? 1) + 1;
+        }
+      }
+    }],
+    [2, async () => {
+      say('answers get lost');
+      srv.loseAnswers(kind === 'noMove' ? ['UID COPY', 'UID EXPUNGE'] : ['UID MOVE'], 1);
+    }],
+    [2, async () => {
+      const p = pick(paths().filter((x) => x !== all));
+      say(`${p} is rebuilt`);
+      const now = on(p).map((m) => ({ ...rawOf.get(m.name)!, flags: [...m.flags].filter((f) => f !== '\\Recent') }));
+      srv.resetMailbox(p, now.reverse());
+      srv.dropConnections(); // a server can not do this under an open connection
+    }],
+    [2, async () => {
+      say(online ? 'offline' : 'online');
+      await net(!online);
+    }],
+    [2, async () => {
+      if (online) void engine.sessions.get(acc).syncFolderById(row(pick(['INBOX', 'Projects', TRASH]))!.id).catch(() => undefined);
+    }],
+    [1, async () => {
+      const f = row('Shopping');
+      if (!f) return;
+      for (const m of rows('Shopping')) {
+        const mail = mails.get(m.subject)!;
+        mail.chosen = true;
+        mail.at = null;
+      }
+      say(`delete Shopping (${rows('Shopping').map((m) => m.subject.slice(5)).join(',')})`);
+      // Mail that is on its way into the folder goes back; what is in it and shown there is deleted with it.
+      const shown = new Set(rows('Shopping').map((m) => m.subject));
+      const inIt = () => on('Shopping').forEach((m) => shown.has(m.name) && (mails.get(m.name)!.mayDie = true));
+      inIt();
+      const deleted = call('folders.delete', { folderId: f.id }).catch(() => undefined);
+      for (let i = 0; i < 20 && row('Shopping')?.id === f.id; i++) await new Promise((r) => setTimeout(r, 1)).then(inIt);
+      await deleted;
+    }],
+    [2, async () => {
+      const p = pick(['INBOX', 'Projects', 'Shopping', 'Shopping', TRASH]);
+      if (!online || !row(p)) return;
+      const work = newGapWork();
+      const run = gap(p, work).then((a) => say(`(missing mail in ${p}: ${a}, ${work.found} found)`), () => undefined);
+      if (rnd() < 0.5) await run;
+    }],
+    [1, async () => {
+      const m = pick(visible());
+      if (!m || m.path === 'Shopping') return;
+      say(`pin ${m.name}`);
+      engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(m.id);
+    }],
+    [2, () => new Promise((r) => setTimeout(r, Math.floor(rnd() * 60)))],
+  ];
+  const wheel = actions.flatMap(([n, f]) => Array.from({ length: n }, () => f));
+  const map = () => paths().map((p) => `${p}: ${on(p).map((m) => m.name.slice(5)).join(',')}`).join(' | ');
+  say(map());
+  try {
+    for (let i = 0; i < STEPS; i++) {
+      await pick(wheel)();
+      if (process.env['RANDOM_MAP']) say(`    ${map()}`);
+    }
+
+    // ---------- the end: everything gets through ----------
+    say('end');
+    srv.allowCommands();
+    if (!online) await net(true);
+    await waitFor('queue empty', async () => {
+      await engine.actions.flush(acc);
+      return engine.actions.count(acc) === 0;
+    });
+    const same = () =>
+      (!all || !on(TRASH).some((m) => whereOnServer(m.name).length > 1)) &&
+      paths().filter((p) => p !== all).every((p) => JSON.stringify(rows(p).map((m) => m.subject).sort()) === JSON.stringify(on(p).map((m) => m.name).sort()));
+    await waitFor('this PC and the server show the same', async () => {
+      if (engine.sessions.statuses()[0]?.state !== 'online') return false;
+      gmailRules();
+      for (const p of paths()) if (row(p) && p !== all) await engine.sessions.get(acc).syncFolderById(row(p)!.id).catch(() => undefined);
+      return same();
+    }, 15_000).catch(() => {
+      const show = (f: (p: string) => string[]) => Object.fromEntries(paths().map((p) => [p, f(p).sort()]));
+      expect(show((p) => rows(p).map((m) => m.subject))).toEqual(show((p) => on(p).map((m) => m.name)));
+    });
+
+    // Nothing is missing here, and the check for missing mail brings no second copy.
+    for (const p of paths()) {
+      if (p === all || !row(p) || row(p)!.uidnext === null) continue;
+      const work = newGapWork();
+      await waitFor(`${p} checked`, async () => (await gap(p, work).catch(() => 'later')) === 'done');
+      expect([p, 'missing', work.found]).toEqual([p, 'missing', 0]);
+      expect([p, rows(p).map((m) => m.subject).sort()]).toEqual([p, on(p).map((m) => m.name).sort()]);
+    }
+
+    for (const [name, m] of mails) {
+      const at = whereOnServer(name).filter((p) => p !== all);
+      const copies = paths().filter((p) => p !== all).flatMap((p) => on(p)).filter((x) => x.name === name);
+      const anywhere = whereOnServer(name).length;
+      if (!m.mayDie) expect([name, 'is there', anywhere > 0]).toEqual([name, 'is there', true]);
+      if (!twoOfIt.has(name)) expect([name, 'once', copies.length <= 1]).toEqual([name, 'once', true]);
+      if (!m.chosen) expect([name, at]).toEqual([name, [m.home]]);
+      if (m.at !== null && !m.mayDie && !twoOfIt.has(name)) expect([name, at]).toEqual([name, [m.at]]);
+      if (copies[0] && !twoOfIt.has(name)) {
+        const flags = [...copies[0].flags].filter((f) => f === '\\Flagged' || f === '\\Answered').sort();
+        expect([name, flags]).toEqual([name, [...m.flags].sort()]);
+      }
+    }
+    for (const p of paths().filter((x) => x !== all)) {
+      const real = new Map(on(p).map((m) => [m.uid, m.name]));
+      for (const m of rows(p)) expect([p, m.subject, real.get(engine.ctx.messages.row(m.id)!.uid)]).toEqual([p, m.subject, m.subject]);
+    }
+    // The History: what it lists as "in Trash" and nobody touched since is in Trash.
+    for (const e of (await call<CleanupLogRes>('cleanupLog.list', {})).items) {
+      expect(e.count).toBeGreaterThanOrEqual(e.asked);
+      const open = engine.ctx.db.prepare('SELECT subject FROM cleanup_item WHERE log_id = ? AND state = 0').pluck().all(e.id) as string[];
+      for (const s of open) if (mails.get(s)!.at === null && !mails.get(s)!.mayDie) say(`history ${e.id}: ${s} is in ${whereOnServer(s).join('+')}`);
+    }
+  } catch (e) {
+    say(map());
+    throw new Error(`${(e as Error).message}\n--- what happened ---\n${said.join('\n')}`, { cause: e });
+  }
+});

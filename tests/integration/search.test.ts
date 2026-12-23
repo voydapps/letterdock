@@ -242,6 +242,16 @@ describe('search.server', () => {
     expect(again.items).toHaveLength(1);
   });
 
+  it('does not list the copy of a draft that was thrown away', async () => {
+    const c = await boot();
+    const [acc] = c.h.engine.ctx.accounts.list();
+    server!.deliver('Drafts', { raw: rawMessage({ subject: 'Xylophone draft', messageId: '<gone@x>' }), flags: ['\\Draft'] });
+    c.h.engine.ctx.db.prepare('INSERT INTO draft_tombstone (account_id, message_id, created_at) VALUES (?, ?, ?)').run(acc!.id, '<gone@x>', Date.now());
+    const res = (await c.h.engine.handle('search.server', { query: 'xylophone' })) as ServerSearchRes;
+    expect(res).toMatchObject({ added: 0, items: [] });
+    await waitFor('deleted on the server', () => server!.mailbox('Drafts').messages.length === 0);
+  });
+
   it('understands operators and limits to the chosen accounts', async () => {
     const c = await boot();
     const res = (await c.h.engine.handle('search.server', {

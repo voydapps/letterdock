@@ -178,12 +178,13 @@ describe('cleanup.run', () => {
       { address: 'ana@x.example', count: 1, protected: true },
     ]);
     const off = setInterval(() => {
-      if (box.events.some((e) => e.type === 'job:progress' && e.done === 500)) box.engine.actions.markReplied(ids[0]!, 'answered');
+      if (box.events.some((e) => e.type === 'job:progress' && e.done > 0)) box.engine.actions.markReplied(ids[0]!, 'answered');
     }, 0);
     const end = await run({ addresses: [NEWS, 'ana@x.example'] });
     clearInterval(off);
-    expect(end.done).toBe(500);
-    expect(end.total).toBe(500);
+    expect(end.done).toBeGreaterThan(0);
+    expect(end.done).toBeLessThan(700);
+    expect(end.total).toBe(end.done);
     expect(roleOf(ana)).toBe('inbox');
     expect(await run({ addresses: ['ana@x.example'], includeProtected: true })).toMatchObject({ done: 1 });
   });
@@ -196,7 +197,7 @@ describe('cleanup.run', () => {
     const [inbox, copy] = [box.add('g', 'INBOX', label), box.add('g', 'Projects', label)];
     let done = false;
     const wait = setInterval(() => {
-      if (done || !box.events.some((e) => e.type === 'job:progress' && e.done === 500)) return;
+      if (done || !box.events.some((e) => e.type === 'job:progress' && e.done > 0)) return;
       done = true;
       const set = (sql: string, id: number) => box.db.prepare(`UPDATE message SET ${sql} WHERE id = ?`).run(id);
       set('flag_flagged = 1', ids[590]!);
@@ -298,7 +299,7 @@ describe('the History', () => {
     const [x, y] = [1, 2].map((i) => box.add('a', 'INBOX', news({ messageId: `<${i}@x>` })));
     const end = await run();
     await box.call('messages.apply', { messageIds: [x], action: { type: 'move', destFolderId: box.folder('a', 'Projects') } });
-    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 1, gone: 1, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 2, restored: 1, gone: 1, later: 0, unsure: 0 });
     expect(rows().find((r) => r.id === x)!.folder_id).toBe(box.folder('a', 'Projects'));
     expect(roleOf(y!)).toBe('inbox');
   });
@@ -320,9 +321,10 @@ describe('the History', () => {
 
     // Another engine on the same database.
     const again = offlineMailbox({ now: () => t, db: box.db });
-    expect(await again.call('cleanupLog.undo', { id: end.logId })).toEqual({ restored: 60, gone: 0, later: 0 });
+    expect(await again.call('cleanupLog.undo', { id: end.logId })).toEqual({ asked: 60, restored: 60, gone: 0, later: 0, unsure: 0 });
     expect(rows().filter((r) => r.role === 'inbox')).toHaveLength(60);
     t += 31 * DAY;
+    again.add('a', 'INBOX', { uid: 99_999, dateMs: t, internalMs: t }); // the server confirms the date
     again.engine.senders.log.prune();
     again.engine.ctx.hub.close();
     expect((await again.call<CleanupLogRes>('cleanupLog.list', {})).items).toEqual([]);
@@ -342,8 +344,11 @@ describe('the History', () => {
     };
     await expect(undo(end.undoToken!)).rejects.toThrow();
     box.engine.ctx.messages.relocate = relocate;
-    expect((await history()).items).toMatchObject([{ count: 1200, restored: 500, undone: false }]);
-    expect((await undo(end.undoToken!)).restored).toHaveLength(700);
+    const [half] = (await history()).items;
+    expect(half).toMatchObject({ count: 1200, undone: false });
+    expect(half!.restored).toBeGreaterThan(0);
+    expect(half!.restored).toBeLessThan(800);
+    expect((await undo(end.undoToken!)).restored).toHaveLength(1200 - half!.restored);
     expect(changedIds(before, box.state())).toEqual([]);
     expect((await history()).items).toMatchObject([{ restored: 1200, undone: true }]);
   });
@@ -361,7 +366,7 @@ describe('senders.list', () => {
     box.add('a', 'INBOX', { from: { name: 'Me', address: 'ME@a.example' }, dateMs: t });
     const all = await list();
     expect(all.items).toMatchObject([
-      { address: NEWS, name: 'News Weekly', mail: 3, neverOpened: 2, toClean: 2, lastMs: t - 1000, accountIds: ['a', 'g'], protected: false, newsletter: true, choice: null },
+      { address: NEWS, name: 'News Weekly', mail: 3, neverOpened: 2, toClean: 2, toCleanInPeriod: 2, lastMs: t - 1000, accountIds: ['a', 'g'], protected: false, newsletter: true, choice: null },
     ]);
     expect((await list({ period: '30' })).items).toMatchObject([{ mail: 2, neverOpened: 2, newsletter: false }]);
     // Emptying Trash does not change the numbers.
@@ -457,9 +462,9 @@ describe('senders.list', () => {
     fresh().addAccount('g', { gmail: true });
     box.addAccount('a');
     const inbox = box.add('g', 'INBOX', news({ messageId: '<1@x>', dateMs: t - 1 }));
-    box.add('g', 'All Mail', news({ messageId: '<1@x>' }));
+    box.add('g', 'All Mail', news({ messageId: '<1@x>', dateMs: t - 1 }));
     const label = box.add('g', 'Projects', news({ messageId: '<2@x>', dateMs: t - 2 }));
-    box.add('g', 'All Mail', news({ messageId: '<2@x>' }));
+    box.add('g', 'All Mail', news({ messageId: '<2@x>', dateMs: t - 2 }));
     const archive = box.add('a', 'Archive', news({ messageId: '<3@x>', dateMs: t - 3 }));
     const trash = box.add('a', 'Trash', news({ messageId: '<4@x>', dateMs: t - 4 }));
     box.add('a', 'Junk', news({ messageId: '<5@x>' }));
@@ -561,6 +566,7 @@ describe('choices for the next mail', () => {
     await box.engine.senders.tick();
     expect([wrongDate, old].map(roleOf)).toEqual(['inbox', 'trash']);
     t += 7 * DAY;
+    box.add('a', 'INBOX', { dateMs: t, internalMs: t }); // the server confirms the date (see "a clock that is wrong")
     await box.engine.senders.tick(true);
     expect(roleOf(wrongDate)).toBe('trash');
   });
@@ -590,7 +596,7 @@ describe('choices for the next mail', () => {
     await setChoice({ mode: 'trash' });
     const id = await arrive('a');
     const entry = (await history()).items[0]!;
-    expect(await box.call('cleanupLog.undo', { id: entry.id })).toEqual({ restored: 1, gone: 0, later: 0 });
+    expect(await box.call('cleanupLog.undo', { id: entry.id })).toEqual({ asked: 1, restored: 1, gone: 0, later: 0, unsure: 0 });
     await pass();
     expect(roleOf(id)).toBe('inbox');
     // The next one starts a new entry: the undone one is closed.

@@ -1,15 +1,13 @@
-// Mail that is on the server but not (or not any more) on this PC, found by its Message-ID.
+// Mail that is on the server but not (or not any more) on this PC.
 import type { ImapFlow, SearchObject } from 'imapflow';
 import { AppException } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import { fetchedToHeader, type FetchedLike } from './parse';
+import { findMails, openBox, type MailId } from './moveMails';
+import { checkStoredRows } from './rowCheck';
 import { chunk } from './syncDiff';
-import { fetchHeaders, learnContacts } from './syncFolder';
-
-/** More missing mail than this: read the list of the folder once instead of asking for each message. */
-const ASK_ONE_BY_ONE = 20;
+import { fetchHeaders, learnContacts, upsertFetched } from './syncFolder';
 
 /** Gmail's "All Mail" and "Starred" hold everything twice: they are never synced, only searched. */
 export function isNeverSynced(ctx: EngineContext, folder: FolderRow): boolean {
@@ -22,18 +20,35 @@ export function isNeverSynced(ctx: EngineContext, folder: FolderRow): boolean {
  * together with its UIDVALIDITY.
  *   - A synced folder: only when it is still the one we know. A rebuilt one waits for its sync.
  *   - A folder that is never synced: its UIDVALIDITY is remembered here, so a move that waits can notice a
- *     change. Rows with older numbers are forgotten first.
+ *     change. Rows with older numbers are forgotten first; while some have to stay (a pin), the answer is no:
+ *     `openUids` looks for them on the server.
  */
 export function uidsAreValid(ctx: EngineContext, folder: FolderRow, serverUidValidity: number): boolean {
   const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
   if (known === serverUidValidity) return true;
   if (!isNeverSynced(ctx, folder)) return false;
-  const removed = ctx.messages.purgeFolder(folder.id);
+  const removed = ctx.messages.purgeFolder(folder.id, true);
   if (removed.length > 0) {
     ctx.folders.recomputeCounts(folder.id);
     ctx.hub.changed({ folderIds: [folder.id], removed });
   }
+  if (ctx.messages.serverRows(folder.id).length > 0) return false;
   ctx.folders.saveSyncState(folder.id, { uidvalidity: serverUidValidity });
+  return true;
+}
+
+/** The same with the folder open: in one that is never synced, the rows that have to stay get their new numbers. */
+export async function openUids(
+  ctx: EngineContext,
+  client: ImapFlow,
+  folder: FolderRow,
+  mb: { exists: number; uidValidity: bigint },
+): Promise<boolean> {
+  const uv = Number(mb.uidValidity);
+  if (uidsAreValid(ctx, folder, uv)) return true;
+  if (!isNeverSynced(ctx, folder)) return false;
+  await checkStoredRows(ctx, client, folder, mb);
+  ctx.folders.saveSyncState(folder.id, { uidvalidity: uv });
   return true;
 }
 
@@ -46,34 +61,20 @@ export async function searchUids(client: ImapFlow, query: SearchObject): Promise
     : new AppException('HOST_UNREACHABLE', 'The connection to the server was lost.');
 }
 
-/** Fetch and store the headers of these messages of one folder. Returns how many rows are new. */
-export async function fetchByMessageId(
-  ctx: EngineContext,
-  client: ImapFlow,
-  folder: FolderRow,
-  messageIds: readonly string[],
-): Promise<number> {
-  const mb = await client.mailboxOpen(ctx.pendingOps?.serverPath?.(folder) ?? folder.path, { readOnly: true });
-  if (mb.exists === 0 || messageIds.length === 0) return 0;
-  if (!uidsAreValid(ctx, folder, Number(mb.uidValidity))) {
+/** Look for these mails in one folder on the server and store their headers. Returns how many rows are new. */
+export async function fetchMails(ctx: EngineContext, client: ImapFlow, folder: FolderRow, wanted: readonly MailId[]): Promise<number> {
+  if (wanted.length === 0) return 0;
+  const mb = await openBox(client, ctx.pendingOps?.serverPath?.(folder) ?? folder.path, true);
+  if (!mb) return 0;
+  if (!(await openUids(ctx, client, folder, mb))) {
     throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Try again in a moment.', { retryable: true });
   }
-  const uids = new Set<number>();
-  if (messageIds.length > ASK_ONE_BY_ONE) {
-    const wanted = new Set(messageIds);
-    const all = (await client.fetchAll('1:*', { uid: true, envelope: true }, { uid: true })) as unknown as FetchedLike[];
-    if (all.length === 0) throw new AppException('SERVER_REJECTED', 'The server did not list the folder.', { retryable: true });
-    for (const m of all) if (m.envelope?.messageId && wanted.has(m.envelope.messageId)) uids.add(m.uid);
-  } else {
-    for (const mid of messageIds) {
-      for (const u of await searchUids(client, { header: { 'message-id': mid } })) uids.add(u);
-    }
-  }
-  const missing = [...uids].filter((u) => ctx.messages.idAt(folder.id, u) === null);
+  const found = await findMails(client, wanted);
+  const missing = [...found.values()].map((h) => h.uid).filter((u) => ctx.messages.idAt(folder.id, u) === null);
   let added = 0;
   for (const part of chunk(missing, 100)) {
     const rows = await fetchHeaders(client, part);
-    const res = ctx.messages.upsertHeaders(rows.map((m) => fetchedToHeader(folder.account_id, folder.id, m)));
+    const res = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     learnContacts(ctx, res.added);
     added += res.added.length;
     ctx.hub.changed({ folderIds: [folder.id], added: res.added });

@@ -22,16 +22,7 @@ import { useUi } from '../../store/ui';
 import { toast, toastError } from '../../store/toasts';
 import { wordsOf } from './cleanupRun';
 import { followChanges, rememberScroll, useSenders } from './sendersStore';
-import {
-  CHOICES,
-  choiceKey,
-  choiceShort,
-  choiceValue,
-  day,
-  movableOf,
-  num,
-  type ChoiceKey,
-} from './words';
+import { CHOICES, choiceKey, choiceShort, choiceValue, day, num, type ChoiceKey } from './words';
 
 const CHIPS: [SenderChip, string][] = [
   ['all', 'All'],
@@ -442,7 +433,6 @@ export function SendersTabPanel() {
                       ticked={s.ticked.has(row.address)}
                       active={v.index === s.active}
                       narrow={narrow}
-                      period={s.period}
                       onAsk={setAsk}
                     />
                   );
@@ -531,7 +521,6 @@ interface RowProps {
   ticked: boolean;
   active: boolean;
   narrow: boolean;
-  period: SenderPeriod;
   onAsk: AskFn;
 }
 
@@ -543,7 +532,6 @@ const Row = memo(function Row({
   ticked,
   active,
   narrow,
-  period,
   onAsk,
 }: RowProps) {
   const here = () => useSenders.setState({ active: index });
@@ -567,8 +555,7 @@ const Row = memo(function Row({
   const more = row.accountIds.length - badges.length;
   const last = row.lastMs ? day(row.lastMs, false) : '';
   const choice = row.choice ? (row.choice.paused ? 'Paused' : choiceShort(row.choice)) : '';
-  const movable = movableOf(row, period);
-  const canMove = movable ? `${num(movable)} can move to Trash` : '';
+  const canMove = row.toCleanInPeriod > 0 ? `${num(row.toCleanInPeriod)} can move to Trash` : '';
   const received = `${num(row.mail)} received`;
   const label = [
     name,

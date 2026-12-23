@@ -10,6 +10,8 @@ import { rowKey } from '../messages/identity';
 
 export const DAY_MS = 86_400_000;
 export const KEEP_DAYS = 400;
+/** Mail with a date line older than that is remembered this long: it may come after a preview or a choice. */
+const KEEP_OLD_MS = 7 * DAY_MS;
 const FILL_KEY = 'sender_fill_id_v1';
 const FILL_DONE = 'done';
 const FILL_ROWS = 2000;
@@ -25,9 +27,16 @@ export function senderAddress(raw: string | null | undefined): string {
   return (raw ?? '').trim().replace(/[A-Z]+/g, (s) => s.toLowerCase());
 }
 
-/** What tells one mail of an account from another: the Message-ID, else a fingerprint. */
-export function mailKey(r: Pick<MessageRow, 'account_id' | 'message_id' | 'date_ms' | 'from_addr' | 'subject'>): string {
+type Mail = Pick<MessageRow, 'account_id' | 'message_id' | 'date_ms' | 'from_addr' | 'subject'>;
+
+/** The Message-ID, else a fingerprint. Two different mails can have the same one. */
+export function mailKey(r: Mail): string {
   return r.message_id ? r.message_id : `k:${rowKey(r)}`;
+}
+
+/** What tells one mail of an account from another: `mailKey`, the date and the size. */
+export function oneMail(r: Mail & Pick<MessageRow, 'size'>): string {
+  return `${mailKey(r)}\n${r.date_ms}\n${r.size ?? ''}`;
 }
 
 /** Totals of one sender over a period. */
@@ -59,10 +68,62 @@ export class SenderMail {
 
   constructor(private readonly ctx: EngineContext) {}
 
+  // ---------- time ----------
+  //
+  // The clock of a PC can be wrong: a flat battery sets it years back, a wrong setting weeks ahead. Two rules:
+  //   - "Was this stored before or after?" is answered by numbers that only go up (`nextStamp`, `stampNow`).
+  //   - "Is this old enough?" believes the clock only up to a day after the newest mail that a server received
+  //     (plus the time Letterdock has been running). So a clock that is ahead moves or deletes nothing early.
+
+  private high: number | null = null;
+
+  /** The highest number that was given so far. */
+  private top(): number {
+    this.high ??= this.ctx.db
+      .prepare('SELECT MAX((SELECT COALESCE(MAX(added_ms), 0) FROM sender_mail), (SELECT COALESCE(MAX(created_at), 0) FROM sender_choice))')
+      .pluck()
+      .get() as number;
+    return this.high;
+  }
+
+  /** For mail that is stored now: higher than every number given before. */
+  nextStamp(): number {
+    return (this.high = Math.max(this.ctx.now(), this.top() + 1));
+  }
+
+  /** Everything stored up to now has at most this number, everything stored later has a higher one. */
+  stampNow(): number {
+    return (this.high = Math.max(this.ctx.now(), this.top()));
+  }
+
+  private received: { startMs: number; newest: number; from: number } | null = null;
+
+  private newestReceived(): { startMs: number; newest: number; from: number } {
+    if (!this.received) {
+      // Not Sent and Drafts: those copies carry the time of this PC.
+      const newest = this.ctx.db
+        .prepare(
+          `SELECT COALESCE(MAX(m.internal_ms), 0) FROM message m INDEXED BY idx_msg_from
+            WHERE m.folder_id IN (SELECT id FROM folder WHERE role IS NULL OR role NOT IN ('sent','drafts'))`,
+        )
+        .pluck()
+        .get() as number;
+      this.received = { startMs: performance.now(), newest, from: newest };
+    }
+    return this.received;
+  }
+
+  /** The time, but never later than what the mail servers make believable. */
+  safeNow(): number {
+    const r = this.newestReceived();
+    if (r.newest === 0) return this.ctx.now();
+    return Math.min(this.ctx.now(), Math.max(r.newest, r.from + (performance.now() - r.startMs)) + DAY_MS);
+  }
+
   // ---------- upkeep ----------
 
   private readonly put = (m: NewMail): void => {
-    if (!m.address || m.dateMs < this.ctx.now() - KEEP_DAYS * DAY_MS) return;
+    if (!m.address || (m.addedMs === 0 && m.dateMs < this.ctx.now() - KEEP_DAYS * DAY_MS)) return;
     this.putStmt ??= this.ctx.db.prepare(
       `INSERT INTO sender_mail (account_id, mid, address, name, date_ms, opened, has_list, added_ms)
        VALUES (@accountId, @mid, @address, @name, @dateMs, @opened, @hasList, @addedMs)
@@ -76,15 +137,18 @@ export class SenderMail {
 
   /** Headers were stored (inside the transaction that stored them). */
   stored(rows: { id: number; h: HeaderInput }[]): void {
-    const now = this.ctx.now();
+    const now = this.nextStamp();
+    const received = this.newestReceived();
     const roles = new Map<number, string | null | undefined>();
     for (const { h } of rows) {
       if (!roles.has(h.folderId)) roles.set(h.folderId, this.ctx.folders.row(h.folderId)?.role);
       const role = roles.get(h.folderId);
+      if (role !== undefined && role !== 'sent' && role !== 'drafts') received.newest = Math.max(received.newest, h.internalMs);
+      if (role === 'sent' && h.from && !this.sentAs?.has(senderAddress(h.from.address))) this.sentAs = null;
       if (role === undefined || !RECEIVED.has(role) || h.flags.draft || !h.from) continue;
       this.put({
         accountId: h.accountId,
-        mid: mailKey({ account_id: h.accountId, message_id: h.messageId, date_ms: h.dateMs, from_addr: h.from.address, subject: h.subject }),
+        mid: oneMail({ account_id: h.accountId, message_id: h.messageId, date_ms: h.dateMs, from_addr: h.from.address, subject: h.subject, size: h.size }),
         address: senderAddress(h.from.address),
         name: h.from.name?.trim() || null,
         dateMs: h.dateMs,
@@ -105,7 +169,7 @@ export class SenderMail {
   ensure(r: MessageRow, added = 0): void {
     this.put({
       accountId: r.account_id,
-      mid: mailKey(r),
+      mid: oneMail(r),
       address: senderAddress(r.from_addr),
       name: r.from_name?.trim() || null,
       dateMs: r.date_ms,
@@ -118,13 +182,20 @@ export class SenderMail {
   /** The user opened or read this message. */
   opened(r: MessageRow): void {
     this.ensure(r);
-    this.ctx.db.prepare('UPDATE sender_mail SET opened = 1 WHERE account_id = ? AND mid = ? AND opened = 0').run(r.account_id, mailKey(r));
+    this.ctx.db.prepare('UPDATE sender_mail SET opened = 1 WHERE account_id = ? AND mid = ? AND opened = 0').run(r.account_id, oneMail(r));
+  }
+
+  /** Found late: a clean-up that was counted before does not take it, also when the mail was known from another folder. */
+  foundLate(rows: MessageRow[]): void {
+    const now = this.nextStamp();
+    const upd = this.ctx.db.prepare('UPDATE sender_mail SET added_ms = ? WHERE account_id = ? AND mid = ?');
+    for (const r of rows) upd.run(now, r.account_id, oneMail(r));
   }
 
   /** The server says these were read (on another device). Does not count for mail that we marked in bulk. */
   seenOnServer(rows: MessageRow[]): void {
     const upd = this.ctx.db.prepare('UPDATE sender_mail SET opened = 1 WHERE account_id = ? AND mid = ? AND opened = 0 AND quiet_read = 0');
-    for (const r of rows) upd.run(r.account_id, mailKey(r));
+    for (const r of rows) upd.run(r.account_id, oneMail(r));
   }
 
   /** Marked as read without being opened. `rows` are as they were before. */
@@ -132,29 +203,35 @@ export class SenderMail {
     const upd = this.ctx.db.prepare('UPDATE sender_mail SET quiet_read = 1 WHERE account_id = ? AND mid = ? AND opened = 0');
     for (const r of rows) {
       this.ensure(r);
-      upd.run(r.account_id, mailKey(r));
+      upd.run(r.account_id, oneMail(r));
     }
   }
 
   /** Was this mail ever opened? */
   wasOpened(r: MessageRow): boolean {
     this.wasStmt ??= this.ctx.db.prepare('SELECT opened FROM sender_mail WHERE account_id = ? AND mid = ?').pluck();
-    const v = this.wasStmt.get(r.account_id, mailKey(r)) as number | undefined;
+    const v = this.wasStmt.get(r.account_id, oneMail(r)) as number | undefined;
     return v === undefined ? r.flag_seen === 1 || this.bodyOpened(r.id) : v === 1;
   }
   private wasStmt?: Statement;
 
   /** When this mail was first stored here. 0: long ago. */
   addedMs(r: MessageRow): number {
+    return this.knownSince(r) ?? 0;
+  }
+
+  /** The same; null: this mail is not known. */
+  knownSince(r: MessageRow): number | null {
     this.addedStmt ??= this.ctx.db.prepare('SELECT added_ms FROM sender_mail WHERE account_id = ? AND mid = ?').pluck();
-    return (this.addedStmt.get(r.account_id, mailKey(r)) as number | undefined) ?? 0;
+    return (this.addedStmt.get(r.account_id, oneMail(r)) as number | undefined) ?? null;
   }
   private addedStmt?: Statement;
 
   prune(): void {
-    const old = this.ctx.now() - KEEP_DAYS * DAY_MS;
-    this.ctx.db.prepare('DELETE FROM sender_mail WHERE date_ms < ?').run(old);
-    this.ctx.db.prepare('DELETE FROM cleanup_exempt WHERE added_ms < ?').run(old);
+    const now = this.safeNow();
+    const old = now - KEEP_DAYS * DAY_MS;
+    this.ctx.db.prepare('DELETE FROM sender_mail WHERE date_ms < ? AND added_ms < ?').run(old, now - KEEP_OLD_MS);
+    this.ctx.db.prepare('DELETE FROM cleanup_exempt WHERE by_user = 0 AND added_ms < ?').run(old);
   }
 
   // ---------- reading ----------
@@ -212,8 +289,31 @@ export class SenderMail {
   }
   private personStmt?: Statement;
 
+  private sentAs: Set<string> | null = null;
+
+  /**
+   * Every address that is the user's: of the accounts, the sign-in names, and what they send mail from. That last one
+   * needs more mail in Sent than was received from it: a newsletter that was filed in Sent is still a sender.
+   */
   ownAddresses(): Set<string> {
-    return new Set(this.ctx.accounts.list().map((a) => senderAddress(a.email)));
+    if (!this.sentAs) {
+      const sent = this.ctx.db
+        .prepare(
+          `SELECT lower(trim(from_addr)) AS address, COUNT(*) AS n FROM message
+            WHERE folder_id IN (SELECT id FROM folder WHERE role = 'sent') AND from_addr IS NOT NULL AND flag_draft = 0
+            GROUP BY 1`,
+        )
+        .all() as { address: string; n: number }[];
+      const got = this.ctx.db.prepare('SELECT COUNT(*) FROM sender_mail WHERE address = ?').pluck();
+      this.sentAs = new Set(sent.filter((s) => s.n > (got.get(s.address) as number)).map((s) => s.address));
+    }
+    const out = new Set(this.sentAs);
+    for (const a of this.ctx.accounts.list()) {
+      out.add(senderAddress(a.email));
+      if (a.username.includes('@')) out.add(senderAddress(a.username));
+    }
+    out.delete('');
+    return out;
   }
 
   // ---------- the first count ----------

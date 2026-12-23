@@ -83,6 +83,8 @@ const DRAFT_PUSH_DELAY_MS = 1500;
 const DRAFT_RETRY_MS = 30_000;
 /** A message that may have been sent: when to look into the Sent folder (some servers file their copy late). */
 const SENT_CHECK_DELAYS_MS = [0, 15_000, 60_000, 5 * 60_000];
+/** Such a look could not be done (the connection broke, the server was busy): again after these pauses. */
+const SENT_LOOK_RETRY_MS = [2000, 5000, 15_000];
 /** The follow-up work of a sent message failed for a passing reason: try again after this. */
 const FOLLOW_UP_RETRY_MS = 60_000;
 type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
@@ -151,8 +153,8 @@ export class ComposeService implements DraftsApi {
   private again = new Set<number>();
   /** Messages the server took while the app runs: true even when writing that down failed. */
   private accepted = new Set<number>();
-  /** How often the Sent folder was searched for a message that may have been sent. */
-  private checks = new Map<number, number>();
+  /** How often the Sent folder was searched for a message that may have been sent (`failed`: could not look, in a row). */
+  private checks = new Map<number, { looks: number; failed: number }>();
   /** OAuth sends that were refused once and get one try with a brand-new access token. */
   private forceRefresh = new Set<number>();
   private refreshTried = new Set<number>();
@@ -1926,10 +1928,20 @@ export class ComposeService implements DraftsApi {
       this.setAccepted(row.id, null);
       return this.finishSent(row.id, meta, { note: null, announce: true, lookFirst: true });
     }
-    const delays = this.ctx.sentCheckDelaysMs ?? SENT_CHECK_DELAYS_MS;
-    const next = (this.checks.get(row.id) ?? 0) + 1;
-    this.checks.set(row.id, next);
-    if (next < delays.length) this.schedule(row.id, this.ctx.now() + delays[next]!);
+    const c = this.checks.get(row.id) ?? { looks: 0, failed: 0 };
+    this.checks.set(row.id, c);
+    if (there === null) {
+      if (!this.online(row.account_id)) return; // `flush` starts anew when the account is back
+      // Nobody has looked, so it is not one of the tries. (But when it never works, it must end.)
+      const pause = (this.ctx.sentLookRetryMs ?? SENT_LOOK_RETRY_MS)[c.failed];
+      if (pause !== undefined) {
+        c.failed++;
+        return this.schedule(row.id, this.ctx.now() + pause);
+      }
+    }
+    c.failed = 0;
+    const next = (this.ctx.sentCheckDelaysMs ?? SENT_CHECK_DELAYS_MS)[++c.looks];
+    if (next !== undefined) this.schedule(row.id, this.ctx.now() + next);
   }
 
   /** A sent message whose follow-up work is not done (the app stopped, or there was no connection). */

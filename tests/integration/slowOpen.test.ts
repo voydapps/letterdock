@@ -53,7 +53,7 @@ async function boot(o: HarnessOptions = {}): Promise<number[]> {
 }
 
 it('a dead connection: a new one is used after a short check', async () => {
-  const ids = await boot({ connTimings: { workRest: { afterMs: 0, checkMs: 300 }, workSilenceMs: 6000 } });
+  const ids = await boot({ connTimings: { workRest: { afterMs: 0, checkMs: 300, graceMs: 1000 }, workSilenceMs: 6000 } });
   await open(ids[0]!);
   goSilent();
   const t0 = Date.now();
@@ -62,7 +62,7 @@ it('a dead connection: a new one is used after a short check', async () => {
 });
 
 it('a slow line, and the server takes no more logins: the connection that works is used', async () => {
-  const ids = await boot({ connTimings: { workRest: { afterMs: 0, checkMs: 150 } } });
+  const ids = await boot({ connTimings: { workRest: { afterMs: 0, checkMs: 150, graceMs: 3000 } } });
   await open(ids[0]!);
   // Every NOOP is answered after 600 ms.
   const noop = imap.raw.getCommandHandler('NOOP');

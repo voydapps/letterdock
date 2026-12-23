@@ -320,6 +320,8 @@ export interface EngineContext {
   sendRetryDelaysMs?: number[];
   /** Waits between two looks into the Sent folder for a message that may have been sent. */
   sentCheckDelaysMs?: number[];
+  /** Waits before such a look is repeated when it could not be done (no connection, the search was refused). */
+  sentLookRetryMs?: number[];
   /** After a send: the first sync of the Sent folder, and the pauses before the next ones (smtp/sentWatch.ts). */
   sentSyncDelaysMs?: number[];
   /** Opening a message that takes longer than this is logged with the time per step. Default 2000. */

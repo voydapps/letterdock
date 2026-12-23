@@ -1,4 +1,4 @@
--- 021: a draft on the server without a Message-ID (written by another program) that was opened here.
+-- 022: a draft on the server without a Message-ID (written by another program) that was opened here.
 --   A saved draft replaces its older copies by Message-ID; this one cannot be found that way, so its exact
 --   place is kept: folder + UID + UIDVALIDITY (with another UIDVALIDITY the UID means another mail, and
 --   nothing is deleted). message_id is the Message-ID that the draft got when it was opened here.

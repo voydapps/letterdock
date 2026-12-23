@@ -51,7 +51,7 @@ export interface DraftStateRow {
   source_key?: string | null;
 }
 
-/** The place of a server draft without a Message-ID that was opened here (migration 021). */
+/** The place of a server draft without a Message-ID that was opened here (migration 022). */
 export interface OldCopyRow {
   account_id: string;
   message_id: string;

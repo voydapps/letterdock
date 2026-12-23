@@ -9,6 +9,7 @@ import { useUi } from '../../store/ui';
 import { touches, useConvSignal } from '../../store/conversations';
 import { useAccountColor } from '../../lib/hooks';
 import { actOnFoundConversation, applyToMessages, applyToRealMessages, deleteMessages, editDraft, folderById, noteThreadRead, openCompose, openInWindow, roleOf, saveAsEml } from '../../lib/actions';
+import { foundScopes } from '../../lib/foundScopes';
 import { printMessage } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
@@ -360,18 +361,10 @@ export function ConversationView({
   const flagged = row?.flagged ?? false;
   const seen = row?.seen ?? true;
   const canSnooze = !!row && canSnoozeRole(roleOf(row));
-  // From a search result: the mail of this conversation in the Inbox, or else in the folder of the found
-  // message. Never from Trash or Drafts, so nothing here is deleted for good.
-  const foundRole = foundIn === undefined ? undefined : folderById(foundIn)?.role;
-  const foundScope: ListScope | null =
+  const found =
     row || foundIn === undefined || !data
       ? null
-      : data.messages.some((m) => m.folderRole === 'inbox' && !m.isDraft)
-        ? { kind: 'accountInbox', accountId }
-        : foundRole === 'trash' || foundRole === 'drafts'
-          ? null
-          : { kind: 'folder', folderId: foundIn };
-  const canArchiveFound = foundScope?.kind === 'accountInbox' || (!!foundScope && foundRole !== 'archive' && foundRole !== 'all');
+      : foundScopes(accountId, { folderId: foundIn, role: folderById(foundIn)?.role }, data.messages.some((m) => m.folderRole === 'inbox' && !m.isDraft));
 
   const renderCard = (m: ConversationMessage, isLeaving: boolean): ReactNode => {
     const card = (
@@ -410,11 +403,11 @@ export function ConversationView({
               </button>
               <span className="tsep" />
             </>
-          ) : foundScope ? (
+          ) : found && found.delete.length > 0 ? (
             <>
-              <DeleteButton name="Delete conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, foundScope, { type: 'delete' })} />
-              {canArchiveFound ? (
-                <button type="button" className="tbtn ico" title="Archive conversation" aria-label="Archive conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, foundScope, { type: 'archive' })}>
+              <DeleteButton name="Delete conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, found.delete, { type: 'delete' })} />
+              {found.archive.length > 0 ? (
+                <button type="button" className="tbtn ico" title="Archive conversation" aria-label="Archive conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, found.archive, { type: 'archive' })}>
                   <Icon name="archive" size={20} />
                 </button>
               ) : null}

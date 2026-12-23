@@ -172,6 +172,7 @@ svg.i.fill {
   color: var(--on-accent);
   padding: 6px 12px;
   border-radius: 4px;
+  -webkit-app-region: no-drag; /* it sits over the title bar */
 }
 .skip-link:focus {
   top: 4px;

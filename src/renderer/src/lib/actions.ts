@@ -360,22 +360,32 @@ function patchRows(ids: MessageId[], header: Partial<MessageHeader>, conv: (c: C
 }
 
 /**
- * Delete or archive a conversation opened from a search result. There is no list row, so the view is named
- * here; the engine then picks the messages as it does for "Delete conversation" in the list of that view.
+ * Delete or archive a conversation opened from a search result. There is no list row, so the views are named
+ * here (lib/foundScopes); in each the engine picks the messages as for "Delete conversation" in that list.
+ * One toast and one Undo for all of them.
  */
-export async function actOnFoundConversation(threadId: string, scope: ListScope, action: { type: 'delete' | 'archive' }): Promise<void> {
+export async function actOnFoundConversation(threadId: string, scopes: ListScope[], action: { type: 'delete' | 'archive' }): Promise<void> {
+  const tokens: string[] = [];
+  let done = 0;
+  let count = 0;
+  let failed: string | null = null;
   try {
-    const res = await call('conversations.act', { threadIds: [threadId], scope, action });
-    if (res.failed.length > 0) toastError(res.failed[0]!.error.message);
-    if (res.succeeded.length > 0) {
-      if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: res.undoCount ?? res.messageCount, kind: undoKindOf(action) });
-      else toast(describe(action, res.messageCount, action.type === 'delete'));
-    } else if (res.failed.length === 0) {
-      toast(action.type === 'delete' ? 'There is nothing to delete here.' : 'There is nothing to archive here.');
+    for (const scope of scopes) {
+      const res = await call('conversations.act', { threadIds: [threadId], scope, action });
+      failed ??= res.failed[0]?.error.message ?? null;
+      done += res.succeeded.length;
+      if (res.undoToken) {
+        tokens.push(res.undoToken);
+        count += res.undoCount ?? res.messageCount;
+      }
     }
   } catch (e) {
-    toastError(asAppError(e).message);
+    failed = asAppError(e).message;
   }
+  if (failed) toastError(failed);
+  if (tokens.length > 0) useUndo.getState().push({ tokens, count, kind: undoKindOf(action) });
+  else if (done > 0) toast(describe(action, done, action.type === 'delete'));
+  else if (!failed) toast(action.type === 'delete' ? 'There is nothing to delete here.' : 'There is nothing to archive here.');
   void useList.getState().refresh();
 }
 

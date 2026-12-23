@@ -48,6 +48,7 @@ import { countMessages } from '../../store/undo';
 import { cleanUpRows, cleanUpSender, senderOfRow, sendersOfRows } from '../../store/cleanup';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { ConversationParticipants, participantText } from './ConversationBits';
+import { allOf } from '../../lib/bulk';
 import { copyText } from '../../lib/clipboard';
 
 type Flat =
@@ -1410,7 +1411,7 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
   const inJunk = sel.length > 0 && sel.every((x) => roleOf(x) === 'junk');
   const isDraft = m.draft || roleOf(m) === 'drafts';
   // Snooze, Pin and Mute take the rows they are given: not offered for "Select all" past the loaded rows.
-  const light = isDraft || (st.all && ids === st.selectedIds) ? [] : lightEntries(m, ids, sel);
+  const light = isDraft || allOf(ids) ? [] : lightEntries(m, ids, sel);
   const folders = useApp.getState().folders;
   const recent = (useUi.getState().recentFolders[m.accountId] ?? [])
     .map((id) => folders.find((f) => f.id === id))

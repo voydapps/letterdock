@@ -387,6 +387,7 @@ svg.i.fill {
   box-shadow: none;
 }
 .list {
+  container: list / inline-size;
   flex: none;
   background: var(--bg-surface);
   display: flex;
@@ -759,6 +760,14 @@ svg.i.fill {
 :root[data-theme='dark'] .abadge {
   color: #1a1a1a;
 }
+/* High contrast drops background colours: draw the square around the account letter. */
+@media (forced-colors: active) {
+  .abadge,
+  .badge {
+    border: 1px solid CanvasText;
+    line-height: 14px;
+  }
+}
 .rail-tile {
   position: relative;
   width: 36px;
@@ -822,6 +831,20 @@ svg.i.fill {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A narrow list: the header buttons move closer, so the name of the view still fits. */
+@container list (max-width: 320px) {
+  .lhead {
+    gap: 2px;
+    padding: 0 8px 0 16px;
+  }
+  .lhead .tbtn {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .lhead .tbtn svg {
+    display: none;
+  }
 }
 .lbar {
   height: 2px;

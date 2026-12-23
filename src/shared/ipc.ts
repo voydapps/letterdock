@@ -99,7 +99,7 @@ export interface AccountStatus {
    */
   pendingCount: number;
   /**
-   * Background download of mail bodies (Settings > Mail). Only present while an initial backfill of
+   * Background download of mail bodies (Settings > Storage). Only present while an initial backfill of
    * more than 20 messages is running; absent for single new messages, when done, paused, offline or
    * stopped by the cache size limit. The status bar sums it over all accounts.
    */
@@ -1493,7 +1493,7 @@ export interface AppSettings {
   /** Size cap (MB) of downloaded message bodies and attachments kept on this PC (50..100000). Oldest-opened are removed first; they download again when opened. */
   maxBodyCacheMB: number;
   /**
-   * Download new mail in the background (Settings > Mail): how far back, in days.
+   * Download new mail in the background (Settings > Storage): how far back, in days.
    * 0 = off, 7, 30 (default), 90, -1 = all mail. New mail is always downloaded unless this is 0.
    */
   prefetchDays: 0 | 7 | 30 | 90 | -1;

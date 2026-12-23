@@ -136,8 +136,8 @@ export function notYet(open: readonly MoveEntry[]): { later: number; unsure: num
 }
 
 /** Where it is written down that a copy of this mail was made in this folder, and that the first one could not be removed. */
-const copyKey = (p: MovePayload, uid: number | null, uv: number | null, destFolderId: FolderId): string =>
-  `copied:${destFolderId}:${uv}:${uid}:${p.key}:${p.date}:${p.size}`;
+const copyKey = (p: MovePayload, src: FolderRow, uid: number | null, uv: number | null, dest: FolderRow): string =>
+  `copied:${dest.id}:${src.id}:${uv}:${uid}:${p.key}:${p.date}:${p.size}`;
 
 /** Nothing came back. `n`: what is known of them; `folder`: where they were moved to. */
 export function notBackNow(n: ReturnType<typeof notYet> & { gone: number }, folder: string): AppException {
@@ -962,10 +962,11 @@ export class ActionService implements PendingOpsApi {
         });
         if (row) {
           this.ctx.messages.relocate(row.id, back.id, -row.id);
+          if (back === src) this.markAgain(row, op.p);
+          else safe = back.id;
           touched.add(folder.id);
           touched.add(back.id);
           updated.push(row.id);
-          if (back !== src) safe = back.id;
         }
       }
       for (const op of this.queue.forAccount(accountId)) {
@@ -1712,9 +1713,11 @@ export class ActionService implements PendingOpsApi {
     for (const o of ops) if (o.p.mid) this.ctx.recentMoves.set(`${accountId}|${o.p.mid}`, this.ctx.now());
 
     const copyNotes = new Map<MoveOp, string>();
+    // (Hardly any server needs this.)
+    const anyCopy = dest !== null && this.ctx.db.prepare('SELECT 1 FROM kv WHERE k >= ? AND k < ? LIMIT 1').get(`copied:${dest.id}:`, `copied:${dest.id};`) !== undefined;
     const copyOf = (op: MoveOp): Mark | undefined => {
-      if (dest === null) return undefined;
-      const k = copyKey(op.p, op.p.origUid, op.p.srcUv, dest.id);
+      if (!anyCopy || !src || !dest) return undefined;
+      const k = copyKey(op.p, src, op.p.origUid, op.p.srcUv, dest);
       const mark = readNote<Mark>(this.ctx.db, k);
       if (mark) copyNotes.set(op, k);
       return mark ?? undefined;
@@ -1947,8 +1950,8 @@ export class ActionService implements PendingOpsApi {
   /** This mail is in both folders now: a move from one of them to the other makes no more copies. */
   private noteCopy(op: MoveOp, src: FolderRow, srcUv: number | null, uid: number | null, dest: FolderRow, destUv: number | null, copy: number | null): void {
     const { sent } = op.p; // (none: it is the copy that was made before)
-    if (sent && uid !== null) writeNote(this.ctx.db, copyKey(op.p, uid, srcUv, dest.id), { uv: sent.uv, next: sent.next });
-    if (copy !== null && uid !== null) writeNote(this.ctx.db, copyKey(op.p, copy, destUv, src.id), { uv: srcUv, next: uid });
+    if (sent && uid !== null) writeNote(this.ctx.db, copyKey(op.p, src, uid, srcUv, dest), { uv: sent.uv, next: sent.next });
+    if (copy !== null && uid !== null) writeNote(this.ctx.db, copyKey(op.p, dest, copy, destUv, src), { uv: srcUv, next: uid });
   }
 
   /** The move in front is over: this one starts where the mail is now. (`marks`: when it did not leave its folder.) */

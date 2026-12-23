@@ -225,7 +225,10 @@ export class FolderOps {
     }
     const paths = rows.map((r) => ({ id: r.id, path: now(r.path)! }));
     if (new Set(paths.map((x) => x.path)).size === paths.length) this.ctx.folders.setPaths(paths.filter((x, i) => x.path !== rows[i]!.path), d);
-    else this.rediscover(accountId); // (the list of the server decides)
+    else {
+      this.ctx.log.error({ accountId, folders: rows.length }, 'two folders got the same name; the list of the server decides');
+      this.rediscover(accountId);
+    }
     // (Only what is still there under this name.)
     const names = new Set(this.ctx.folders.rowsForAccount(accountId).map((r) => leafOf(r.path, d)));
     return numbered.filter((x) => names.has(x.now));
@@ -413,7 +416,11 @@ export class FolderOps {
     for (const o of ops) {
       switch (o.kind) {
         case 'folderCreate': {
-          if (out.some((l) => l.path === o.p.path)) break;
+          const there = out.find((l) => l.path === o.p.path);
+          if (there) {
+            there.selectable = true; // (a name that only stands above other folders becomes a real folder)
+            break;
+          }
           const row = this.ctx.folders.row(o.p.folderId);
           const delimiter = row?.delimiter ?? this.delimiterFor(accountId);
           out.push({
@@ -603,7 +610,8 @@ export class FolderOps {
         const d = row?.delimiter ?? this.delimiterFor(accountId);
         const others = this.queue.atomic(() => this.replan(accountId, toPath, fromPath, d));
         this.changed(accountId);
-        if (row) this.notify(accountId, 'rename', leafOf(toPath, d), 'refused');
+        // (Deleted here since: only when other folders were to go along, and stay.)
+        if (row || this.takenHere(accountId, fromPath, d)) this.notify(accountId, 'rename', leafOf(toPath, d), 'refused');
         this.tellNumbers(accountId, others);
         break;
       }
@@ -648,11 +656,13 @@ export class FolderOps {
 
   private async execCreate(accountId: string, op: FolderCreateOp): Promise<FolderOutcome> {
     const row = this.ctx.folders.row(op.p.folderId);
-    if (!row) {
-      this.finish(op); // forgotten meanwhile
+    const wanted = op.p.path;
+    const delimiter = row?.delimiter ?? this.delimiterFor(accountId);
+    // Deleted here since: it is made all the same when a change behind this one needs it (see `carries`).
+    if (!row && !this.areAbout(this.queue.folderOps(accountId).filter((o) => o !== op), [wanted], delimiter)) {
+      this.finish(op);
       return 'done';
     }
-    const wanted = op.p.path;
     const path = await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
         const all = await c.list();
@@ -666,7 +676,7 @@ export class FolderOps {
     // (Some servers put a prefix in front. The row can have another name by now: a rename waits behind this.)
     const others = this.queue.atomic(() => {
       this.finish(op);
-      return path === wanted ? [] : this.replan(accountId, wanted, path, row.delimiter);
+      return path === wanted ? [] : this.replan(accountId, wanted, path, delimiter);
     });
     this.tellNumbers(accountId, others);
     return 'done';

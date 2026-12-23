@@ -2008,7 +2008,7 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
   });
 
   // ----- pins and snoozes of mail that comes back by itself -----
-  it.each(['the move', 'the new folder', 'the move after a second one', 'the folder is gone'])('the server refuses %s: the mail is back with its pin and its snooze', async (what) => {
+  it.each(['the move', 'the new folder', 'the move after a second one', 'the folder is gone', 'the folder is gone while the move is sent'])('the server refuses %s: the mail is back with its pin and its snooze', async (what) => {
     await boot({ inbox: [mail('One'), mail('Two')], folders: { Q: [] } });
     const [one, two] = [idOf('INBOX', 'One'), idOf('INBOX', 'Two')];
     const until = Date.now() + 86_400_000;
@@ -2016,12 +2016,19 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     await call('snooze.set', { messageIds: [two], until });
     await offline();
     if (what === 'the new folder') await move([one, two], (await make('New')).id);
-    else if (what === 'the folder is gone') await move([one, two], folder('Q'));
+    else if (what.startsWith('the folder is gone')) await move([one, two], folder('Q'));
     else await act([one, two], { type: 'delete' });
     if (what === 'the move after a second one') await move([one, two], folder('Archive'));
     server!.rejectNext(['UID MOVE', 'CREATE'], { code: what === 'the folder is gone' ? 'INUSE' : 'NOPERM', times: 1e6 });
     if (what === 'the folder is gone') await server!.withClient((c) => c.mailboxDelete('Q'));
-    await online();
+    if (what === 'the folder is gone while the move is sent') {
+      server!.allowCommands();
+      const held = server!.holdCommands(['UID MOVE']);
+      await online();
+      await waitFor('it is sent', () => held.held() > 0);
+      h!.engine.actions.foldersGone(acc, [h!.engine.ctx.folders.rowByPath(acc, 'Q')!]); // (the folder list was read just now)
+      held.release();
+    } else await online();
     if (what === 'the folder is gone') await h!.engine.sessions.get(acc).discoverFolders();
     await sent();
     expect(on('INBOX')).toEqual(['One', 'Two']);
@@ -2057,8 +2064,8 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     expect([here('INBOX'), here('Trash')]).toEqual([['Two'], ['One']]);
   });
 
-  it('an undo left a copy in Trash: Delete makes no second one there', async () => {
-    await boot({ inbox: [mail('One')], plugins: noMove });
+  it.each(['UIDPLUS', 'no UIDPLUS'])('an undo left a copy in Trash: Delete makes no second one there (%s)', async (what) => {
+    await boot({ inbox: [mail('One')], plugins: noMove.filter((p) => what === 'UIDPLUS' || p !== 'UIDPLUS') });
     const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'delete' });
     await sent();
     await sync('Trash');
@@ -2100,6 +2107,17 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     await act([a!, b!], { type: 'delete' });
     await sent();
     expect([on('INBOX'), on('Trash')]).toEqual([[], ['One', 'One', 'One']]);
+  });
+
+  it('the same mail in two folders, with the same number in both: each one has its copy', async () => {
+    const twin = mail('One');
+    await boot({ inbox: [twin], folders: { P: [twin] }, plugins: noMove });
+    refuse();
+    for (const p of ['INBOX', 'P', 'INBOX', 'P']) {
+      await act([idOf(p, 'One')], { type: 'delete' });
+      await sent();
+    }
+    expect([on('INBOX'), on('P'), on('Trash')]).toEqual([['One'], ['One'], ['One', 'One']]);
   });
 
   it('after a restart the copy is still known', async () => {

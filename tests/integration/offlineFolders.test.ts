@@ -537,6 +537,34 @@ describe('folder names that are used again while the changes wait', () => {
     });
   });
 
+  it('the server puts a new folder somewhere else: the changes behind it follow', async () => {
+    const { h, server: srv, acc } = await start();
+    await goOffline(h, acc.id);
+    const n = await createFolder(h, acc.id, 'N');
+    const t = await createFolder(h, acc.id, 't', 'N');
+    await renameFolder(h, id(h, acc.id, 'P'), 'Q');
+    await renameFolder(h, n.id, 'P'); // (waits behind the other rename)
+    await renameFolder(h, t.id, 'u');
+    await apply(h, [byTitle(h, acc.id, 'Msg 3').id], { type: 'move', destFolderId: t.id });
+    // The server answers CREATE N with another path.
+    const session = h.engine.sessions.get(acc.id);
+    const run = session.run.bind(session);
+    const made: string[] = [];
+    session.run = ((lane: never, fn: (c: { mailboxCreate(p: string): Promise<unknown> }) => Promise<unknown>) =>
+      run(lane, ((c: { mailboxCreate(p: string): Promise<unknown> }) => {
+        const create = c.mailboxCreate.bind(c);
+        c.mailboxCreate = (p) => {
+          made.push(p);
+          return create(p === 'N' ? 'Box N' : p);
+        };
+        return fn(c).finally(() => void (c.mailboxCreate = create));
+      }) as never)) as never;
+    await goOnline(h, acc.id);
+    expect(made).toEqual(['N', 'Box N/t']);
+    expect(both(h, srv, acc.id, ['N', 'Box N', 'P', 'P/t', 'P/u', 'Q'])).toEqual([['P', 'P/u', 'Q'], ['P', 'P/u', 'Q']]);
+    expect([id(h, acc.id, 'P'), id(h, acc.id, 'P/u'), subj(srv, 'P/u'), conflicts(h)]).toEqual([n.id, t.id, ['Msg 3'], []]);
+  });
+
   it('a name that only stands above other folders is taken: a rename cannot collide with them', async () => {
     const { h, server: srv, acc } = await start();
     await srv.withClient(async (c) => {
@@ -552,6 +580,28 @@ describe('folder names that are used again while the changes wait', () => {
     await goOnline(h, acc.id);
     expect([subj(srv, 'P'), conflicts(h)]).toEqual([['Msg 1'], []]);
     expect(both(h, srv, acc.id, ['P', 'P/t', 'Q', 'Q/t'])).toEqual([['P', 'P/t', 'Q', 'Q/t'], ['P', 'P/t', 'Q', 'Q/t']]);
+  });
+
+  it.each(['done', 'refused'])('a new folder that took a folder of the server along, and is deleted again: the other one goes where it is here (rename %s)', async (what) => {
+    const { h, server: srv, acc } = await start();
+    await srv.withClient((c) => c.mailboxCreate('P/t'));
+    await h.engine.sessions.get(acc.id).discoverFolders();
+    await apply(h, [byTitle(h, acc.id, 'Msg 3').id], { type: 'move', destFolderId: id(h, acc.id, 'P/t') });
+    await h.engine.actions.flush(acc.id);
+    await goOffline(h, acc.id);
+    const t = id(h, acc.id, 'P/t');
+    await deleteFolder(h, id(h, acc.id, 'P'));
+    const p = await createFolder(h, acc.id, 'P');
+    await renameFolder(h, p.id, 'X');
+    await renameFolder(h, t, 'u');
+    await deleteFolder(h, p.id);
+    expect(id(h, acc.id, 'X/u')).toBe(t);
+    if (what === 'refused') srv.rejectNext(['RENAME'], { code: 'NOPERM', times: 1 });
+    await goOnline(h, acc.id);
+    const path = what === 'done' ? 'X/u' : 'P/u';
+    expect([id(h, acc.id, path), subj(srv, path), h.folderMessages(t).map((m) => m.subject)]).toEqual([t, ['Msg 3'], ['Msg 3']]);
+    expect(conflicts(h)).toEqual(what === 'done' ? [] : [['rename', 'X', 'refused']]);
+    expect(pending(h, acc.id)).toBe(0);
   });
 
   it('a folder that was only on this PC and is deleted again is not made by the mail that was to go there', async () => {

@@ -407,7 +407,7 @@ export async function moveMails<T extends MoveItem>(
     if (mark.uv !== null) res.destUv = mark.uv;
     o.beforeSend(mark, items);
     clearCommandFailure(c);
-    const answer = await send(items);
+    const answer = await send(items, mark);
     if (open().length === 0) return res; // copied, but the server does not let us delete
     if (answer) {
       const uv = answer.uidValidity === undefined ? mark.uv : Number(answer.uidValidity);
@@ -503,7 +503,7 @@ export async function moveMails<T extends MoveItem>(
     return { hits: out, unsure: new Set([...behind.unsure, ...all.unsure]) };
   }
 
-  async function send(items: T[]): Promise<{ uidMap?: Map<number, number>; uidValidity?: bigint } | false> {
+  async function send(items: T[], mark: Mark): Promise<{ uidMap?: Map<number, number>; uidValidity?: bigint } | false> {
     const set = toSequenceSet(items.map((i) => at.get(i)!));
     if (canMove) {
       const r = await c.messageMove(set, o.to, { uid: true });
@@ -512,20 +512,27 @@ export async function moveMails<T extends MoveItem>(
     }
     const r = await c.messageCopy(set, o.to, { uid: true });
     if (r === undefined) throw lost();
-    if (r) await remove(items, (i) => r.uidMap?.get(at.get(i)!) ?? null);
+    if (r) await remove(items, (i) => r.uidMap?.get(at.get(i)!) ?? null, mark);
     return r;
   }
 
   /** The second half of "copy, then delete". A temporary problem throws: the mark says that the copy may be there. */
-  async function remove(items: T[], copyOf: (i: T) => number | null): Promise<void> {
+  async function remove(items: T[], copyOf: (i: T) => number | null, mark?: Mark): Promise<void> {
     clearCommandFailure(c);
     if (await c.messageDelete(toSequenceSet(items.map((i) => at.get(i)!)), { uid: true })) return;
     const e = refusal(c, o.what, takeCommandFailure(c), o.log);
     if (e.appError.retryable) throw e;
     // Marked as deleted, only not taken away: then it is hidden there, here and in other programs.
     const shown = await present(c, items.map((i) => at.get(i)!), true);
+    // (A server without UIDPLUS did not say where the copies are.)
+    const untold = items.filter((i) => mark && shown.has(at.get(i)!) && copyOf(i) === null);
+    const looked = new Map<T, number>();
+    if (untold.length > 0) {
+      for (const [k, hit] of (await inTarget(untold.map((i) => ({ ...i, sent: mark, item: i })))).hits) if (hit.sameSize) looked.set(k.item, hit.uid);
+      await openBox(c, o.from);
+    }
     for (const i of items) {
-      const [uid, copy] = [at.get(i)!, copyOf(i)];
+      const [uid, copy] = [at.get(i)!, copyOf(i) ?? looked.get(i) ?? null];
       res.of.set(i, shown.has(uid) ? { is: 'home', uid, why: 'refused', error: e.appError, copied: { uid: copy } } : { is: 'moved', uid: copy, was: uid });
     }
   }

@@ -3,6 +3,7 @@
 // the server has the same folders with the same mail, and no change met a surprise there.
 // Pins, stars and snoozes stay with their mail. In every second round the server refuses some of the renames for good:
 // then a folder can have another name than the user gave it, and it still is the same folder with the same mail.
+import pino from 'pino';
 import { afterEach, expect, it } from 'vitest';
 import type { ApplyActionRes } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
@@ -45,7 +46,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FROM + i))(
     const srv = server;
     (srv.raw as unknown as { createMailbox(path: string): void }).createMailbox('A/B');
     srv.deliver('A/B', some(1)[0]!);
-    h = await createHarness(srv);
+    const errors: string[] = [];
+    h = await createHarness(srv, {
+      log: pino({ level: 'error' }, { write: (s: string) => void errors.push(s) }),
+    });
     const { engine } = h;
     const acc = (await h.addAccount()).id;
     const synced = () =>
@@ -361,6 +365,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => FROM + i))(
         expect(h.eventsOfType('action:failed')).toEqual([]);
         expect(h.eventsOfType('pending:dropped')).toEqual([]);
         expect(marksHere()).toEqual(marksModel());
+        expect(errors).toEqual([]);
         origin.clear();
         await engine.sessions.get(acc).discoverFolders();
         for (const f of rows()) await engine.sessions.get(acc).syncFolderById(f.id);

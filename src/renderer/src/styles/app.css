@@ -833,11 +833,21 @@ svg.i.fill {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Search results: the title stays whole. The count stays for screen readers (the status bar shows it too). */
+@container list (max-width: 400px) {
+  .lhead .cnt-note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
 /* A narrow list: the header buttons move closer, so the name of the view still fits. */
 @container list (max-width: 320px) {
   .lhead {
     gap: 2px;
-    padding: 0 8px 0 16px;
+    padding: 0 4px 0 16px;
   }
   .lhead .tbtn {
     gap: 4px;
@@ -845,6 +855,17 @@ svg.i.fill {
   }
   .lhead .tbtn svg {
     display: none;
+  }
+  .lhead:has(select.sortsel) h2 {
+    font-size: 14px;
+  }
+  .lhead select.sortsel {
+    width: 92px;
+    padding: 0;
+  }
+  .lhead .btn {
+    padding: 0 4px;
+    min-width: 0;
   }
 }
 .lbar {

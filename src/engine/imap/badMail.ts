@@ -4,7 +4,7 @@
 // When nothing at all comes in, it is more likely that the server has a problem: the work fails, nothing is
 // skipped, and it is done again. Only after some tries it goes on. The tries are counted in the table kv, so a
 // new connection does not start over.
-import type { ImapFlow } from 'imapflow';
+import type { FetchQueryObject, ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import { readFolderNote, writeFolderNote } from '../db/folderNotes';
 import { takeCommandFailure } from './connectionPool';
@@ -57,7 +57,7 @@ export interface Fetched {
 }
 
 /** Like fetchHeaders, but a part that is refused is asked for in halves, so only the bad mail is left out. */
-export async function fetchEach(client: ImapFlow, uids: number[], limit = REFUSED_IN_A_ROW): Promise<Fetched> {
+export async function fetchEach(client: ImapFlow, uids: number[], limit = REFUSED_IN_A_ROW, query?: FetchQueryObject): Promise<Fetched> {
   const out: Fetched = { rows: [], refused: [], unasked: [] };
   let inRow = 0;
   const get = async (part: number[]): Promise<void> => {
@@ -66,7 +66,7 @@ export async function fetchEach(client: ImapFlow, uids: number[], limit = REFUSE
       return;
     }
     try {
-      out.rows.push(...(await fetchHeaders(client, part)));
+      out.rows.push(...(await fetchHeaders(client, part, query)));
       inRow = 0;
       return;
     } catch (e) {

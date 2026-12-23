@@ -325,20 +325,27 @@ export class MessageService {
       if (ctl) ctl.started = true;
       clearCommandFailure(c);
       let uid: number | null = null;
+      let refused = false;
       for (const path of [loc.path, ...(loc.else ? [loc.else] : [])]) {
         const mb = await openBox(c, path, true);
         if (!mb) continue;
-        const same = path === loc.path && loc.uid !== null && (loc.uv === null || Number(mb.uidValidity) === loc.uv);
+        // (Without a UIDVALIDITY the number may be another mail's by now.)
+        const same = path === loc.path && loc.uid !== null && Number(mb.uidValidity) === loc.uv;
         if (path === loc.path && loc.uv !== null && !same) forgetRowsChecked(this.ctx, row.folder_id);
         // The next sync of a folder that was rebuilt on the server rebuilds its rows: nothing to do now.
-        if (!same && lane === 'background') throw new AppException('NOT_FOUND', 'The folder changed on the server.');
+        if (!same && loc.uv !== null && lane === 'background') throw new AppException('NOT_FOUND', 'The folder changed on the server.');
         if (same && !loc.else) uid = loc.uid;
         else if (same) uid = (await c.search({ uid: String(loc.uid) }, { uid: true }) || [])[0] ?? null;
         else {
           const mail = { accountId: row.account_id, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size };
-          uid = (await findMails(c, [mail])).get(mail)?.uid ?? null;
+          const { hits, unsure } = await findMails(c, [mail]);
+          uid = hits.get(mail)?.uid ?? null;
+          refused ||= unsure.size > 0;
         }
         if (uid !== null) break;
+      }
+      if (uid === null && refused) {
+        throw new AppException('SERVER_REJECTED', 'The mail server does not give out this message now. Try again later.', { retryable: true });
       }
       if (uid === null) throw new AppException('NOT_FOUND', 'This message is no longer on the server.');
       const m = await c.fetchOne(String(uid), { source: true }, { uid: true });

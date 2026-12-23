@@ -242,6 +242,10 @@ export interface FakeImapServer {
     commands: string[],
     o?: { times?: number; text?: string; code?: string; before?: () => void; when?: (parsed: { attributes?: { value?: unknown }[] }) => boolean },
   ): void;
+  /** Answer every FETCH of headers that covers this UID (in any mailbox) with NO, until `allowCommands()`. */
+  refuseMail(uid: number, o?: { code?: string; text?: string }): void;
+  /** Leave this answer to SELECT out from now on ('UIDVALIDITY', 'UIDNEXT'). */
+  leaveOut(code: string): void;
   /**
    * Hold these commands: the server does the work (it keeps the message) only when the returned
    * function is called, and only then answers. For tests that need a command "in flight".
@@ -363,7 +367,7 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
     }
   };
 
-  return {
+  const fake: FakeImapServer = {
     host: '127.0.0.1',
     port,
     ca: CA_PEM,
@@ -456,6 +460,23 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
         });
       }
     },
+    refuseMail(uid, o) {
+      const covers = (p: string) => {
+        const [a, b] = p.split(':').map((x) => (x === '*' ? Infinity : Number(x)));
+        return uid >= a! && uid <= (b ?? a!);
+      };
+      fake.rejectNext(['UID FETCH'], {
+        ...o,
+        times: Infinity,
+        when: (c) => JSON.stringify(c.attributes).includes('ENVELOPE') && String(c.attributes?.[0]?.value).split(',').some(covers),
+      });
+    },
+    leaveOut(code) {
+      server.outputHandlers.unshift((_, response) => {
+        const a = (response as { attributes?: { section?: { value?: string }[] }[] }).attributes?.[0]?.section?.[0];
+        if (a?.value === code) a.value = 'X-NOTHING';
+      });
+    },
     holdCommands(commands, when) {
       const waiting: (() => void)[] = [];
       for (const name of commands) {
@@ -536,4 +557,5 @@ export async function startFakeImap(opts: FakeImapOptions = {}): Promise<FakeIma
       return step('IMAP server: close', new Promise<void>((res) => server.close(() => res())));
     },
   };
+  return fake;
 }

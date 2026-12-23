@@ -36,7 +36,7 @@ import { fetchMails, isNeverSynced } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
 import { askGapCheck } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
-import { locate, moveMails, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
+import { locate, moveMails, notToldError, refusal, type MailId, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
 import {
   PendingQueue,
   shouldKeep,
@@ -1457,37 +1457,36 @@ export class ActionService implements PendingOpsApi {
   private async execFlags(accountId: string, ops: FlagOp[]): Promise<Outcome> {
     const { col, value } = ops[0]!.p;
     const imapFlag = col === 'flag_seen' ? '\\Seen' : '\\Flagged';
+    const fail = (items: Spot<FlagOp>[], err: AppError): Outcome =>
+      this.batchError(items.map((i) => i.op), err, items.map((i) => i.row.id), () => {
+        const ids = this.stillThere(items);
+        this.ctx.messages.setFlagColumn(ids, col, !value);
+        const folderIds = [...new Set(items.map((i) => i.row.folder_id))];
+        for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
+        this.ctx.hub.changed({ folderIds, updated: ids });
+      });
     for (const items of this.byFolder(accountId, ops)) {
       const { path, uv, folder } = items[0]!;
-      let loc: { rebuilt: boolean; gone: typeof items };
+      let loc: { rebuilt: boolean; gone: typeof items; unsure: typeof items };
       try {
         loc = await this.withRetry(() =>
           this.sessions.get(accountId).run('user', async (c) => {
-            const { at, rebuilt } = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid, item: i })));
+            const { at, rebuilt, unsure } = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid, item: i })));
             const uidOf = new Map([...at].map(([k, uid]) => [k.item, uid]));
             const vanished = await this.sendToUids(c, [...uidOf.values()], 'change', (set) =>
               value ? c.messageFlagsAdd(set, [imapFlag], { uid: true }) : c.messageFlagsRemove(set, [imapFlag], { uid: true }),
             );
-            return { rebuilt, gone: items.filter((i) => !uidOf.has(i) || vanished.has(uidOf.get(i)!)) };
+            const open = [...unsure].map((k) => k.item);
+            return { rebuilt, gone: items.filter((i) => (uidOf.has(i) ? vanished.has(uidOf.get(i)!) : !open.includes(i))), unsure: open };
           }),
         );
       } catch (e) {
-        const outcome = this.batchError(
-          items.map((i) => i.op),
-          toAppError(e),
-          items.map((i) => i.row.id),
-          () => {
-            const ids = this.stillThere(items);
-            this.ctx.messages.setFlagColumn(ids, col, !value);
-            const folderIds = [...new Set(items.map((i) => i.row.folder_id))];
-            for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
-            this.ctx.hub.changed({ folderIds, updated: ids });
-          },
-        );
+        const outcome = fail(items, toAppError(e));
         if (outcome === 'stalled') return 'stalled';
         continue;
       }
-      const gone = new Set(loc.gone);
+      if (loc.unsure.length > 0) fail(loc.unsure, notToldError('change'));
+      const gone = new Set([...loc.gone, ...loc.unsure]);
       this.queue.removeMany(items.filter((i) => !gone.has(i)).map((i) => i.op));
       // While a move waits, that move finds out what became of the mail.
       const drop = folder ? loc.gone : [];
@@ -1562,7 +1561,7 @@ export class ActionService implements PendingOpsApi {
         ops.map((op) => ({
           op,
           // Not known what became of a move that was sent: read both folders again.
-          out: op.p.sent ? { is: 'moved', uid: null, was: null } : { is: 'home', uid: op.p.origUid ?? 0, why: 'refused', error: err },
+          out: op.p.sent ? { is: 'moved', uid: null, was: null } : { is: 'home', uid: op.p.origUid, why: 'refused', error: err },
         })),
         p.srcUv,
         null,
@@ -1739,28 +1738,27 @@ export class ActionService implements PendingOpsApi {
         this.toTrashFirst(accountId, trash, items);
         continue;
       }
+      const fail = (list: typeof items, err: AppError): Outcome =>
+        this.batchError(list.map((i) => i.op), err, list.map((i) => i.row.id), () => this.unhide(this.stillThere(list)));
       let unclear: number;
+      let unsure: typeof items;
       try {
-        unclear = await this.withRetry(() =>
+        ({ unclear, unsure } = await this.withRetry(() =>
           this.sessions.get(accountId).run('user', async (c) => {
-            const found = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid })), true);
+            const found = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid, item: i })), true);
             await this.sendToUids(c, [...found.at.values()], 'delete', (set) => c.messageDelete(set, { uid: true }));
-            return found.unclear.length;
+            return { unclear: found.unclear.length, unsure: [...found.unsure].map((k) => k.item) };
           }),
-        );
+        ));
       } catch (e) {
-        const outcome = this.batchError(
-          items.map((i) => i.op),
-          toAppError(e),
-          items.map((i) => i.row.id),
-          () => this.unhide(this.stillThere(items)),
-        );
-        if (outcome === 'stalled') return 'stalled';
+        if (fail(items, toAppError(e)) === 'stalled') return 'stalled';
         continue;
       }
+      if (unsure.length > 0) fail(unsure, notToldError('delete'));
+      const over = items.filter((i) => !unsure.includes(i));
       // Deleted (or it was gone already): either way the message is finished. What was not clear is in a folder that was
       // rebuilt: its next sync brings it back.
-      this.dropOps(accountId, items.map((i) => i.op), items.map((i) => i.row.id), null);
+      this.dropOps(accountId, over.map((i) => i.op), over.map((i) => i.row.id), null);
       if (unclear > 0) this.ctx.hub.emit({ type: 'pending:dropped', accountId, count: unclear, reason: 'uidvalidity' });
       this.ctx.hub.touchCounts();
     }
@@ -1991,6 +1989,7 @@ export class ActionService implements PendingOpsApi {
       const mails = wanted.map((e): MailId => ({ accountId, ...mailOf(e) }));
       await session
         .run('user', (c) => fetchMails(this.ctx, c, folder, mails))
+        .then((open) => mails.forEach((m, i) => open.has(m) && (wanted[i]!.unsure = true)))
         .catch((e) => {
           unsure();
           this.ctx.log.info({ err: String((e as Error)?.message ?? e) }, 'undo: looking on the server failed');

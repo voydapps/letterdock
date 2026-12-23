@@ -1,5 +1,5 @@
 // Folder sync (ARCHITECTURE.md 5.4): initial, incremental (CONDSTORE + fallback), load older.
-import type { ImapFlow } from 'imapflow';
+import type { FetchQueryObject, ImapFlow } from 'imapflow';
 import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
@@ -47,9 +47,9 @@ const HEADER_QUERY = {
   threadId: true,
 };
 
-export async function fetchHeaders(client: ImapFlow, uids: number[]): Promise<FetchedLike[]> {
+export async function fetchHeaders(client: ImapFlow, uids: number[], query: FetchQueryObject = HEADER_QUERY): Promise<FetchedLike[]> {
   if (uids.length === 0) return [];
-  const rows = await client.fetchAll(toSequenceSet(uids), HEADER_QUERY, { uid: true });
+  const rows = await client.fetchAll(toSequenceSet(uids), query, { uid: true });
   stillConnected(client);
   return rows as unknown as FetchedLike[];
 }

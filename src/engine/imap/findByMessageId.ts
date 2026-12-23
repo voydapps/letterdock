@@ -48,25 +48,28 @@ export async function searchUids(client: ImapFlow, query: SearchObject): Promise
     : new AppException('HOST_UNREACHABLE', 'The connection to the server was lost.');
 }
 
-/** Look for these mails in one folder on the server and store their headers. Returns how many rows are new. */
-export async function fetchMails(ctx: EngineContext, client: ImapFlow, folder: FolderRow, wanted: readonly MailId[]): Promise<number> {
-  if (wanted.length === 0) return 0;
+/**
+ * Look for these mails in one folder on the server and store their headers. Returns the ones that may be there all the
+ * same: the server does not give them out.
+ */
+export async function fetchMails<T extends MailId>(ctx: EngineContext, client: ImapFlow, folder: FolderRow, wanted: readonly T[]): Promise<Set<T>> {
+  if (wanted.length === 0) return new Set();
   const mb = await openBox(client, ctx.pendingOps?.serverPath?.(folder) ?? folder.path, true);
-  if (!mb) return 0;
+  if (!mb) return new Set();
   if (!(await openUids(ctx, client, folder, mb))) {
     throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Try again in a moment.', { retryable: true });
   }
-  const found = await findMails(client, wanted);
-  const missing = [...found.values()].map((h) => h.uid).filter((u) => ctx.messages.idAt(folder.id, u) === null);
+  const { hits, unsure } = await findMails(client, wanted);
+  const missing = [...hits.values()].map((h) => h.uid).filter((u) => ctx.messages.idAt(folder.id, u) === null);
   let added = 0;
   for (const part of chunk(missing, 100)) {
-    const { rows, error } = await fetchEach(client, part); // (one that is refused does not stop the others)
-    if (rows.length === 0 && error) throw error;
+    const { rows } = await fetchEach(client, part); // (one that is refused does not stop the others)
     const res = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     learnContacts(ctx, res.added);
     added += res.added.length;
     ctx.hub.changed({ folderIds: [folder.id], added: res.added });
   }
   if (added > 0) ctx.folders.recomputeCounts(folder.id);
-  return added;
+  for (const [w, h] of hits) if (ctx.messages.idAt(folder.id, h.uid) === null) unsure.add(w);
+  return unsure;
 }

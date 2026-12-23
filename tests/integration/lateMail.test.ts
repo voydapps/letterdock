@@ -107,17 +107,7 @@ describe('mail that is found late', () => {
   });
 });
 
-/** Every FETCH of headers that covers this UID is answered with NO, until `allowCommands()`. */
-function refuse(uid: number): void {
-  const covers = (p: string) => {
-    const [a, b] = p.split(':').map((x) => (x === '*' ? Infinity : Number(x)));
-    return uid >= a! && uid <= (b ?? a!);
-  };
-  server!.rejectNext(['UID FETCH'], {
-    times: Infinity,
-    when: (c) => JSON.stringify(c.attributes).includes('ENVELOPE') && String(c.attributes?.[0]?.value).split(',').some(covers),
-  });
-}
+const refuse = (uid: number) => server!.refuseMail(uid);
 
 describe('new mail that the server refuses at first (imap/newMail.ts)', () => {
   /** The server lists this mail, and answers every FETCH of it with NO until `allowCommands()`. */
@@ -321,12 +311,6 @@ describe('a folder is deleted before its check for missing mail ever ended', () 
   const three = () => ({ folders: { Projects: [mail('One'), mail('Bad'), mail('Three')] } });
   const skipped = () => db().prepare("DELETE FROM message WHERE subject = 'Bad'").run();
   const sync = () => call('sync.folder', { folderId: folder('Projects') });
-  /** The server leaves this answer to SELECT out. */
-  const without = (code: string) =>
-    void server!.raw.outputHandlers.unshift((_, response) => {
-      const a = (response as { attributes?: { section?: { value?: string }[] }[] }).attributes?.[0]?.section?.[0];
-      if (a?.value === code) a.value = 'X-NOTHING';
-    });
 
   it('mail that was refused in the first sync keeps it', async () => {
     await boot(three(), {}, () => refuse(2));
@@ -411,7 +395,7 @@ describe('a folder is deleted before its check for missing mail ever ended', () 
   });
 
   it('a server that does not tell UIDNEXT is asked for new mail', async () => {
-    await boot(three(), {}, () => without('UIDNEXT'));
+    await boot(three(), {}, () => server!.leaveOut('UIDNEXT'));
     server!.deliver('Projects', mail('New'));
     await stays(['Bad', 'New', 'One', 'Three']);
   });
@@ -432,7 +416,7 @@ describe('a folder is deleted before its check for missing mail ever ended', () 
   });
 
   it('a server without UIDVALIDITY: the text says why it cannot be deleted', async () => {
-    await boot(three(), {}, () => without('UIDVALIDITY'));
+    await boot(three(), {}, () => server!.leaveOut('UIDVALIDITY'));
     await expect(remove()).rejects.toThrow('cannot check');
     expect(on('Projects')).toEqual(['Bad', 'One', 'Three']);
     expect(h!.eventsOfType('folder:conflict')).toMatchObject([{ op: 'delete', reason: 'notChecked' }]);

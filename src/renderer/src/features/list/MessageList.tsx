@@ -291,7 +291,28 @@ export function MessageList({ className }: { className?: string }) {
     return () => window.removeEventListener(LIST_MOVE_EVENT, onMove);
   }, [moveFocus]);
 
+  /** Shift+F10 or the Menu key: the right-click menu of the focused row (ticked rows, same rule as the mouse). */
+  const menuFromKey = () => {
+    const st = useList.getState();
+    const has = (id: number) => st.items.find((x) => x.id === id);
+    const m = has(st.focusId ?? st.selectedIds[0] ?? -1) ?? has(st.selectedIds[0] ?? -1);
+    const at = m ? idToFlat.get(m.id) : undefined;
+    if (!m || at === undefined) return;
+    virtualizer.scrollToIndex(at, { align: 'auto' });
+    // The row may only be drawn after the scroll.
+    requestAnimationFrame(() => {
+      const r = document.getElementById(`msg-${m.id}`)?.getBoundingClientRect();
+      if (r) onRowMenu(r.left + 52, r.bottom - 8, m);
+    });
+  };
+
   const onKeyDown = (e: RKE<HTMLDivElement>) => {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      // Also stops the browser's own "contextmenu" event: one press, one menu.
+      e.preventDefault();
+      menuFromKey();
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 400) / rowH) - 1);
     switch (e.key) {
@@ -407,6 +428,19 @@ export function MessageList({ className }: { className?: string }) {
     if (!useList.getState().selectMode) openInWindow(m);
   }, []);
 
+  // Date headings are not Tab stops, so the "..." menu folds and unfolds them for the keyboard.
+  const dateMenu = (): MenuEntry[] => {
+    const heads = flat.flatMap((f) => (f.type === 'header' && !f.pinned ? [f] : []));
+    const out: MenuEntry[] = [];
+    if (heads.some((h) => !h.collapsed))
+      out.push({ label: 'Collapse all dates', icon: 'chev-r', onSelect: () => setCollapsed((c) => ({ ...c, ...Object.fromEntries(heads.map((h) => [h.label, true])) })) });
+    if (heads.some((h) => h.collapsed)) out.push({ label: 'Expand all dates', icon: 'chev-d', onSelect: () => setCollapsed({}) });
+    return out.length ? ['sep', ...out] : out;
+  };
+
+  // Search results have no "..." menu, so their headings stay reachable with Tab.
+  const headTab = search ? undefined : -1;
+
   const headerTitle = viewTitle(view, accounts, folders);
   const viewFolder = view.kind === 'folder' ? folderMap.get(view.folderId) : undefined;
   const firstSyncAccount = scopeAccountIds
@@ -456,7 +490,7 @@ export function MessageList({ className }: { className?: string }) {
             label="More list actions"
             size="sm"
             aria-haspopup="menu"
-            onClick={(e) => openMenuAt(e.currentTarget, listMenu(view, viewFolder, accounts, folderMap))}
+            onClick={(e) => openMenuAt(e.currentTarget, [...listMenu(view, viewFolder, accounts, folderMap), ...dateMenu()])}
           />
         </div>
       )}
@@ -539,6 +573,7 @@ export function MessageList({ className }: { className?: string }) {
               <button
                 type="button"
                 className="ghead"
+                tabIndex={headTab}
                 style={{ borderBottom: '1px solid var(--border)' }}
                 onClick={() => {
                   setCollapsed((c) => ({ ...c, [sticky]: true }));
@@ -577,6 +612,7 @@ export function MessageList({ className }: { className?: string }) {
                       <button
                         type="button"
                         className="ghead"
+                        tabIndex={headTab}
                         aria-expanded={!f.collapsed}
                         onClick={() => setCollapsed((c) => ({ ...c, [f.label]: !c[f.label] }))}
                       >

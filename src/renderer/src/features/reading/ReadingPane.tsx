@@ -3,6 +3,7 @@ import type { AppError, MessageBody, MessageHeader } from '../../../../shared/ip
 import { Icon } from '../../components/Icon';
 import { Banner, Button, Dialog, Skeleton } from '../../components/ui';
 import { useApp } from '../../store/app';
+import { tipOfThisStart, tips } from './tips';
 import { openIdOf, useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { useAccountColor } from '../../lib/hooks';
@@ -34,6 +35,7 @@ export function ReadingPane() {
   const heldId = useList((s) => s.heldId);
   const openId = openIdOf({ selectedIds, boxMode, heldId });
   const several = !boxMode && selectedIds.length >= 2;
+  const preset = useApp((s) => (s.settings?.shortcutPreset === 'gmail' ? 'gmail' : 'outlook'));
   const mode = useUi((s) => s.mode);
   const readerOpen = useUi((s) => s.readerOpen);
 
@@ -48,7 +50,7 @@ export function ReadingPane() {
       <div className="empty" style={{ height: '100%' }}>
         <Icon name="mail" size={48} />
         <h3>Select a message to read it</h3>
-        <p>Tip: press Ctrl+N to write a new message</p>
+        <p className="tip">{tips(preset)[tipOfThisStart()]}</p>
       </div>
     );
   } else if (header.conv) content = <ConversationPane key={header.conv.threadId} item={header} />;

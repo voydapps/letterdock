@@ -71,6 +71,8 @@ export function App() {
 
   return (
     <div className={`app ${statusBar ? 'has-sbar' : ''} ${toastOn ? 'has-toast' : ''}`}>
+      {/* "Skip to message list" lands here, before everything else (MailPanes fills it). */}
+      <div id="skip-slot" />
       <TitleBar />
       <UpdateBanner />
       {body}

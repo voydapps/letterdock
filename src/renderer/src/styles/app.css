@@ -176,6 +176,10 @@ svg.i.fill {
 .skip-link:focus {
   top: 4px;
 }
+.empty p.tip {
+  font-size: 12px;
+  color: var(--t2);
+}
 
 /* ---------- app frame ---------- */
 .app {

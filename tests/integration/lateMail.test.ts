@@ -494,7 +494,8 @@ describe('a folder change after one that was refused offline', () => {
     await call('folders.delete', { folderId: folder('Projects') });
     server!.deliver('Projects', mail('New'));
     await online();
-    await waitFor('the folder is back', () => here('Projects').length === 2);
+    // (Its first sync is over too: before that Letterdock does not know what is seen, and keeps the folder.)
+    await waitFor('the folder is back', () => here('Projects').length === 2 && h!.engine.ctx.folders.syncState(folder('Projects'))?.uidnext != null);
     await call('folders.delete', { folderId: folder('Projects') });
     expect(server!.raw.getMailbox('Projects')).toBeUndefined();
   });

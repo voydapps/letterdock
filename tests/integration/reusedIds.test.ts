@@ -95,7 +95,7 @@ describe('an id that belongs to another mail now', () => {
     await h!.engine.sessions.get(acc.id).syncFolderById(archive.id);
     const second = h!.folderMessages(archive.id).find((m) => m.subject === 'Second')!;
     expect(second.id).toBe(first.id);
-    await expect(call('messages.undo', { undoToken: res.undoToken })).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+    await expect(call('messages.undo', { undoToken: res.undoToken })).resolves.toMatchObject({ restored: [], asked: 1, gone: 1 });
     expect(h!.engine.ctx.messages.row(second.id)!.folder_id).toBe(archive.id);
   });
 

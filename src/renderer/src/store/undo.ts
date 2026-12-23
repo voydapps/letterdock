@@ -116,21 +116,24 @@ export function restoreWords(r: {
   gone?: number;
   later?: number;
   unsure?: number;
+  /** Of `unsure`: known to be still where they were moved to. */
+  still?: number;
   notTrash?: boolean;
 }): string {
   const n = (v: number) => v.toLocaleString('en-US');
   if (r.restored >= r.asked && !r.later && !r.unsure)
     return `${countMessages(r.restored)} restored.`;
-  const place = !r.notTrash
-    ? 'in Trash'
-    : r.gone === 1
-      ? 'where it was moved to'
-      : 'where they were moved to';
+  const place = (v: number) =>
+    !r.notTrash ? 'in Trash' : v === 1 ? 'where it was moved to' : 'where they were moved to';
+  const is = (v: number) => `${n(v)} ${v === 1 ? 'is' : 'are'}`;
+  const still = r.still ?? 0;
+  const unsure = (r.unsure ?? 0) - still;
   return [
     `${n(r.restored)} of ${n(r.asked)} restored.`,
-    r.gone ? `${n(r.gone)} ${r.gone === 1 ? 'is' : 'are'} no longer ${place}.` : '',
+    r.gone ? `${is(r.gone)} no longer ${place(r.gone)}.` : '',
+    still > 0 ? `${is(still)} still ${place(still)}.` : '',
     r.later ? `${n(r.later)} can be restored when you are online.` : '',
-    r.unsure ? `${n(r.unsure)} could not be checked yet.` : '',
+    unsure > 0 ? `${n(unsure)} could not be checked yet.` : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -214,6 +217,7 @@ interface Outcome {
   gone: number;
   later: number;
   unsure: number;
+  still: number;
   /** Where the mail was taken from, when all steps say the same. */
   kinds: Set<StepKind>;
   /** What can be undone again: the server did not say yet where that mail is. */
@@ -230,6 +234,7 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
     gone: 0,
     later: 0,
     unsure: 0,
+    still: 0,
     kinds: new Set(),
     again: [],
     error: null,
@@ -252,6 +257,7 @@ async function takeBack(steps: UndoStep[]): Promise<Outcome> {
         out.gone += r.gone ?? 0;
         out.later += r.later ?? 0;
         out.unsure += r.unsure ?? 0;
+        out.still += r.still ?? 0;
         const rest = (r.later ?? 0) + (r.unsure ?? 0);
         if (rest === 0) continue;
         tokens.unshift(token);
@@ -293,6 +299,9 @@ function keepForLater(o: Outcome): void {
 
 /** Restored n of them: the words for the toast. Null when nothing came back (an error is shown). */
 function resultOf(o: Outcome): UndoResult | null {
+  // The server refused the move, or the user took the mail back: it is not lost.
+  if (o.asked + o.restored + o.failed === 0 && !o.error)
+    return { text: 'Nothing to restore. The messages are where they were before.', partial: false };
   if (o.restored === 0 && o.later + o.unsure === 0) {
     toastError(
       o.error && o.error.code !== 'NOT_FOUND' ? o.error.message : "It's too late to undo this.",
@@ -307,6 +316,7 @@ function resultOf(o: Outcome): UndoResult | null {
         gone: o.gone,
         later: o.later,
         unsure: o.unsure,
+        still: o.still,
         notTrash: !(o.kinds.size === 1 && o.kinds.has('delete')),
       }),
       partial: true,

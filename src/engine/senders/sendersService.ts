@@ -22,7 +22,7 @@ import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { waitedSince } from '../imap/newMail';
 import type { SessionManager } from '../imap/sessionManager';
-import { breathe, inParts, pacer, PartSize, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove, type MovedMail } from '../messages/actionService';
+import { breathe, inParts, notBackNow, pacer, PartSize, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove, type MovedMail } from '../messages/actionService';
 import type { JobControl, JobEnd, Jobs } from '../messages/jobs';
 import type { UnsubscribeService } from '../messages/unsubscribeService';
 import { SenderChoices } from './choices';
@@ -526,17 +526,17 @@ export class SendersService implements SendersApi, ChangeWatcher {
   /** Undo from the toast: the mail comes back, and the choices this clean-up made are taken back. */
   async undoToken(token: string): Promise<UndoRes> {
     const id = logIdOf(token)!;
+    if (this.log.empty.has(id)) return { restored: [], asked: 0, gone: 0, later: 0, unsure: 0 };
     const res = await this.log.undo(id);
     const choices = this.log.takeChoices(id);
     if (choices) this.choices.takeBack(choices);
     this.log.dropIfEmpty(id);
     if (res.restored === 0 && !choices) {
-      if (res.later + res.unsure > 0) {
-        throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
-      }
+      if (res.later + res.unsure > 0) throw notBackNow(res.still === res.later + res.unsure ? 'Trash' : null);
       throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
     }
-    return { restored: res.ids, asked: res.asked, gone: res.gone, later: res.later, unsure: res.unsure };
+    const { ids, ...n } = res;
+    return { ...n, restored: ids };
   }
 
   async searchServer(req: CleanupServerReq): Promise<CleanupServerRes> {

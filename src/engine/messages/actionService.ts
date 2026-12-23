@@ -115,6 +115,26 @@ export interface MoveEntry {
   unsure?: boolean;
   /** ... because the account was offline. */
   offline?: boolean;
+  /** `unsure`, but it is known to be in the folder it was moved to: only the way back did not work. */
+  still?: boolean;
+}
+
+/** What an undo could not bring back yet, for the answer. `still` is only there when it says something. */
+export function notYet(open: readonly MoveEntry[]): { later: number; unsure: number; still?: number } {
+  const later = open.filter((e) => e.offline).length;
+  const still = open.filter((e) => e.still && !e.offline).length;
+  return { later, unsure: open.length - later, ...(still > 0 ? { still } : {}) };
+}
+
+/** Nothing came back, and it can be tried again. `at`: all of them are known to be in this folder. */
+export function notBackNow(at: string | null): AppException {
+  return new AppException(
+    'HOST_UNREACHABLE',
+    at
+      ? `The messages could not be moved back now. They are still in ${at}.`
+      : 'The messages could not be looked up on the server now. Try Undo again in a moment.',
+    { retryable: true },
+  );
 }
 
 /** Who changed the messages: the user, the app (rules, snooze, clean-up), or an undo. */
@@ -1840,14 +1860,13 @@ export class ActionService implements PendingOpsApi {
     }
     const open = r.lost.filter((e) => e.unsure);
     keep(open);
-    if (r.restored.length > 0) {
-      const gone = r.elsewhere.length + r.lost.length - open.length;
-      const later = open.filter((e) => e.offline).length;
-      return { restored: r.restored, asked: r.restored.length + gone + open.length, gone, later, unsure: open.length - later };
+    const gone = r.elsewhere.length + r.lost.length - open.length;
+    const n = { gone, ...notYet(open) };
+    // Nothing to do at all is not an error: the server had refused the move, or the user took them back.
+    if (r.restored.length > 0 || (r.inPlace.length > 0 && gone + open.length === 0)) {
+      return { restored: r.restored, asked: r.restored.length + gone + open.length, ...n };
     }
-    if (open.length > 0) {
-      throw new AppException('HOST_UNREACHABLE', 'The messages could not be looked up on the server now. Try Undo again in a moment.', { retryable: true });
-    }
+    if (open.length > 0) throw notBackNow(n.still === open.length ? (this.ctx.folders.row(open[0]!.destFolderId)?.name ?? null) : null);
     throw new AppException('NOT_FOUND', 'The messages could not be found to restore.');
   }
 
@@ -1856,6 +1875,7 @@ export class ActionService implements PendingOpsApi {
    * is cancelled from its end while the server works on its beginning. `left` is used up on the way, so after
    * an error it holds what is still to do.
    *   - A message that is somewhere else by now was moved again: it stays there (`elsewhere`).
+   *   - It is already where it would go (the server refused the move, the user took it back): `inPlace`.
    *   - A row that is gone (the folder was rebuilt, an old mail) is looked for, on the server too.
    *   - `lost`: not in the folder it was moved to any more (or `unsure`: could not be looked for).
    * Every message ends in exactly one of these lists or in `restored`.
@@ -1865,8 +1885,9 @@ export class ActionService implements PendingOpsApi {
     left: MoveEntry[],
     inTx?: (back: MoveEntry[]) => void,
     undoOf?: number,
-  ): Promise<{ restored: MessageId[]; elsewhere: MoveEntry[]; lost: MoveEntry[] }> {
+  ): Promise<{ restored: MessageId[]; inPlace: MoveEntry[]; elsewhere: MoveEntry[]; lost: MoveEntry[] }> {
     const restored: MessageId[] = [];
+    const inPlace: MoveEntry[] = [];
     const elsewhere: MoveEntry[] = [];
     const lost: MoveEntry[] = [];
     const mailAt = new Map(left.map((e) => [e.id, mailOf(e)]));
@@ -1875,7 +1896,7 @@ export class ActionService implements PendingOpsApi {
     const size = new PartSize();
     while (left.length > 0) {
       const part = left.slice(-size.n);
-      for (const e of part) e.unsure = false;
+      for (const e of part) e.unsure = e.still = false;
       let open = part;
       for (let round = 0; open.length > 0; round++) {
         if (this.stopped) throw new AppException('CANCELLED', 'Letterdock is closing.');
@@ -1887,18 +1908,24 @@ export class ActionService implements PendingOpsApi {
           const row = this.rowOf({ msgId: e.id, ...mailOf(e) });
           if (!row) missing.push(e);
           else if (row.folder_id === e.destFolderId && row.flag_deleted === 0) found.set(row.id, e);
+          else if (row.folder_id === this.targetOf(e)?.id && row.flag_deleted === 0) inPlace.push(e);
           else elsewhere.push(e);
         }
         for (const id of found.keys()) taken.add(id);
         for (const [id, e] of await this.findMoved(missing, mailAt, taken)) found.set(id, e);
         const have = new Set(found.values());
-        lost.push(...missing.filter((e) => !have.has(e)));
+        for (const e of missing) {
+          if (have.has(e)) continue;
+          const target = e.unsure ? null : this.targetOf(e);
+          const back = target && this.rowsLike(target.id, mailOf(e)).some((x) => x.flag_deleted === 0 && !taken.has(x.id));
+          (back ? inPlace : lost).push(e);
+        }
 
         const byTarget = new Map<FolderId, MessageId[]>();
         for (const [id, e] of found) {
           const target = this.targetOf(e);
           if (!target) {
-            e.unsure = true; // there is no folder to put it now
+            e.unsure = e.still = true; // there is no folder to put it now
             lost.push(e);
             continue;
           }
@@ -1937,6 +1964,7 @@ export class ActionService implements PendingOpsApi {
               open.push(e);
             } else {
               e.unsure = true;
+              e.still = this.ctx.messages.row(id)?.folder_id === e.destFolderId;
               lost.push(e);
             }
           }
@@ -1947,7 +1975,7 @@ export class ActionService implements PendingOpsApi {
     }
     if (snoozed) this.onSnoozeRestored?.();
     for (const e of lost) if (e.unsure) e.offline = !this.canRun(e.accountId);
-    return { restored, elsewhere, lost };
+    return { restored, inPlace, elsewhere, lost };
   }
 
   /** The folder a message goes back to: where it was, or the Inbox when that folder is gone. */

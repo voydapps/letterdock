@@ -171,6 +171,34 @@ describe('one growing toast', () => {
     ]);
   });
 
+  it('says that mail is still in Trash when that is known', async () => {
+    const t = await setup();
+    await t.push('a-6');
+    answer = async () => ({ restored: [1, 2], asked: 6, gone: 0, later: 0, unsure: 4, still: 3 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe(
+      '2 of 6 restored. 3 are still in Trash. 1 could not be checked yet.',
+    );
+    await t.push('b-1', 'archive');
+    answer = async () => ({ restored: [], asked: 2, gone: 0, later: 1, unsure: 1, still: 1 });
+    await act(async () => t.undo.undoLast());
+    expect(t.text()).toBe(
+      '0 of 2 restored. 1 is still where it was moved to. 1 can be restored when you are online.',
+    );
+  });
+
+  it('nothing had to be restored: that is not "too late"', async () => {
+    const t = await setup();
+    await t.push('a-3');
+    answer = async () => ({ restored: [], asked: 0, gone: 0, later: 0, unsure: 0 });
+    await t.click(t.button()!);
+    await t.tick(0);
+    expect(t.text()).toBe('Nothing to restore. The messages are where they were before.');
+    expect(t.toasts.getState().items).toEqual([]);
+    expect(t.undo.useUndo.getState().steps).toEqual([]);
+  });
+
   it('counts what the engine was asked for: a mail that was never moved is not missing', async () => {
     const t = await setup();
     await t.push('a-5');

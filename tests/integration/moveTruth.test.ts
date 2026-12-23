@@ -507,6 +507,83 @@ describe('undo while the server works', () => {
   });
 });
 
+describe('an undo says "gone" only when that is known', () => {
+  const NOTHING = { restored: [], asked: 0, gone: 0, later: 0, unsure: 0 };
+
+  it('the server refused the move: the mail is where it was, so there is nothing to restore', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    server!.rejectCommands(['UID MOVE']);
+    const { undoToken } = await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    await sent();
+    server!.allowCommands();
+    expect(here('INBOX')).toEqual(['One', 'Two']);
+    expect(await undo(undoToken)).toEqual(NOTHING);
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('the same when its row is a new one by now', async () => {
+    await boot({ inbox: [mail('One')] });
+    server!.rejectCommands(['UID MOVE']);
+    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    server!.allowCommands();
+    const { messages, folders } = h!.engine.ctx;
+    messages.deleteById(idOf('INBOX', 'One'));
+    folders.saveSyncState(folder('INBOX'), { uidvalidity: null, uidnext: null, highestmodseq: null });
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['One']);
+    expect(await undo(undoToken)).toEqual(NOTHING);
+  });
+
+  it('the user took one of them back: only the other one counts', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const { undoToken } = await act(rows('INBOX').map((m) => m.id), { type: 'delete' });
+    await sent();
+    await act([idOf('Trash', 'Two')], { type: 'move', destFolderId: folder('INBOX') }); // (the user took it back)
+    await sent();
+    expect(await undo(undoToken)).toMatchObject({ asked: 1, gone: 0, unsure: 0 });
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('a clean-up that the server refused: nothing to restore; undone twice: it is over', async () => {
+    await boot({ inbox: [mail('One')] });
+    server!.rejectCommands(['UID MOVE']);
+    const end = await clean();
+    await sent();
+    server!.allowCommands();
+    expect(await history()).toEqual([]);
+    expect(await undo(end.undoToken)).toEqual(NOTHING);
+    const second = await clean();
+    await sent();
+    expect(await undo(second.undoToken)).toMatchObject({ asked: 1 });
+    await sent();
+    await expect(undo(second.undoToken)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+  });
+
+  it.each(['toast', 'History'])('it could not be moved back now: it is said that it is still in Trash (%s)', async (from) => {
+    await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });
+    const ids = rows('INBOX').map((m) => m.id);
+    const token = from === 'toast' ? (await act(ids, { type: 'delete' })).undoToken : undefined;
+    const logId = from === 'History' ? (await clean()).logId : undefined;
+    await sent();
+    const stuck = idOf('Trash', 'Two');
+    const { actions } = h!.engine as unknown as { actions: { targetOf(e: { id: number }): unknown } };
+    const real = actions.targetOf.bind(actions);
+    actions.targetOf = (e) => (e.id === stuck ? null : real(e));
+    const again = () => (from === 'toast' ? undo(token) : undoLog(logId));
+    expect(await again()).toMatchObject({ asked: 3, gone: 0, later: 0, unsure: 1, still: 1 });
+    if (from === 'toast') {
+      await expect(again()).rejects.toMatchObject({ appError: { retryable: true, message: 'The messages could not be moved back now. They are still in Trash.' } });
+    }
+    actions.targetOf = real;
+    expect(await again()).not.toHaveProperty('still');
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Three', 'Two']);
+  });
+});
+
 describe('an undo said "restored", and the server knew better', () => {
   it.each(['toast', 'History'])('the user is told once when that is known (%s)', async (from) => {
     await boot({ inbox: [mail('One'), mail('Two'), mail('Three')] });

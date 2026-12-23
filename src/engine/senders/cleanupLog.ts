@@ -10,7 +10,7 @@ import type {
 } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
-import type { ActionService, MovedMail, MoveEntry } from '../messages/actionService';
+import { notYet, type ActionService, type MovedMail, type MoveEntry } from '../messages/actionService';
 import { DAY_MS, type SenderMail } from './senderMail';
 
 const KEEP_MS = 30 * DAY_MS;
@@ -124,10 +124,14 @@ export class CleanupLog {
     this.ctx.db.prepare('UPDATE cleanup_log SET choices_json = ? WHERE id = ?').run(json, logId);
   }
 
+  /** Entries that ended without a message: the server refused every move. Their mail is where it was. */
+  readonly empty = new Set<number>();
+
   /** An entry without messages and without a choice says nothing. */
   dropIfEmpty(logId: number): void {
     if (this.busy.has(logId)) return;
-    this.ctx.db.prepare('DELETE FROM cleanup_log WHERE id = ? AND count = 0 AND choices_json IS NULL').run(logId);
+    const n = this.ctx.db.prepare('DELETE FROM cleanup_log WHERE id = ? AND count = 0 AND choices_json IS NULL').run(logId).changes;
+    if (n > 0) this.empty.add(logId);
   }
 
   /** The server refused these moves: they never happened. Returns the entries that changed. */
@@ -299,14 +303,14 @@ export class CleanupLog {
       // An item that is not there any more was held back or refused while this waited: it was never moved at all.
       let gone = 0;
       this.ctx.db.transaction(() => {
-        for (const e of [...r.elsewhere, ...r.lost.filter((x) => !x.unsure)]) gone += mark.run(2, itemOf.get(e)).changes;
+        for (const e of [...r.inPlace, ...r.elsewhere, ...r.lost.filter((x) => !x.unsure)]) gone += mark.run(2, itemOf.get(e)).changes;
         if (gone > 0) count.run(0, gone, id);
       })();
       const open = r.lost.filter((e) => e.unsure);
       const tried = this.ctx.db.prepare('UPDATE cleanup_item SET tried = 1 WHERE id = ?');
       this.ctx.db.transaction(() => [...open.map((e) => itemOf.get(e)!), ...nowhere].forEach((i) => tried.run(i)))();
-      const later = open.filter((e) => e.offline).length;
-      const n = { restored: r.restored.length, gone, later, unsure: open.length - later + nowhere.length };
+      const wait = notYet(open);
+      const n = { restored: r.restored.length, gone, ...wait, unsure: wait.unsure + nowhere.length };
       return { ids: r.restored, asked: n.restored + n.gone + n.later + n.unsure, ...n };
     } finally {
       this.running.delete(id);

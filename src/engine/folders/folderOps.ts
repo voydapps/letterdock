@@ -48,6 +48,10 @@ export interface FolderOpsHost {
 const leafOf = (path: string, delimiter: string | null): string =>
   delimiter && path.includes(delimiter) ? path.slice(path.lastIndexOf(delimiter) + delimiter.length) : path;
 
+/** What the path is after `from` was renamed to `to`. */
+const renamed = (path: string, from: string, to: string, delimiter: string | null): string =>
+  path === from ? to : delimiter && path.startsWith(from + delimiter) ? to + path.slice(from.length) : path;
+
 const parentPath = (path: string, delimiter: string | null): string | null => {
   if (!delimiter) return null;
   const i = path.lastIndexOf(delimiter);
@@ -132,8 +136,7 @@ export class FolderOps {
 
   /** Rewrite the paths in waiting folder ops: `from` (and everything below it) becomes `to`. */
   private rewritePaths(accountId: string, from: string, to: string, delimiter: string | null): void {
-    const re = (p: string): string =>
-      p === from ? to : delimiter && p.startsWith(from + delimiter) ? to + p.slice(from.length) : p;
+    const re = (p: string): string => renamed(p, from, to, delimiter);
     for (const o of this.queue.folderOps(accountId)) {
       if (o.inFlight) continue;
       let before: string;
@@ -249,8 +252,12 @@ export class FolderOps {
     this.queue.atomic(() => {
       const last = this.queue.lastFolderOp(accountId);
       let path = row.path;
-      if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id) {
-        path = last.p.fromPath; // rename then delete = delete the original
+      const below = row.delimiter ? row.path + row.delimiter : null;
+      const hasChildren = below !== null && this.ctx.folders.rowsForAccount(accountId).some((r) => r.path.startsWith(below));
+      if (last && last.kind === 'folderRename' && !last.inFlight && last.p.folderId === row.id && !hasChildren) {
+        // Rename then delete = delete the original. Only when nothing is between the two: a folder that was made since
+        // can have the old name. Else the rename is sent, and then the folder is deleted under its new name.
+        path = last.p.fromPath;
         this.queue.remove(last);
       }
       // Empty ops of this folder are pointless now.
@@ -426,10 +433,11 @@ export class FolderOps {
         const row = this.ctx.folders.row(op.p.folderId);
         this.errors.set(String(op.p.folderId), err);
         this.finish(op);
+        this.rewritePaths(accountId, op.p.toPath, op.p.fromPath, row?.delimiter ?? this.delimiterFor(accountId));
         if (row && row.path === op.p.toPath) {
           this.ctx.folders.renamePath(accountId, row.path, op.p.fromPath, row.delimiter);
         }
-        this.notify(accountId, 'rename', leafOf(op.p.toPath, row?.delimiter ?? null), 'refused');
+        if (row) this.notify(accountId, 'rename', leafOf(op.p.toPath, row?.delimiter ?? null), 'refused');
         break;
       }
       case 'folderDelete':
@@ -499,17 +507,15 @@ export class FolderOps {
   }
 
   private async execRename(accountId: string, op: FolderRenameOp): Promise<FolderOutcome> {
+    // Deleted here since: it is renamed all the same, because the delete behind this one has the new name.
     const row = this.ctx.folders.row(op.p.folderId);
-    if (!row) {
-      this.finish(op);
-      return 'done';
-    }
     const { fromPath, toPath } = op.p;
-    const delimiter = row.delimiter;
+    const delimiter = row?.delimiter ?? this.delimiterFor(accountId);
     const res = await this.host.withRetry(() =>
       this.sessions.get(accountId).run('user', async (c) => {
         const all = new Set((await c.list()).map((e) => e.path));
-        if (!all.has(fromPath)) return { gone: true as const };
+        // (Done already, and the answer was lost?)
+        if (!all.has(fromPath)) return all.has(toPath) ? { gone: false as const, to: toPath } : { gone: true as const };
         let to = toPath;
         if (to !== fromPath && all.has(to)) {
           // The wanted name is taken on the server: keep ours, with a number.
@@ -530,6 +536,7 @@ export class FolderOps {
     if (res.gone) {
       // The folder is not on the server any more. Drop the change and the local folder.
       this.finish(op);
+      if (!row) return 'done';
       for (const o of this.queue.folderOps(accountId)) {
         if (!o.inFlight && 'folderId' in o.p && o.p.folderId === row.id) this.queue.remove(o);
       }
@@ -539,19 +546,30 @@ export class FolderOps {
       this.notify(accountId, 'rename', leafOf(fromPath, delimiter), 'gone');
       return 'done';
     }
-    this.finish(op);
+    this.queue.atomic(() => {
+      this.finish(op);
+      if (res.to !== toPath) this.rewritePaths(accountId, toPath, res.to, delimiter);
+      // Moves out of a folder that is not here any more remember its path on the server.
+      const now = (p: string | undefined) => p !== undefined && renamed(p, fromPath, res.to, delimiter);
+      for (const o of this.queue.forAccount(accountId)) {
+        if (o.kind !== 'move' || (o.p.srcPath === undefined && o.p.destPath === undefined)) continue;
+        const [srcPath, destPath] = [now(o.p.srcPath), now(o.p.destPath)];
+        o.p = { ...o.p, ...(srcPath !== false ? { srcPath } : {}), ...(destPath !== false ? { destPath } : {}) };
+        this.queue.persistPayload(o);
+      }
+    });
     if (res.to !== toPath) {
-      this.rewritePaths(accountId, toPath, res.to, delimiter);
       this.ctx.folders.renamePath(accountId, toPath, res.to, delimiter);
       this.changed(accountId);
-      this.notify(accountId, 'rename', leafOf(toPath, delimiter), 'exists', leafOf(res.to, delimiter));
+      if (row) this.notify(accountId, 'rename', leafOf(toPath, delimiter), 'exists', leafOf(res.to, delimiter));
     }
     return 'done';
   }
 
-  /** A mail could not leave this folder: when its delete runs, nothing is deleted. */
+  /** A mail could not leave this folder (`path`: on the server now): when its delete runs, nothing is deleted. */
   keepFolder(accountId: string, path: string): void {
     for (const o of this.queue.folderOps(accountId)) {
+      if (o.kind === 'folderRename') path = renamed(path, o.p.fromPath, o.p.toPath, this.delimiterFor(accountId));
       if (o.kind !== 'folderDelete' || o.inFlight || o.p.keep) continue;
       const below = o.p.delimiter ? o.p.path + o.p.delimiter : null;
       if (o.p.path !== path && !(below && path.startsWith(below))) continue;

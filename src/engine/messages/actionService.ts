@@ -783,7 +783,12 @@ export class ActionService implements PendingOpsApi {
     const updated: MessageId[] = [];
     this.queue.atomic(() => {
       for (const op of moves) {
-        if (op.p.destFolderId !== folder.id || op.p.destPath !== undefined || this.queue.behind(op)) continue;
+        if (op.p.destFolderId !== folder.id || op.p.destPath !== undefined) continue;
+        const next = this.queue.behind(op);
+        if (next) {
+          if (!this.mustStay(op)) this.skipMove(op, next, touched, removed);
+          continue;
+        }
         const found = this.rowOf(op.p);
         const row = found?.folder_id === folder.id ? found : null;
         if (!this.mustStay(op)) {
@@ -822,6 +827,22 @@ export class ActionService implements PendingOpsApi {
     for (const f of touched) this.ctx.folders.recomputeCounts(f);
     const gone = new Set(removed);
     this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !gone.has(id)), removed });
+  }
+
+  /** A move that was never sent goes to a folder that is about to go: the one behind it starts where this one did. */
+  private skipMove(op: MoveOp, next: MoveOp, touched: Set<FolderId>, removed: MessageId[]): void {
+    const { srcFolderId, origUid, srcUv, after } = op.p;
+    this.queue.remove(op);
+    this.tell(next, { srcFolderId, origUid, srcUv });
+    if (after !== undefined) {
+      next.p = { ...next.p, after };
+      this.queue.persistPayload(next);
+    }
+    if (next.p.destFolderId !== srcFolderId || next.p.destPath !== undefined || this.mustStay(next)) return;
+    // From there to there: nothing to send.
+    const row = this.rowOf(next.p);
+    if (row?.folder_id === srcFolderId) this.cancelMove(row, next, touched, removed);
+    else this.queue.remove(next);
   }
 
   /** The archive folder of every account that needs one (it may have to be made). */

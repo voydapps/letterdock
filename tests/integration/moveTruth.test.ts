@@ -202,6 +202,114 @@ describe('a folder that is deleted while moves out of it wait', () => {
   });
 });
 
+describe('a folder that is renamed or made offline, cleaned up and deleted', () => {
+  const rename = (path: string, newName: string) => call('folders.rename', { folderId: folder(path), newName });
+  const create = (name: string, parentPath: string | null = null) => call('folders.create', { accountId: acc, name, parentPath });
+  const remove = (path: string) => call('folders.delete', { folderId: folder(path) });
+  const three = () => boot({ inbox: [mail('In')], folders: { Projects: [mail('One'), mail('Two'), mail('Person', { from: 'bob@x.example' })] } });
+
+  it.each(['Fresh', 'Projects'])('renamed, cleaned up, another one made (%s), deleted: it is gone, the mail is in Trash', async (made) => {
+    await three();
+    await offline();
+    await rename('Projects', 'Moved');
+    await clean();
+    await create(made);
+    await remove('Moved');
+    await online();
+    await sent();
+    expect(on('Trash')).toEqual(['In', 'One', 'Two']);
+    expect([exists('Moved'), exists('Projects'), exists(made)]).toEqual([false, made === 'Projects', true]);
+    expect(on(made)).toEqual([]);
+    expect(conflicts()).toEqual([]);
+  });
+
+  it('a move out of it that waited since before the rename still finds it', async () => {
+    await three();
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1 });
+    await offline();
+    await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await rename('Projects', 'Moved');
+    await act([idOf('Moved', 'Two')], { type: 'move', destFolderId: folder('INBOX') });
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect([on('Archive'), on('INBOX'), exists('Moved'), exists('Projects')]).toEqual([['One'], ['In', 'Two'], false, false]);
+  });
+
+  it('the server does not rename it: it is deleted under its old name', async () => {
+    await three();
+    server!.rejectCommands(['RENAME']);
+    await offline();
+    await rename('Projects', 'Moved');
+    await clean();
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect([on('Trash'), exists('Projects'), exists('Moved'), exists('Fresh')]).toEqual([['In', 'One', 'Two'], false, false, true]);
+  });
+
+  it('the answer to the rename is lost: nothing is lost with the folder', async () => {
+    await three();
+    server!.loseAnswers(['RENAME']);
+    await offline();
+    await rename('Projects', 'Moved');
+    await clean();
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect([on('Trash'), exists('Projects'), exists('Moved')]).toEqual([['In', 'One', 'Two'], false, false]);
+  });
+
+  it('a mail that could not come out of it keeps it, also when the rename comes after that move', async () => {
+    await three();
+    server!.rejectNext(['UID MOVE'], { times: 1, text: 'No.' });
+    await offline();
+    await act([idOf('Projects', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    await rename('Projects', 'Moved');
+    await create('Fresh');
+    await remove('Moved');
+    await online();
+    await sent();
+    expect(on('Moved')).toEqual(['One', 'Person', 'Two']);
+    expect(conflicts()).toEqual([['delete', 'Moved']]);
+    await waitFor('it is back', () => here('Moved').length === 3);
+  });
+
+  it('made, filled, cleaned up and deleted: the server never sees it', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    await offline();
+    await create('Fresh');
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    const end = await clean();
+    expect(end).toMatchObject({ done: 2 });
+    await remove('Fresh');
+    await online();
+    await sent();
+    expect([on('INBOX'), on('Trash'), exists('Fresh')]).toEqual([[], ['One', 'Two'], false]);
+    expect((await history())[0]).toMatchObject({ count: 2 });
+    expect((await undoLog(end.logId)).restored).toBe(2);
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('mail from Trash goes into a new folder, is cleaned up, and the folder is deleted: it stays in Trash', async () => {
+    await boot({ folders: { Trash: [mail('One')] } });
+    await offline();
+    await create('Fresh');
+    await act([idOf('Trash', 'One')], { type: 'move', destFolderId: folder('Fresh') });
+    await clean();
+    await remove('Fresh');
+    expect(here('Trash')).toEqual(['One']);
+    await online();
+    await sent();
+    expect([on('Trash'), exists('Fresh')]).toEqual([['One'], false]);
+    rowsAreTrue('Trash');
+  });
+});
+
 describe('a folder that was rebuilt while a move waits', () => {
   const later = () => server!.rejectNext(['UID MOVE'], { times: 1000, code: 'UNAVAILABLE', text: 'try again later' });
   async function waitingMove(o: { reject?: boolean } = {}) {

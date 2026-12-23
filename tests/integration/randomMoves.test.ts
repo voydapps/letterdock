@@ -187,10 +187,10 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       if (r.asked !== undefined) expect(r.asked).toBe(r.restored.length + r.gone! + r.later! + r.unsure!);
       for (const id of r.restored) {
         // (A row that was made again has another id: find the mail by its name.)
-        const subject = engine.ctx.messages.row(id)?.subject;
+        const subject = engine.ctx.messages.row(id)?.subject; // (null: it is being read from the server again)
         const m = [...s.from.values()].find((x) => x.name === subject);
         // Gmail puts it back in the folder it was taken from: that can be All Mail.
-        const path = all ? engine.ctx.folders.row(engine.ctx.messages.row(id)!.folder_id)!.path : m?.path;
+        const path = all ? engine.ctx.folders.row(engine.ctx.messages.row(id)?.folder_id ?? -1)?.path : m?.path;
         if (m) mails.get(m.name)!.at = path && row(path) && path !== 'Shopping' && path !== all ? path : null;
       }
       if (r.restored.length > 0) for (const m of s.from.values()) if (!r.restored.some((id) => engine.ctx.messages.row(id)?.subject === m.name) && mails.get(m.name)!.at === TRASH) mails.get(m.name)!.at = null;

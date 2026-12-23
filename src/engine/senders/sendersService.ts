@@ -20,9 +20,8 @@ import { fold } from '../contacts/text';
 import type { EngineContext, SendersApi } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
-import { chunk } from '../imap/syncDiff';
 import type { SessionManager } from '../imap/sessionManager';
-import { breathe, pacer, PART, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove } from '../messages/actionService';
+import { breathe, inParts, pacer, PartSize, type ActionService, type ChangeBy, type ChangeWatcher, type LocalMove } from '../messages/actionService';
 import type { JobControl, JobEnd, Jobs } from '../messages/jobs';
 import type { UnsubscribeService } from '../messages/unsubscribeService';
 import { SenderChoices } from './choices';
@@ -430,13 +429,14 @@ export class SendersService implements SendersApi, ChangeWatcher {
         if (l) l.push(i);
         else byAccount.set(i.accountId, [i]);
       }
+      const size = new PartSize();
       accounts: for (const [accountId, list] of byAccount) {
         const trash = this.ctx.folders.rowByRole(accountId, 'trash');
         if (!trash) {
           total -= list.length;
           continue;
         }
-        for (const part of chunk(list, PART)) {
+        for (const part of inParts(list, size)) {
           if (ctl.cancelled) break accounts;
           const byId = new Map(part.map((i) => [i.id, i]));
           try {
@@ -454,6 +454,7 @@ export class SendersService implements SendersApi, ChangeWatcher {
               },
               inTx: (moved) => this.log.add(entry!, moved),
             });
+            size.took(r.ms, part.length);
             done += r.moved.length;
             failed += r.res.failed.length;
             total -= r.skipped;

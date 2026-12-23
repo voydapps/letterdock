@@ -53,10 +53,13 @@ interface Raw {
   internalMs: number;
 }
 
+const MARKED = '(m.flag_flagged = 1 OR m.pinned_at IS NOT NULL OR m.snoozed_until IS NOT NULL)';
 const PLACES = "(f.role IS NULL OR f.role IN ('inbox','archive','all','flagged'))";
-const RANK = "CASE WHEN f.role = 'inbox' THEN 0 WHEN f.role IS NULL THEN 1 WHEN f.role = 'flagged' THEN 3 ELSE 2 END";
+const RANK = "CASE WHEN f.role = 'inbox' THEN 0 WHEN f.role IS NULL THEN 1 WHEN f.role IN ('archive','all') THEN 2 ELSE 3 END";
+/** On Gmail a mark counts in every folder that shows the mail, also in one that a clean-up never touches (Sent). */
+const PLACES_OR_MARKED = `(${PLACES} OR ${MARKED})`;
 const HAS_TRASH = "EXISTS (SELECT 1 FROM folder t WHERE t.account_id = m.account_id AND t.role = 'trash')";
-const rank = (r: FolderRole | null): number => (r === 'inbox' ? 0 : r === null ? 1 : r === 'flagged' ? 3 : 2);
+const rank = (r: FolderRole | null): number => (r === 'inbox' ? 0 : r === null ? 1 : r === 'archive' || r === 'all' ? 2 : 3);
 
 const HOUR_MS = 3_600_000;
 
@@ -129,7 +132,7 @@ export class CleanupMail {
       `SELECT m.id, m.account_id AS accountId, m.folder_id AS folderId, f.name AS folderName, f.role, m.message_id AS mid, m.size,
               m.flag_flagged AS flagged, m.pinned_at AS pinned, m.snoozed_until AS snoozed, m.date_ms AS dateMs, m.internal_ms AS internalMs
          FROM message m INDEXED BY idx_msg_from JOIN folder f ON f.id = m.folder_id
-        WHERE m.from_addr = ? COLLATE NOCASE AND m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}`,
+        WHERE m.from_addr = ? COLLATE NOCASE AND m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES_OR_MARKED} AND ${HAS_TRASH}`,
     );
     const only = f.accountIds ? new Set(f.accountIds) : null;
     const single: CleanItem[] = [];
@@ -164,7 +167,7 @@ export class CleanupMail {
       best.kept = cur.kept === 'flaggedPinned' || item.kept === 'flaggedPinned' ? 'flaggedPinned' : (cur.kept ?? item.kept);
       shared.set(key, best);
     }
-    let items = [...single, ...shared.values()].filter((i) => i.role !== 'flagged');
+    let items = [...single, ...shared.values()].filter((i) => rank(i.role) < 3);
     // First, so that the newest mail is the one the user was shown, not one that came in since.
     if (f.asOf !== undefined) {
       const late = this.addedAfter(address, f.asOf);
@@ -199,10 +202,10 @@ export class CleanupMail {
            SELECT s.value AS address, m.account_id AS acc, ${RANK} AS place,
                   CASE WHEN m.message_id IS NOT NULL AND m.account_id IN (SELECT a.id FROM account a WHERE ${GMAIL_SQL})
                        THEN m.message_id ELSE m.id END AS one, m.date_ms AS at, m.size AS size,
-                  (m.flag_flagged = 1 OR m.pinned_at IS NOT NULL OR m.snoozed_until IS NOT NULL) AS marked
+                  ${MARKED} AS marked
              FROM json_each(?) s CROSS JOIN message m INDEXED BY idx_msg_from ON m.from_addr = s.value COLLATE NOCASE
              JOIN folder f ON f.id = m.folder_id
-            WHERE m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES} AND ${HAS_TRASH}),
+            WHERE m.flag_deleted = 0 AND m.flag_draft = 0 AND ${PLACES_OR_MARKED} AND ${HAS_TRASH}),
          mails AS (SELECT address, at FROM hit GROUP BY address, acc, one, at, size HAVING MAX(marked) = 0 AND MIN(place) < 3)
          SELECT address, COUNT(*) AS n, SUM(at >= ?) AS late FROM mails GROUP BY address`,
       )

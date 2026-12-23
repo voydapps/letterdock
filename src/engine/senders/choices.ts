@@ -17,8 +17,7 @@ import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import type { MessageRow } from '../db/repos/messageRepo';
 import { isNeverSynced } from '../imap/findByMessageId';
-import { chunk } from '../imap/syncDiff';
-import { breathe, pacer, PART, type ActionService } from '../messages/actionService';
+import { breathe, inParts, pacer, PartSize, type ActionService } from '../messages/actionService';
 import type { CleanupLog } from './cleanupLog';
 import { arrivedBefore, NewestStays, type CleanItem, type CleanupMail } from './cleanupMail';
 import { senderAddress, type SenderMail } from './senderMail';
@@ -310,7 +309,8 @@ export class SenderChoices {
     const endOfLog = this.log.keep(logId);
     let n = 0;
     try {
-      for (const part of chunk(items, PART)) {
+      const size = new PartSize();
+      for (const part of inParts(items, size)) {
         if (this.stopped) break;
         const r = await this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
           by: 'app',
@@ -331,8 +331,9 @@ export class SenderChoices {
             this.ctx.db.prepare('UPDATE sender_choice SET moved = moved + ? WHERE address = ?').run(moved.length, c.address);
           },
         });
+        size.took(r.ms, part.length);
         n += r.moved.length;
-        if (part.length === PART) await breathe();
+        await breathe();
       }
     } finally {
       endOfLog();

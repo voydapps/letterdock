@@ -155,9 +155,10 @@ describe('choices, with a server', () => {
   });
 
   it('a rebuilt Inbox (new UIDVALIDITY) is no new mail', async () => {
-    const acc = await boot({ inbox: [mail('One'), mail('Two')] });
+    const [one, two] = [mail('One'), mail('Two')]; // (made once: another date line would be another mail)
+    const acc = await boot({ inbox: [one, two] });
     await call('senderChoice.set', { addresses: [NEWS], choice: { mode: 'trash' } });
-    server!.resetMailbox('INBOX', [mail('Two'), mail('One')]);
+    server!.resetMailbox('INBOX', [two, one]);
     await h!.engine.sessions.get(acc.id).syncFolderById(h!.folderByRole(acc.id, 'inbox').id);
     await h!.engine.senders.choices.passAll();
     expect(here(acc.id, 'inbox')).toEqual(['One', 'Two']);

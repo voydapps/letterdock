@@ -13,7 +13,7 @@ import type {
   UndoRes,
 } from '../../src/shared/ipc';
 import { makeAccount } from '../helpers';
-import { offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
+import { mulberry32, offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
 
 const DAY = 86_400_000;
 const HOUR = 3_600_000;
@@ -149,6 +149,28 @@ describe('the Senders page, the dialog and the job show the same number', () => 
     expect(row.toCleanInPeriod).toBe({ 30: 2, 90: 4, all: 6 }[period]);
     expect(p.total).toBe(row.toCleanInPeriod);
     expect(await run({ period, asOf: p.asOf })).toMatchObject({ done: row.toCleanInPeriod });
+  });
+
+  it.each(Array.from({ length: 40 }, (_, i) => i + 1))('random mailbox %i', async (seed) => {
+    const rnd = mulberry32(seed * 17);
+    fresh(rnd() < 0.6);
+    for (let i = 0; i < 40; i++) {
+      const d = rnd() * 120;
+      const h = news(`m${i}`, { dateMs: t - d * DAY, internalMs: t - d * DAY, size: 100 + i, ...(i % 5 === 4 ? { messageId: '<same@x>' } : {}) });
+      for (const p of ['INBOX', 'Projects', 'Sent', 'Trash', 'Junk', 'Shopping']) {
+        if (rnd() > 0.3) continue;
+        const id = box.add('a', p, { ...h, flags: { ...flagged, flagged: rnd() < 0.1 } });
+        if (rnd() < 0.05) mark(id, 'pinned_at');
+        if (rnd() < 0.05) mark(id, 'snoozed_until');
+      }
+    }
+    for (const period of ['30', '90', 'all'] as const) {
+      const row = (await box.call<SendersListRes>('senders.list', { period, sort: 'mail', chip: 'all' })).items.find((i) => i.address === NEWS);
+      const p = await preview({ period });
+      if (row) expect([period, row.toCleanInPeriod]).toEqual([period, p.total]);
+      expect(await run({ period, asOf: p.asOf })).toMatchObject({ done: p.total, failed: 0 });
+      expect((await preview({ period })).total).toBe(0);
+    }
   });
 
   it('also when the dialog was open while a mail left the period', async () => {

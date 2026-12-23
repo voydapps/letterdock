@@ -49,8 +49,31 @@ import {
 
 const UNDO_KEEP_MS = UNDO_WINDOW_MS + 30_000;
 const SERVER_BATCH = 500;
-/** Messages per transaction of a big change. */
-export const PART = 500;
+/** Messages in the first transaction of a big change. */
+export const PART = 200;
+const MAX_PART = 500;
+/** About how long one part may keep everything else waiting. */
+const PART_MS = 35;
+
+/** How many messages the next part has. A part cannot be interrupted, so its size follows the speed of the last one. */
+export class PartSize {
+  n = PART;
+
+  /** The last part had `n` messages and kept everything else waiting for `ms`. */
+  took(ms: number, n: number): void {
+    if (n === 0) return;
+    const fits = Math.floor((n * PART_MS) / Math.max(1, ms));
+    this.n = Math.min(MAX_PART, Math.max(40, Math.min(fits, Math.ceil(this.n * 1.3))));
+  }
+}
+
+export function* inParts<T>(list: readonly T[], size: PartSize): Generator<T[]> {
+  for (let i = 0; i < list.length; ) {
+    const part = list.slice(i, i + size.n);
+    i += part.length;
+    yield part;
+  }
+}
 
 /** Lets everything else run between two parts of a big change. */
 export const breathe = () => new Promise<void>((r) => setImmediate(r));
@@ -143,6 +166,8 @@ export interface PartResult {
   moved: MoveEntry[];
   /** Messages that are gone or that `accept` refused. They are in no other list. */
   skipped: number;
+  /** How long nothing else could run. */
+  ms: number;
 }
 
 interface UndoRecord {
@@ -452,7 +477,7 @@ export class ActionService implements PendingOpsApi {
   }
 
   /**
-   * Change some messages (big changes call this for every 500) in one transaction: the rows, the queue for
+   * Change some messages (big changes call this for every part) in one transaction: the rows, the queue for
    * the server and whatever `inTx` and the watcher write.
    */
   async applyPart(ids: MessageId[], action: MessageAction, opts: PartOptions): Promise<PartResult> {
@@ -460,6 +485,7 @@ export class ActionService implements PendingOpsApi {
     const rows: MessageRow[] = [];
     let skipped = 0;
     let moved: MoveEntry[] = [];
+    let t = performance.now();
     for (const id of new Set(ids)) {
       const row = this.ctx.messages.row(id);
       if (opts.accept && (!row || row.flag_deleted === 1 || !opts.accept(row))) {
@@ -500,9 +526,10 @@ export class ActionService implements PendingOpsApi {
         const r = await this.relocateRows(rows, action, result, opts);
         moved = r.moved;
         skipped += r.skipped;
+        t = Math.max(t, r.from); // waiting for the server is not work
       }
     }
-    return { res: result, moved, skipped };
+    return { res: result, moved, skipped, ms: performance.now() - t };
   }
 
   // ---------- flags ----------
@@ -787,10 +814,11 @@ export class ActionService implements PendingOpsApi {
     action: MessageAction,
     result: ApplyActionRes,
     opts: PartOptions,
-  ): Promise<{ moved: MoveEntry[]; skipped: number }> {
+  ): Promise<{ moved: MoveEntry[]; skipped: number; from: number }> {
     const archives = action.type === 'archive' ? await this.archiveFolders(given) : null;
     // A change that is on its way to the server right now cannot be merged: wait for it.
     await this.settle(given.map((r) => ({ accountId: r.account_id, id: r.id })));
+    const from = performance.now();
     // From here to the end of the transaction nothing else runs. The rows may have changed while we waited.
     const rows: MessageRow[] = [];
     let skipped = 0;
@@ -959,7 +987,7 @@ export class ActionService implements PendingOpsApi {
       this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !gone.has(id)), removed });
     }
     for (const a of accounts) this.kick(a);
-    return { moved: entries, skipped };
+    return { moved: entries, skipped, from };
   }
 
   /**
@@ -1670,7 +1698,7 @@ export class ActionService implements PendingOpsApi {
   }
 
   /**
-   * Put moved messages back where they were, 500 at a time, the newest first: what still waits in the queue
+   * Put moved messages back where they were, in parts, the newest first: what still waits in the queue
    * is cancelled from its end while the server works on its beginning. `left` is used up on the way, so after
    * an error it holds what is still to do.
    *   - A message that is somewhere else by now was moved again: it stays there (`elsewhere`).
@@ -1690,8 +1718,9 @@ export class ActionService implements PendingOpsApi {
     const keyOf = new Map(left.map((e) => [e.id, e.key]));
     const taken = new Set<MessageId>();
     let snoozed = false;
+    const size = new PartSize();
     while (left.length > 0) {
-      const part = left.slice(-PART);
+      const part = left.slice(-size.n);
       for (const e of part) e.unsure = false;
       let open = part;
       for (let round = 0; open.length > 0; round++) {
@@ -1726,7 +1755,7 @@ export class ActionService implements PendingOpsApi {
         open = [];
         for (const [destFolderId, ids] of byTarget) {
           const done = new Set<MessageId>();
-          const { res } = await this.applyPart(ids, { type: 'move', destFolderId }, {
+          const { res, ms } = await this.applyPart(ids, { type: 'move', destFolderId }, {
             by: 'undo',
             ...(undoOf !== undefined ? { undoOf } : {}),
             accept: (row) => row.folder_id === found.get(row.id)!.destFolderId,
@@ -1743,6 +1772,7 @@ export class ActionService implements PendingOpsApi {
             },
           });
           restored.push(...done);
+          size.took(ms, ids.length);
           const failed = new Set(res.failed.map((f) => f.id));
           for (const id of ids) {
             if (done.has(id)) continue;
@@ -1849,9 +1879,12 @@ export class ActionService implements PendingOpsApi {
   async markAllRead(req: MarkAllReadReq): Promise<{ count: number }> {
     const ids = this.ctx.messages.unreadIds(req.scope);
     let count = 0;
-    for (const part of chunk(ids, PART)) {
-      count += (await this.applyPart(part, { type: 'markRead', read: true }, { by: 'app' })).res.succeeded.length;
-      if (part.length === PART) await breathe();
+    const size = new PartSize();
+    for (const part of inParts(ids, size)) {
+      const r = await this.applyPart(part, { type: 'markRead', read: true }, { by: 'app' });
+      count += r.res.succeeded.length;
+      size.took(r.ms, part.length);
+      await breathe();
     }
     return { count };
   }

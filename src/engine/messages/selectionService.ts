@@ -22,7 +22,7 @@ import { excludedFromUnified } from '../db/repos/accountRepo';
 import { MARKED_SQL, scopeFilter, type MessageRow } from '../db/repos/messageRepo';
 import { chunk } from '../imap/syncDiff';
 import type { SearchService } from '../search/searchService';
-import { breathe, PART, type ActionService, type MoveEntry } from './actionService';
+import { breathe, inParts, PartSize, type ActionService, type MoveEntry } from './actionService';
 import { copyKey, rowKey } from './identity';
 import type { JobControl, JobEnd, Jobs } from './jobs';
 
@@ -191,7 +191,8 @@ export class SelectionService {
     let failed = 0;
     let error: JobEnd['error'];
     ctl.progress({ done, total, failed });
-    for (const part of chunk(todo, PART)) {
+    const size = new PartSize();
+    for (const part of inParts(todo, size)) {
       if (ctl.cancelled) break;
       try {
         const r = await this.actions.applyPart(part.map((i) => i.id), action, {
@@ -199,6 +200,7 @@ export class SelectionService {
           accept,
           trashOnly: req.confirm !== true,
         });
+        size.took(r.ms, part.length);
         moved.push(...r.moved);
         done += r.res.succeeded.length;
         failed += r.res.failed.length;

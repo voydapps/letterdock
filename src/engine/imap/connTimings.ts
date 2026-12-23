@@ -42,6 +42,11 @@ export interface ConnTimings {
   workIdleCloseMs: number;
   workIdleCloseNoIdleMs: number;
   /**
+   * After the user opened or did something, one unused work connection stays this long instead, so the next open
+   * needs no new login. (Shorter than the 5 minutes after which some routers forget a quiet connection.)
+   */
+  workKeepMs: number;
+  /**
    * A work connection that was unused for `afterMs` is asked before the next job. (A dead one would keep the
    * job waiting for `workSilenceMs`.) The user waits: no answer within `checkMs`, and a new one is opened as
    * well; when that fails, the old one has `graceMs` more. A sync or background job gives the old one both
@@ -108,6 +113,7 @@ export const DEFAULT_TIMINGS: ConnTimings = {
   idleSilenceMs: 5 * MIN,
   workIdleCloseMs: MIN,
   workIdleCloseNoIdleMs: 150 * SEC,
+  workKeepMs: 4 * MIN,
   workRest: { afterMs: 10 * SEC, checkMs: 5 * SEC, graceMs: 10 * SEC },
   openSilenceMs: 5 * SEC,
   lostRetryMs: SEC,

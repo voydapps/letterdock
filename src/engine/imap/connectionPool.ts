@@ -224,6 +224,8 @@ export class WorkPool {
   /** Ends the jobs that wait for one of the two (`dropAll`, `close`). */
   private cuts = new Set<() => void>();
   private drops = 0;
+  /** When the last job of the user ended. */
+  private userAt = -Infinity;
 
   constructor(
     private readonly create: () => Promise<ImapFlow>,
@@ -235,6 +237,8 @@ export class WorkPool {
     private readonly onSilent: () => void = () => undefined,
     /** When a rested connection is checked before the user's job (connTimings.ts, `workRest`). */
     private readonly rest: { afterMs: number; checkMs: number; graceMs: number } = DEFAULT_TIMINGS.workRest,
+    /** One unused connection stays open for this long after a job of the user. */
+    private readonly keepMs = 0,
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -296,6 +300,7 @@ export class WorkPool {
       jobStarts.set(client, { queueMs: got - job.since, connectMs: performance.now() - got, newConnection });
       const result = await job.run(client);
       job.resolve(result);
+      if (job.priority === 'user') this.userAt = performance.now();
       this.giveBack(client);
     } catch (e) {
       if (client) this.discard(client);
@@ -461,11 +466,21 @@ export class WorkPool {
       this.discard(client);
       return;
     }
-    const timer = setTimeout(() => {
-      this.idle = this.idle.filter((i) => i.client !== client);
+    const rests = {
+      client,
+      since: performance.now(),
+      timer: setTimeout(() => {
+        // The user may open the next mail soon: the last one waits for that. (Never two, and none after a sync.)
+        const left = this.idle.length === 1 ? this.userAt + this.keepMs - performance.now() : 0;
+        if (left > 0) rests.timer = setTimeout(close, left);
+        else close();
+      }, this.idleCloseMs()),
+    };
+    const close = () => {
+      this.idle = this.idle.filter((i) => i !== rests);
       client.logout().catch(() => client.close());
-    }, this.idleCloseMs());
-    this.idle.push({ client, since: performance.now(), timer });
+    };
+    this.idle.push(rests);
   }
 
   /** Take over a client that is already signed in; the next job uses it. */

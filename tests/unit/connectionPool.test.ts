@@ -6,7 +6,7 @@ import { jobStartOf, Semaphore, WorkPool } from '../../src/engine/imap/connectio
 const quiet = (ms: number) => new Promise((r) => setTimeout(r, ms));
 interface Fake { name: number; usable: boolean; noops: number; dead: boolean; closed: boolean }
 
-function setup(rest = { afterMs: 50, checkMs: 100, graceMs: 200 }) {
+function setup(rest = { afterMs: 50, checkMs: 100, graceMs: 200 }, close = { ms: 60_000, keepMs: 0 }) {
   const made: Fake[] = [];
   let silent = 0;
   const pool = new WorkPool(
@@ -15,12 +15,12 @@ function setup(rest = { afterMs: 50, checkMs: 100, graceMs: 200 }) {
         name: made.length + 1, usable: true, noops: 0, dead: false, closed: false,
         noop: () => { f.noops++; return f.dead ? new Promise(() => undefined) : Promise.resolve(); },
         close: () => { f.closed = true; f.usable = false; },
-        logout: async () => undefined,
+        logout: async () => { f.closed = true; f.usable = false; },
       };
       made.push(f);
       return f as unknown as ImapFlow;
     },
-    () => 2, new Semaphore(12), () => 60_000, () => void silent++, rest,
+    () => 2, new Semaphore(12), () => close.ms, () => void silent++, rest, close.keepMs,
   );
   const nameOf = async (c: ImapFlow) => (c as unknown as Fake).name;
   return { pool, made, nameOf, silent: () => silent };
@@ -325,6 +325,25 @@ it('tells how a job got its connection', async () => {
   expect(waited.newConnection).toBe(false);
   expect(waited.queueMs).toBeGreaterThan(80);
   await Promise.all(busy);
+  await s.pool.close();
+});
+
+it('after a job of the user one connection stays open longer, after a sync none does', async () => {
+  const s = setup({ afterMs: 10_000, checkMs: 100, graceMs: 200 }, { ms: 60, keepMs: 400 });
+  const open = () => s.made.filter((m) => !m.closed).length;
+  await Promise.all([1, 2].map(() => s.pool.run('sync', () => quiet(5))));
+  await quiet(130);
+  expect(open()).toBe(0); // as before
+  await Promise.all([1, 2].map(() => s.pool.run('user', () => quiet(5))));
+  expect(open()).toBe(2);
+  await quiet(150);
+  expect(open()).toBe(1);
+  await s.pool.run('user', s.nameOf);
+  expect(s.made).toHaveLength(4); // no new login
+  await quiet(250);
+  expect(open()).toBe(1); // the time counts from the last job of the user
+  await quiet(350);
+  expect(open()).toBe(0);
   await s.pool.close();
 });
 

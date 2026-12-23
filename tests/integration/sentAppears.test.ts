@@ -35,7 +35,10 @@ const outbox = () => call<OutboxItem[]>('outbox.list');
 /** The server puts the copy of this sent mail in Sent. */
 const keepCopy = (i = 0) => imap.deliver('Sent', { raw: smtp.mails[i]!.raw.toString(), flags: ['\\Seen'] });
 
-/** `copies`: the server puts a copy in Sent at once, of every mail or of those with this subject. */
+/**
+ * `copies`: the server keeps a copy in Sent, of every mail or of those with this subject. It is there before the
+ * server answers or cuts the connection. (A copy that comes later: `keepCopy`, or sendUnclear.test.ts.)
+ */
 async function boot(copies: boolean | RegExp, o: { gmail?: boolean; imap?: FakeImapOptions; harness?: HarnessOptions } = {}): Promise<void> {
   imap = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'Lunch?', from: 'Alice <alice@example.com>', messageId: '<orig@x>' }) }], ...o.imap });
   smtp = await startFakeSmtp();
@@ -47,7 +50,7 @@ async function boot(copies: boolean | RegExp, o: { gmail?: boolean; imap?: FakeI
   });
   h = await createHarness(imap, { smtp, ...o.harness });
   Object.assign(h.engine.ctx, { sentSyncDelaysMs: LOOKS });
-  h.engine.ctx.sentCheckDelaysMs = [300];
+  h.engine.ctx.sentCheckDelaysMs = [0]; // one look for an unclear message, at once: the copy is there
   const smtpConfig = { host: smtp.host, port: smtp.port, security: smtp.security };
   accountId = (await h.addAccount({ smtp: smtpConfig, ...(o.gmail === false ? {} : { email: 'me@gmail.com' }) })).id;
   await waitFor('synced', () =>
@@ -58,12 +61,9 @@ async function boot(copies: boolean | RegExp, o: { gmail?: boolean; imap?: FakeI
   if (!o.imap?.omitFolders) await waitFor('the work after the first sync', () => opened.length === 2);
   opened = [];
   if (copies === false) return;
-  let done = 0;
-  timers.push(setInterval(() => {
-    for (; done < smtp.mails.length; done++) {
-      if (copies === true || copies.test(smtp.mails[done]!.parsed.subject ?? '')) keepCopy(done);
-    }
-  }, 5));
+  smtp.onMail = (m) => {
+    if (copies === true || copies.test(m.parsed.subject ?? '')) keepCopy(smtp.mails.indexOf(m));
+  };
 }
 
 async function write(subject: string, over: Partial<SendReq> = {}, prepare: object = { mode: 'new', accountId }): Promise<SendReq> {

@@ -108,6 +108,36 @@ describe('no answer after the whole message', () => {
     expect((await outbox(h))[0]!.maybeSent).toBe(true);
   });
 
+  it('a look that could not be done is repeated soon and does not use up a try', async () => {
+    const { h, acc } = await boot();
+    h.engine.ctx.sentCheckDelaysMs = [0]; // one try
+    h.engine.ctx.sentLookRetryMs = [50, 50, 50];
+    smtp!.onMail = (m) => void imap!.deliver('Sent', { raw: m.raw.toString('utf8') });
+    imap!.rejectNext(['UID SEARCH'], { times: 2, text: 'Server busy, try again later' });
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('settled', async () => smtp!.mails.length > 0 && (await outbox(h)).length === 0, 3000);
+    expect(h.eventsOfType('send:result').at(-1)).toMatchObject({ ok: true });
+    expect(smtp!.mails).toHaveLength(1);
+    expect(imap!.mailbox('Sent').messages).toHaveLength(1);
+  });
+
+  it('looks that never work come to an end; the message stays and is not sent again', async () => {
+    const { h, acc } = await boot();
+    h.engine.ctx.sentCheckDelaysMs = [0, 50];
+    h.engine.ctx.sentLookRetryMs = [20, 20];
+    let looks = 0;
+    imap!.raw.commandChecks.push((_c, p) => void (/SEARCH/i.test(p.command ?? '') && looks++));
+    imap!.rejectCommands(['UID SEARCH']);
+    smtp!.nextData('acceptThenDrop');
+    await call(h, 'compose.send', await newReq(h, acc.id));
+    await waitFor('all looks', () => looks >= 6);
+    await quiet(500);
+    expect(looks).toBe(6); // two tries, each repeated twice
+    expect(smtp!.mails).toHaveLength(1);
+    expect((await outbox(h))[0]!.maybeSent).toBe(true);
+  });
+
   it('a scheduled message ends in the same state, and Delete really ends it', async () => {
     const { h, acc } = await boot();
     const draft = await newReq(h, acc.id, 'Planned');

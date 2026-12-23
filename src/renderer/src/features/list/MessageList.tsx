@@ -15,7 +15,7 @@ import {
 } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useList, type ListItem } from '../../store/list';
-import { ROW_HEIGHT, defaultDirection, isUnified, useUi, type Density, type View } from '../../store/ui';
+import { GROUP_HEADING_H, ROW_HEIGHT, defaultDirection, isUnified, useUi, type Density, type View } from '../../store/ui';
 import { useAccountColor, useAccountMap } from '../../lib/hooks';
 import {
   applyToMessages,
@@ -189,7 +189,7 @@ export function MessageList({ className }: { className?: string }) {
   const virtualizer = useVirtualizer({
     count: flat.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (i) => (flat[i]?.type === 'header' ? 28 : rowH),
+    estimateSize: (i) => (flat[i]?.type === 'header' ? GROUP_HEADING_H : rowH),
     getItemKey: (i) => flat[i]?.key ?? i,
     overscan: 8,
   });

@@ -24,7 +24,7 @@
   white-space: nowrap;
 }
 .cparts .cn .u {
-  font-weight: 600;
+  font-weight: 700;
 }
 /* The count never gets cut off; only the names are shortened. */
 .cparts .cc {
@@ -36,7 +36,7 @@
   color: var(--t3);
 }
 .row .snp .you {
-  color: var(--t3);
+  color: var(--t2);
 }
 
 /* ---------- stacked reading pane ---------- */

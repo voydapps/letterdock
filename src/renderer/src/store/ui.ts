@@ -43,6 +43,8 @@ export const LIMITS = {
   readingMin: 360,
 };
 export const ROW_HEIGHT: Record<Density, number> = { compact: 56, comfortable: 68, roomy: 80 };
+/** Height of a date (or group) heading in the list, the same number as `.ghead` in app.css. */
+export const GROUP_HEADING_H = 32;
 
 export interface AddAccountRequest {
   initialEmail?: string;

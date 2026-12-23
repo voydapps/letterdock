@@ -74,6 +74,12 @@
   height: 12px;
   color: var(--accent);
 }
+/* The preview line is 16px high. */
+.row .snp .snz-chip {
+  height: 16px;
+  line-height: 16px;
+  border-radius: 8px;
+}
 .row .snz-when {
   display: inline-flex;
   align-items: center;

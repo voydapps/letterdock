@@ -898,12 +898,14 @@ svg.i.fill {
 }
 .ghead {
   position: relative;
-  height: 28px;
+  height: 32px;
+  padding-top: 4px;
   background: var(--bg-alt);
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 12px;
+  padding-right: 12px;
+  padding-left: 12px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 600;
@@ -1120,6 +1122,7 @@ html[data-kb] .msg-scroll:focus .row.focus {
   font-size: 12px;
   color: var(--t3);
   flex: none;
+  white-space: nowrap;
 }
 .row .ico {
   color: var(--t3);
@@ -1133,6 +1136,8 @@ html[data-kb] .msg-scroll:focus .row.focus {
 }
 .row .sub2 {
   height: 18px;
+  font-size: 13px;
+  line-height: 18px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1146,13 +1151,35 @@ html[data-kb] .msg-scroll:focus .row.focus {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Compact (56px): two lines only, vertically centred. The snippet is hidden; the badge sits at the end of line 2. */
+/* The three lines are 20 + 18 + 16px (DESIGN-SPEC 0.9 B). Row heights stay 56 / 68 / 80px. */
+.row.d-comfortable {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.row.d-comfortable .snp {
+  margin-top: 2px;
+}
+.row.d-roomy {
+  padding-top: 12px;
+  padding-bottom: 10px;
+}
+.row.d-roomy .sub2,
+.row.d-roomy .snp {
+  margin-top: 2px;
+}
+.row.d-comfortable .ud {
+  top: 12px;
+}
+.row.d-roomy .ud {
+  top: 18px;
+}
+/* Compact (56px): two lines only. The snippet is hidden; the badge sits at the end of line 2. */
 .row.d-compact {
-  padding-top: 10px;
-  padding-bottom: 8px;
+  padding-top: 9px;
+  padding-bottom: 9px;
 }
 .row.d-compact .ud {
-  top: 16px;
+  top: 15px;
 }
 .row .snp {
   align-items: center;
@@ -1181,14 +1208,15 @@ html[data-kb] .msg-scroll:focus .row.focus {
 .row .tm {
   font-variant-numeric: tabular-nums;
 }
-.row.unread .snd,
+/* Sender, subject and preview are three levels: unread sender 700, unread subject and time 600. */
+.row.unread .snd {
+  font-weight: 700;
+  color: var(--t1);
+}
 .row.unread .sub2,
 .row.unread .tm {
   font-weight: 600;
   color: var(--t1);
-}
-.row:not(.unread) .sub2 {
-  color: var(--t2);
 }
 .row .hov {
   position: absolute;
@@ -2913,6 +2941,10 @@ kbd {
   }
   .row.open {
     outline: 1px dashed Highlight;
+  }
+  .row .ud {
+    forced-color-adjust: none;
+    background: Highlight;
   }
   html[data-kb] .msg-scroll:focus .row.focus {
     outline: 2px solid Highlight;

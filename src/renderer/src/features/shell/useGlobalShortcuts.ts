@@ -17,7 +17,7 @@ import { toggleSidebar } from '../sidebar/SidebarToggle';
 /** Keys that act on messages only when focus is in the list or reading pane (or nowhere). */
 const PLAIN_KEYS: ShortcutId[] = ['delete', 'deletePermanent', 'archive', 'flag', 'open', 'snooze', 'pin', 'mute'];
 /** Gmail-style single keys that work wherever focus is, except in a text field. */
-const ANYWHERE_KEYS: ShortcutId[] = ['compose', 'search', 'goInbox'];
+const ANYWHERE_KEYS: ShortcutId[] = ['compose', 'search', 'goInbox', 'undo'];
 /** "g" then "i": how long the second key may take. */
 const SEQUENCE_MS = 1500;
 
@@ -168,6 +168,10 @@ export function useGlobalShortcuts(): void {
           const inbox = accountId ? accountInbox(folders, accountId) : undefined;
           return run(() => ui.setView(inbox ? { kind: 'folder', folderId: inbox.id } : { kind: 'all' }));
         }
+        case 'undo':
+          // Also where there is no message list, like the Senders page and its History. Not in Settings.
+          if (ui.page !== 'mail') return;
+          return run(() => void undoLast());
         case 'cheatsheet':
           return run(() => ui.set({ cheatsheetOpen: true }));
         case 'back': {
@@ -251,8 +255,6 @@ export function useGlobalShortcuts(): void {
           });
         case 'selectAll':
           return run(selectAllStep);
-        case 'undo':
-          return run(() => void undoLast());
         // Gmail style: j and k move through the list, x checks the row, n and p move between the cards of a conversation.
         case 'listNext':
         case 'listPrev':

@@ -117,6 +117,13 @@ export function backOnlineText(): string {
 // ---------- folder conflicts ----------
 type FolderConflict = Extract<AppEvent, { type: 'folder:conflict' }>;
 
+/** Mail that could not go back, because its old folder is deleted too. */
+function mailNow(folderId: number | undefined): string {
+  if (folderId === undefined) return '';
+  const inbox = useApp.getState().folders.find((f) => f.id === folderId)?.role === 'inbox';
+  return ` The mail from the folder you deleted is now in ${inbox ? 'the Inbox' : 'Trash'}.`; // (it is always one of the two)
+}
+
 /** The words and tone of the notice for a folder change that met a difference on the server. */
 export function folderConflictNotice(e: FolderConflict): { text: string; tone: 'info' | 'danger' } {
   const name = `'${e.folderName}'`;
@@ -136,7 +143,7 @@ export function folderConflictNotice(e: FolderConflict): { text: string; tone: '
     case 'notChecked':
       return { text: `${name} was not deleted: Letterdock could not check if it holds mail that you have not seen. Try again when the account is connected. If that does not help, delete the folder on the website of your mail provider.`, tone: 'info' };
     default:
-      return { text: `${account} refused to ${verb} the folder ${name}, so the change was undone.`, tone: 'danger' };
+      return { text: `${account} refused to ${verb} the folder ${name}, so the change was undone.${mailNow(e.mailTo)}`, tone: 'danger' };
   }
 }
 

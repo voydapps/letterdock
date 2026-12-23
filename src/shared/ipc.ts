@@ -1892,6 +1892,8 @@ export type AppEvent =
    * the local change was undone. 'notEmpty' (delete): the folder holds mail that the user has not seen
    * here, or that could not be moved out of it, so nothing was deleted and the folder comes back.
    * 'notChecked' (delete): the same, because it cannot be found out if there is such mail. Show a short notice.
+   * `mailTo` (create, 'refused'): mail that was moved to the new folder could not go back, because its old folder is
+   * deleted too. It is in this folder now. Say it.
    */
   | {
       type: 'folder:conflict';
@@ -1900,6 +1902,7 @@ export type AppEvent =
       folderName: string;
       reason: 'exists' | 'gone' | 'refused' | 'notEmpty' | 'notChecked';
       resolvedName?: string;
+      mailTo?: FolderId;
     }
   /**
    * Letterdock compared its folders with the server and downloaded mail that was missing here (every mail

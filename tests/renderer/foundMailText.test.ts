@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { Folder } from '../../src/shared/ipc';
+import { useApp } from '../../src/renderer/src/store/app';
 import {
   folderConflictNotice,
   foundMailText,
@@ -19,6 +21,24 @@ describe('the line after an undo that did not bring everything back', () => {
     );
     expect(notBackText(2)).toBe(
       '2 messages are not back after all: they were moved or deleted on another device.',
+    );
+  });
+});
+
+describe('a new folder that the server refuses', () => {
+  const e = {
+    type: 'folder:conflict',
+    accountId: 'a',
+    op: 'create',
+    folderName: 'D',
+    reason: 'refused',
+  } as const;
+  it('says where the mail for it is, when that is not its old place', () => {
+    useApp.setState({ folders: [{ id: 7, role: 'trash', name: 'Papierkorb' } as Folder] });
+    const text = "your account refused to create the folder 'D', so the change was undone.";
+    expect(folderConflictNotice(e).text).toBe(text);
+    expect(folderConflictNotice({ ...e, mailTo: 7 }).text).toBe(
+      `${text} The mail from the folder you deleted is now in Trash.`,
     );
   });
 });

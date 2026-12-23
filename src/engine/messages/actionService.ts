@@ -883,14 +883,16 @@ export class ActionService implements PendingOpsApi {
   /**
    * This folder is going away (deleted here, or gone from the server). Mail that is on its way into it goes back to
    * where it was, and a move out of it remembers the path, because the row is about to be removed.
+   * Returns the folder where mail for it is now, when that is not where it was: its old folder is deleted too.
    */
-  leaveFolder(folder: FolderRow): void {
+  leaveFolder(folder: FolderRow): FolderId | null {
+    let safe: FolderId | null = null;
     const accountId = folder.account_id;
     const path = this.serverPath(folder);
     const moves = this.queue
       .forAccount(accountId)
       .filter((o): o is MoveOp => o.kind === 'move' && (o.p.destFolderId === folder.id || o.p.srcFolderId === folder.id));
-    if (moves.length === 0) return;
+    if (moves.length === 0) return safe;
     const touched = new Set<FolderId>();
     const removed: MessageId[] = [];
     const updated: MessageId[] = [];
@@ -914,6 +916,7 @@ export class ActionService implements PendingOpsApi {
             } else if (row) {
               this.ctx.messages.relocate(row.id, to.id, -row.id);
               updated.push(row.id);
+              safe = to.id;
             }
             continue;
           }
@@ -956,6 +959,7 @@ export class ActionService implements PendingOpsApi {
     for (const f of touched) this.ctx.folders.recomputeCounts(f);
     const gone = new Set(removed);
     this.ctx.hub.changed({ folderIds: [...touched], updated: updated.filter((id) => !gone.has(id)), removed });
+    return safe;
   }
 
   /** Where mail goes when its folder goes away: Trash, or the Inbox. */
@@ -2034,6 +2038,9 @@ export class ActionService implements PendingOpsApi {
     undoOf?: number,
     token?: string,
   ): Promise<{ restored: MessageId[]; inPlace: MoveEntry[]; elsewhere: MoveEntry[]; lost: MoveEntry[] }> {
+    // What was refused before in this pass is tried again now: only the new answer counts.
+    const again = undoOf !== undefined ? `${CLEANUP_TOKEN}${undoOf}` : token;
+    if (again !== undefined) for (const n of this.notBack.values()) n.refused.delete(again);
     const restored: MessageId[] = [];
     const inPlace: MoveEntry[] = [];
     const elsewhere: MoveEntry[] = [];

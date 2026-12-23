@@ -491,6 +491,27 @@ describe('folder names that are used again while the changes wait', () => {
     expect(subj(srv, 'INBOX')).toHaveLength(4);
   });
 
+  it.each(['deleted', 'still there'])('the server refuses the new folder: it is said where the mail for it is now (old folder %s)', async (what) => {
+    const { h, server: srv, acc } = await start();
+    await goOffline(h, acc.id);
+    const [one] = h.folderMessages(id(h, acc.id, 'P'));
+    const d = await createFolder(h, acc.id, 'D');
+    await apply(h, [one!.id], { type: 'move', destFolderId: d.id });
+    if (what === 'deleted') await deleteFolder(h, id(h, acc.id, 'P'));
+    srv.rejectNext(['CREATE'], { code: 'NOPERM', times: 1 });
+    await goOnline(h, acc.id);
+    const e = h.eventsOfType('folder:conflict').find((x) => x.op === 'create')!;
+    expect(e).toMatchObject({ folderName: 'D', reason: 'refused' });
+    const trash = h.engine.ctx.folders.rowByRole(acc.id, 'trash')!.id;
+    if (what === 'deleted') {
+      expect(subj(srv, 'Trash')).toContain(one!.subject);
+      expect(e.mailTo).toBe(trash);
+    } else {
+      expect(subj(srv, 'P')).toContain(one!.subject);
+      expect(e).not.toHaveProperty('mailTo');
+    }
+  });
+
   it('a new folder took over the folders of another one and is deleted: they keep their place', async () => {
     const { h, server: srv, acc } = await start();
     await srv.withClient((c) => c.mailboxCreate('P/t'));

@@ -18,8 +18,14 @@ interface Late {
 const NOTHING: Late = { refused: 0, maybe: 0, copies: 0 };
 
 function lineOf(said: string, asked: number, { refused, maybe, copies } = NOTHING): string {
-  const line = refused > 0 ? stillThereText(refused, maybe, asked) : said;
-  return copies > 0 ? `${line} ${copiesText(copies)}` : line;
+  // (Never more than the entry has.)
+  const [r, m, c] = [refused, maybe, copies].map((n) => Math.min(n, asked)) as [
+    number,
+    number,
+    number,
+  ];
+  const line = r > 0 ? stillThereText(r, m, asked) : said;
+  return c > 0 ? `${line} ${copiesText(c)}` : line;
 }
 
 export function HistoryTab() {
@@ -30,6 +36,9 @@ export function HistoryTab() {
   const [said, setSaid] = useState<Record<number, string>>({});
   /** What the server did not do of the last Undo of an entry. It can come before the Undo answers, and in parts. */
   const [late, setLate] = useState<Record<number, Late>>({});
+  /** Entries whose Undo runs. The ref is for a second click before the next render. */
+  const [busy, setBusy] = useState<ReadonlySet<number>>(new Set());
+  const running = useRef(new Set<number>());
   const count = useRef(PAGE);
   /** The row whose Undo was pressed: the focus stays there when the button goes away. */
   const undone = useRef<number | null>(null);
@@ -90,7 +99,11 @@ export function HistoryTab() {
   };
 
   const undo = async (e: CleanupLogEntry) => {
-    setLate(({ [e.id]: _old, ...rest }) => rest);
+    if (running.current.has(e.id)) return;
+    running.current.add(e.id);
+    setBusy(new Set(running.current));
+    // What was said before this Undo is over when it is done, not earlier: the call can be refused.
+    const old = late[e.id] ?? NOTHING;
     try {
       const r = await call('cleanupLog.undo', { id: e.id });
       // The same step must not be undone again by Ctrl+Z or the toast.
@@ -103,10 +116,22 @@ export function HistoryTab() {
         gone: e.gone + r.gone,
       });
       setSaid((s) => ({ ...s, [e.id]: words }));
+      setLate((l) => {
+        const now = l[e.id] ?? NOTHING;
+        const since = {
+          refused: now.refused - old.refused,
+          maybe: now.maybe - old.maybe,
+          copies: now.copies - old.copies,
+        };
+        return { ...l, [e.id]: since };
+      });
       undone.current = e.id;
       load();
     } catch (err) {
       toastError(wordsOf(err));
+    } finally {
+      running.current.delete(e.id);
+      setBusy(new Set(running.current));
     }
   };
 
@@ -178,6 +203,9 @@ export function HistoryTab() {
                     {!e.undone && left > 0 ? (
                       <Button
                         size="sm"
+                        // Not `disabled`: that would take the focus away.
+                        loading={busy.has(e.id)}
+                        aria-disabled={busy.has(e.id) || undefined}
                         aria-label={`Undo, ${countMessages(left)}, ${who}`}
                         onClick={() => void undo(e)}
                       >

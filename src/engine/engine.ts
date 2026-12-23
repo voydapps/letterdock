@@ -9,7 +9,7 @@ import { AccountService } from './accounts/accountService';
 import { EventHub, type EngineContext, type SecretsClient } from './context';
 import type { Db } from './db/connection';
 import { DISK_FULL_TEXT, isDiskFull, noteDbError } from './db/dbErrors';
-import { DB_FILE, openMailDatabase } from './db/open';
+import { DB_FILE, openMailDatabase, repairToldTo } from './db/open';
 import { Housekeeping } from './housekeeping';
 import { AppException } from '../shared/errors';
 import { AccountRepo } from './db/repos/accountRepo';
@@ -206,6 +206,7 @@ export function createEngine(opts: EngineOptions): Engine {
     dbFile: opts.db ? null : join(opts.dataDir, DB_FILE),
     nativeBinding: opts.nativeBinding,
   });
+  ctx.onAccountRemoving = (id) => housekeeping.accountRemoving(id);
   ctx.onAccountRemoved = () => housekeeping.accountRemoved();
   const jobs = new Jobs(ctx);
   const selection = new SelectionService(ctx, actions, search, jobs);
@@ -549,6 +550,7 @@ export function createEngine(opts: EngineOptions): Engine {
         );
       });
       phase('housekeeping', () => housekeeping.start());
+      if ('repaired' in opened && opened.repaired) repairToldTo(db);
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');
     },

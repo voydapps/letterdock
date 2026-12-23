@@ -231,6 +231,7 @@ async function boot(): Promise<void> {
       }
     },
     hideWindows: () => {
+      tray.setClosing(true);
       for (const w of windows()) if (!w.isDestroyed()) w.hide();
     },
     shutdownEngine: () => engine.shutdown(10_000),
@@ -275,7 +276,13 @@ async function boot(): Promise<void> {
     return n ?? 'your account';
   };
   const focusMain = (messageId?: number) => {
-    if (quitFlow.leaving) return; // its engine is closing: too late to show it again
+    if (quitFlow.leaving) {
+      // The engine is closing and may need some seconds: say so instead of doing nothing.
+      if (quitFlow.done || !mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.webContents.send('event', { type: 'app:closing', sending: 0, finishing: true } satisfies AppEvent);
+      mainWindow.show();
+      return;
+    }
     const w = ensureMainWindow(false);
     if (w.isMinimized()) w.restore();
     w.show();
@@ -421,7 +428,13 @@ async function boot(): Promise<void> {
     handleEngineRequest: createEngineBridge({ secrets, tokens, oauth }),
     onDbProblem: (problem, running) => dbDialogs.problem(problem, running),
     onSlowStart: (done) => void dbDialogs.slowStart(done),
-    onRepaired: (summary) => void dbDialogs.repaired(summary),
+    onRepaired: (summary) => {
+      // Messages have other numbers now. Message windows are opened by number; the main window starts again
+      // from nothing. Not the compose windows: they hold unsaved text and know their draft by its own id.
+      viewers.closeMessages();
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+      void dbDialogs.repaired(summary);
+    },
     watchdog: !isDev,
   });
   powerMonitor.on('resume', () => engine.resumed());

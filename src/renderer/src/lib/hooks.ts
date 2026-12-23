@@ -113,7 +113,7 @@ export function useAppEvents(): void {
           toastError((err as { message?: string }).message ?? 'Could not open the message.'),
         );
       } else if (e.type === 'app:closing') {
-        showClosing(e.sending);
+        showClosing(e.sending, e.finishing === true);
       } else if (e.type === 'ui:emlNotice') {
         // A .eml file opened from outside (Open with, double-click) could not be opened, or only the first 5 were.
         if (e.tone === 'error') toastError(e.message);
@@ -187,14 +187,16 @@ export function useAppEvents(): void {
 
 /** Quitting while mail still leaves: say why the window is still here. */
 let closingToast: string | null = null;
-function showClosing(sending: number): void {
+export function showClosing(sending: number, finishing: boolean): void {
   if (closingToast !== null) {
     const { items, dismiss } = useToasts.getState();
     for (const t of items) if (t.message === closingToast) dismiss(t.id);
     closingToast = null;
   }
-  if (sending === 0) return;
-  closingToast = `Sending ${sending === 1 ? 'your message' : `${sending} messages`}. Letterdock closes right after that.`;
+  if (sending === 0 && !finishing) return;
+  closingToast = finishing
+    ? 'Letterdock is closing...'
+    : `Sending ${sending === 1 ? 'your message' : `${sending} messages`}. Letterdock closes right after that.`;
   toast(closingToast, { duration: 0 });
 }
 

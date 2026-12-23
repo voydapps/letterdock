@@ -1,5 +1,6 @@
 // The Sent folder as proof: is a message with this Message-ID there? Used after a crash or a broken
 // connection, for normal and for scheduled mail.
+import type { FolderRole } from '../../shared/ipc';
 import { toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { isTransientRefusal } from '../imap/errors';
@@ -20,10 +21,11 @@ export class SentFolder {
 
   /**
    * true: it is there, so it was sent. false: it is not there; that proves nothing (many servers keep no
-   * copy, some change the Message-ID). null: could not look (offline, no Sent folder, the search failed).
+   * copy, some change the Message-ID). null: could not look (offline, no such folder, the search failed).
+   * `role`: look in another folder instead.
    */
-  async has(accountId: string, messageId: string): Promise<boolean | null> {
-    const sent = this.ctx.folders.rowByRole(accountId, 'sent');
+  async has(accountId: string, messageId: string, role: FolderRole = 'sent'): Promise<boolean | null> {
+    const sent = this.ctx.folders.rowByRole(accountId, role);
     if (!sent || !this.ready(accountId)) return null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<null>((r) => {

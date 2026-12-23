@@ -61,6 +61,11 @@ export class ViewerWindows {
     return win;
   }
 
+  /** The database was repaired: messages have other numbers now, so these windows could show other mail. */
+  closeMessages(): void {
+    for (const w of [...this.windows.values()]) if (!w.isDestroyed()) w.close();
+  }
+
   /** Small window with an error text, for an app that was started by a file it could not open. */
   openEmlError(items: readonly EmlErrorItem[]): BrowserWindow {
     const dark = nativeTheme.shouldUseDarkColors;

@@ -1869,8 +1869,11 @@ export type AppEvent =
   /** `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision. */
   | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; error?: AppError }
   | { type: 'update:status'; status: UpdateStatus }
-  /** Letterdock closes when `sending` messages have left (0: that is over, it stays open or closes now). */
-  | { type: 'app:closing'; sending: number }
+  /**
+   * Letterdock closes when `sending` messages have left (0: that is over, it stays open or closes now).
+   * `finishing`: it is closing right now and cannot be used any more.
+   */
+  | { type: 'app:closing'; sending: number; finishing?: true }
   /** To message windows: Windows is about to sign out or shut down. Save the draft now, without closing. */
   | { type: 'app:saveDrafts' }
   /**

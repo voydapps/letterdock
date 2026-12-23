@@ -1,4 +1,4 @@
--- 023: fast clean-up (DESIGN-SPEC 0.8): who sends mail, choices for their next mail, and a History with undo.
+-- 024: fast clean-up (DESIGN-SPEC 0.8): who sends mail, choices for their next mail, and a History with undo.
 --   Senders are exact addresses in lower case (a to z only, like COLLATE NOCASE).
 --   "mail key" (mid): the Message-ID; for mail without one 'k:' + its fingerprint (shared/messageKey.ts).
 --   Row ids are not used for that: SQLite gives them to other mail later.

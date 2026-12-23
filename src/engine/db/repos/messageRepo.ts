@@ -478,27 +478,25 @@ export class MessageRepo {
   }
 
   /**
-   * Downloaded messages (id > afterId) whose stored list snippet looks like code (see
-   * BROKEN_SNIPPET_LIKE), with the body they were made from. For the SnippetRepair job.
+   * Downloaded messages (id > afterId) whose list snippet may be wrong: all with HTML (their snippet may
+   * come from text that the parser made), and the ones that look like code (see BROKEN_SNIPPET_LIKE).
+   * For the SnippetRepair job, which loads the bodies one by one.
    */
-  brokenCachedSnippets(
-    afterId: number,
-    limit: number,
-  ): { id: number; folderId: number; text: string | null; html: string | null }[] {
+  snippetRepairRows(afterId: number, limit: number): { id: number; folderId: number; snippet: string }[] {
     const cond = BROKEN_SNIPPET_LIKE.map(() => 'm.snippet LIKE ?').join(' OR ');
     return (
       this.db
         .prepare(
-          `SELECT m.id AS id, m.folder_id AS folderId, b.text_plain AS text, b.html AS html
+          `SELECT m.id AS id, m.folder_id AS folderId, m.snippet AS snippet
              FROM message m JOIN body b ON b.message_pk = m.id
-            WHERE m.id > ? AND m.body_state = 'cached' AND m.snippet <> '' AND ((${cond}) OR ${LEADING_URL_SQL})
+            WHERE m.id > ? AND m.body_state = 'cached'
+              AND (b.html IS NOT NULL OR (m.snippet <> '' AND ((${cond}) OR ${LEADING_URL_SQL})))
             ORDER BY m.id LIMIT ?`,
         )
         .all(afterId, ...BROKEN_SNIPPET_LIKE, limit) as {
         id: number;
         folderId: number;
-        text: string | null;
-        html: string | null;
+        snippet: string;
       }[]
     );
   }
@@ -1055,6 +1053,11 @@ export class MessageRepo {
     this.stmtIdAt ??= this.db.prepare('SELECT id FROM message WHERE folder_id = ? AND uid = ?');
     const r = this.stmtIdAt.get(folderId, uid) as { id: number } | undefined;
     return r?.id ?? null;
+  }
+
+  /** A draft goes on under another Message-ID. */
+  replaceMessageId(id: MessageId, messageIdHeader: string): void {
+    this.db.prepare('UPDATE message SET message_id = ? WHERE id = ?').run(messageIdHeader, id);
   }
 
   /** Give a row that has no Message-ID one. */

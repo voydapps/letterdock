@@ -20,7 +20,8 @@ import bodyOpenedAt from './019_body_opened_at.sql?raw';
 import sendOnce from './020_send_once.sql?raw';
 import robustBodies from './021_robust_bodies.sql?raw';
 import draftOldCopy from './022_draft_old_copy.sql?raw';
-import senders from './023_senders.sql?raw';
+import draftOrigin from './023_draft_origin.sql?raw';
+import senders from './024_senders.sql?raw';
 
 export interface Migration {
   version: number;
@@ -54,7 +55,8 @@ export const MIGRATIONS: Migration[] = [
   { version: 20, sql: sendOnce },
   { version: 21, sql: robustBodies },
   { version: 22, sql: draftOldCopy },
-  { version: 23, sql: senders },
+  { version: 23, sql: draftOrigin },
+  { version: 24, sql: senders },
 ];
 
 /** The database version this app makes (`PRAGMA user_version`). */

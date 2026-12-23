@@ -34,9 +34,9 @@ function bundled(): Promise<string> {
       outDir,
       emptyOutDir: false,
       minify: false,
-      rollupOptions: { output: { format: 'es', entryFileNames: `engineChild-${process.pid}.mjs`, inlineDynamicImports: true } },
+      rollupOptions: { output: { format: 'es', entryFileNames: 'engineChild.mjs', inlineDynamicImports: true } },
     },
-  }).then(() => join(outDir, `engineChild-${process.pid}.mjs`));
+  }).then(() => join(outDir, 'engineChild.mjs'));
   return bundle;
 }
 

@@ -11,7 +11,7 @@ import type { ComposeDraft, OutboxItem, SendReq } from '../../src/shared/ipc';
 import { startCrashEngine, type CrashEngine } from '../fakes/crashEngine';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
-import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
+import { startFakeSmtp, type FakeSmtpOptions, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
 
 let imap: FakeImapServer | null = null;
 let smtp: FakeSmtpServer | null = null;
@@ -42,11 +42,11 @@ interface World {
 }
 
 /** An account that is synced, with one mail to answer. The engine that made it is closed again. */
-async function world(account: Record<string, unknown> = {}): Promise<World> {
+async function world(account: Record<string, unknown> = {}, smtpOptions: FakeSmtpOptions = {}): Promise<World> {
   imap = await startFakeImap({
     inbox: [{ raw: rawMessage({ subject: 'Lunch?', messageId: '<lunch@fake.test>', from: 'Alice <alice@example.com>' }) }],
   });
-  smtp = await startFakeSmtp();
+  smtp = await startFakeSmtp(smtpOptions);
   const dir = await mkdtemp(join(tmpdir(), 'letterdock-crash-'));
   dirs.push(dir);
   const secrets = new Map<string, string>();
@@ -247,6 +247,19 @@ describe('killed between two steps of a send', () => {
     imap!.allowCommands();
     expect(imap!.mailbox('Drafts').messages).toHaveLength(1);
     await expectFinished(await restart(w), w);
+  });
+
+  it('refused addresses are still reported when the app died before it could say so', async () => {
+    const w = await world({}, { rejectRcpt: ['bad@example.com'] });
+    const c = await startChild(w, 'marked');
+    const d = await c.call<ComposeDraft>('compose.prepare', { mode: 'new', accountId: w.accountId });
+    void c.call('compose.send', { draftId: d.draftId, accountId: w.accountId, to: [{ address: 'ok@example.com' }, { address: 'bad@example.com' }], cc: [], bcc: [], subject: 'Two', html: '<p>x</p>', attachmentTokens: [] });
+    await c.gone;
+    const h = await restart(w);
+    const r = await waitFor('told', () => h.eventsOfType('send:result')[0]);
+    expect(r).toMatchObject({ ok: true, error: { message: expect.stringContaining('bad@example.com') } });
+    await waitFor('finished', () => outboxRows(h) === 0);
+    expect(smtp!.mails).toHaveLength(1);
   });
 
   it('inside the undo delay: sent after the restart, once', async () => {

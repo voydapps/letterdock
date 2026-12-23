@@ -5,6 +5,9 @@ import type { EngineContext } from '../context';
 import { isTransientRefusal } from '../imap/errors';
 import type { SessionManager } from '../imap/sessionManager';
 
+/** A connection that hangs must not hold up the user's "Send again" for minutes. */
+const LOOK_TIMEOUT_MS = 20_000;
+
 export class SentFolder {
   constructor(
     private readonly ctx: EngineContext,
@@ -22,15 +25,22 @@ export class SentFolder {
   async has(accountId: string, messageId: string): Promise<boolean | null> {
     const sent = this.ctx.folders.rowByRole(accountId, 'sent');
     if (!sent || !this.ready(accountId)) return null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((r) => {
+      timer = setTimeout(() => r(null), LOOK_TIMEOUT_MS);
+    });
     try {
-      return await this.sessions.get(accountId).run('user', async (c) => {
+      const look = this.sessions.get(accountId).run('user', async (c) => {
         await c.mailboxOpen(sent.path, { readOnly: true });
         const uids = await c.search({ header: { 'message-id': messageId } }, { uid: true });
         // imapflow answers a refused search with `false`: that is "could not look", not "nothing found".
         return Array.isArray(uids) ? uids.length > 0 : null;
       });
+      return await Promise.race([look, late]);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

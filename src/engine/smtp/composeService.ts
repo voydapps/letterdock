@@ -189,7 +189,8 @@ export class ComposeService implements DraftsApi {
         }
         break;
       case 'sent':
-        this.schedule(row.id, now);
+        // With a note for the user: give the window a moment to be there.
+        this.schedule(row.id, row.settled !== 1 && row.last_error ? now + 5000 : now);
         break;
       case 'failed':
         if (row.maybe_sent === 1) this.schedule(row.id, now);
@@ -1487,7 +1488,7 @@ export class ComposeService implements DraftsApi {
     if (row.maybe_sent === 1 && (await this.sent.has(row.account_id, meta.messageId)) === true) {
       this.ctx.log.info({ outboxId: id }, 'not sent again: the message is in the Sent folder');
       this.setAccepted(id, null);
-      return this.finishSent(id, meta, { rejected: [], announce: true, lookFirst: true });
+      return this.finishSent(id, meta, { note: null, announce: true, lookFirst: true });
     }
     this.repo.updateOutbox(id, { state: 'sending', data_at: null, maybe_sent: 0 });
     this.ctx.hub.emit({ type: 'outbox:changed' });
@@ -1522,13 +1523,11 @@ export class ComposeService implements DraftsApi {
       return this.setUnclear(row, NOT_CONFIRMED);
     }
     await this.checkpoint('accepted');
-    this.setAccepted(id, outcome.rejected.length > 0 ? this.refusedText(outcome.rejected) : null);
+    const note =
+      outcome.rejected.length > 0 ? `Sent, but the server refused these addresses: ${outcome.rejected.join(', ')}` : null;
+    this.setAccepted(id, note);
     await this.checkpoint('marked');
-    await this.finishSent(id, meta, { rejected: outcome.rejected, announce: true, lookFirst: false });
-  }
-
-  private refusedText(rejected: string[]): string {
-    return `Sent, but the server refused these addresses: ${rejected.join(', ')}`;
+    await this.finishSent(id, meta, { note, announce: true, lookFirst: false });
   }
 
   /** Write down that the server has the message. If even that fails, the row stays 'sending' and is never sent again. */
@@ -1565,7 +1564,7 @@ export class ComposeService implements DraftsApi {
       this.ctx.log.info({ outboxId: row.id }, 'an unclear message is in the Sent folder: it was sent');
       this.checks.delete(row.id);
       this.setAccepted(row.id, null);
-      return this.finishSent(row.id, meta, { rejected: [], announce: true, lookFirst: true });
+      return this.finishSent(row.id, meta, { note: null, announce: true, lookFirst: true });
     }
     const delays = this.ctx.sentCheckDelaysMs ?? SENT_CHECK_DELAYS_MS;
     const next = (this.checks.get(row.id) ?? 0) + 1;
@@ -1582,7 +1581,9 @@ export class ComposeService implements DraftsApi {
       this.dropRow(row);
       return;
     }
-    await this.finishSent(row.id, meta, { rejected: [], announce: false, lookFirst: true });
+    // The app stopped before it could say that some addresses were refused: say it now.
+    const note = row.settled === 1 || row.state !== 'sent' ? null : row.last_error;
+    await this.finishSent(row.id, meta, { note, announce: note !== null, lookFirst: true });
   }
 
   /** The message this one answers or forwards, if its id still belongs to it. */
@@ -1603,7 +1604,7 @@ export class ComposeService implements DraftsApi {
   private async finishSent(
     id: number,
     meta: OutboxMeta,
-    o: { rejected: string[]; announce: boolean; lookFirst: boolean },
+    o: { note: string | null; announce: boolean; lookFirst: boolean },
   ): Promise<void> {
     let row = this.repo.outbox(id);
     let settled = row === null || row.settled === 1;
@@ -1621,10 +1622,13 @@ export class ComposeService implements DraftsApi {
         type: 'send:result',
         outboxId: id,
         ok: true,
-        ...(o.rejected.length > 0 ? { error: makeError('SERVER_REJECTED', this.refusedText(o.rejected)) } : {}),
+        ...(o.note ? { error: makeError('SERVER_REJECTED', o.note) } : {}),
       });
     }
-    if (!settled) return this.schedule(id, this.ctx.now() + FOLLOW_UP_RETRY_MS);
+    if (!settled) {
+      if (o.note) this.repo.updateOutbox(id, { last_error: null }); // said once is enough
+      return this.schedule(id, this.ctx.now() + FOLLOW_UP_RETRY_MS);
+    }
     await this.checkpoint('settled');
     row = this.repo.outbox(id);
     if (!row) return; // the account was removed meanwhile

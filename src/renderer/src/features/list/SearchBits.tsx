@@ -29,7 +29,7 @@ export function SearchHeader({ count, dates }: { count: number; dates: MenuEntry
     useUi.getState().startSearch(search.query, accountId);
   return (
     <>
-      <div className="lhead">
+      <div className="lhead lsearch">
         <HeaderCheck />
         <h2 title={`Results for "${search.query}"`}>Search results</h2>
         <span className="cnt-note" role="status">

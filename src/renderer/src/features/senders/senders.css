@@ -326,7 +326,7 @@
 }
 .snd-row {
   display: grid;
-  grid-template-columns: 44px minmax(220px, 1fr) 72px 104px 72px 80px 168px 84px;
+  grid-template-columns: 44px minmax(220px, 1fr) 68px 88px 72px 68px 152px 84px;
   align-items: center;
   column-gap: 8px;
   border-bottom: 1px solid var(--border);
@@ -438,6 +438,18 @@
   font-size: 12px;
   color: var(--t2);
 }
+.snd-l2.split {
+  display: flex;
+  gap: 4px;
+}
+.snd-addr {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.snd-move {
+  flex: none;
+}
 .snd-hint {
   font-size: 12px;
   color: var(--t2);
@@ -535,11 +547,13 @@
 .app.has-sbar .snd-wrap {
   padding-bottom: max(0px, calc(var(--toasts-cover, 0px) - 26px));
 }
+/* The name column keeps its room: Account and Last give way. */
 @container (max-width: 899px) {
   .snd-row {
-    grid-template-columns: 44px minmax(0, 1fr) 64px 96px 64px 164px 80px;
+    grid-template-columns: 44px minmax(0, 1fr) 64px 96px 152px 80px;
   }
-  .snd-row .c-acc {
+  .snd-row .c-acc,
+  .snd-row .c-last {
     display: none;
   }
 }

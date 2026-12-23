@@ -213,7 +213,7 @@ describe('the same draft on two PCs (R6)', () => {
     // after the first step: it did not see the new copy, but it will see that the old one is gone.
     const hold = imap!.holdCommands(['UID FETCH'], (p) => p.attributes?.length === 3);
     const req = await saved(w, 'TEXT-OLD');
-    await waitFor('sync stopped', () => hold.held() === 1);
+    await waitFor('sync stopped', () => hold.held() > 0);
     await otherPcSaves(midOf(box('Drafts')[0]), 'TEXT-NEW');
     hold.release();
     await w.h.engine.sessions.get(w.accountId).syncFolderById(w.draftsId);

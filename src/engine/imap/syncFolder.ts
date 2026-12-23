@@ -82,7 +82,7 @@ export function learnContacts(ctx: EngineContext, addedIds: number[]): void {
  * Store fetched headers. In a Drafts folder, a row that is only a second copy of a draft we show
  * already (same Message-ID) is dropped again, so the list never shows a draft twice.
  */
-function upsertFetched(
+export function upsertFetched(
   ctx: EngineContext,
   folder: FolderRow,
   fetched: FetchedLike[],

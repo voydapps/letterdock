@@ -1,6 +1,7 @@
 // Sync logic against an in-memory fake of the imapflow client surface. No network.
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ImapFlow } from 'imapflow';
+import { widenFolder } from '../../src/engine/imap/history';
 import { loadOlder, syncFolder } from '../../src/engine/imap/syncFolder';
 import { makeAccount, makeCtx } from '../helpers';
 
@@ -144,13 +145,13 @@ class FakeImap {
   }
 }
 
-function setup(role: 'inbox' | null = 'inbox') {
+function setup(role: 'inbox' | 'drafts' | null = 'inbox') {
   const t = makeCtx();
   t.ctx.accounts.insert(makeAccount(), 1);
   t.ctx.folders.syncListed('acc-1', [
     {
-      path: role ? 'INBOX' : 'Other',
-      name: role ? 'INBOX' : 'Other',
+      path: role === 'inbox' ? 'INBOX' : 'Other',
+      name: role === 'inbox' ? 'INBOX' : 'Other',
       delimiter: '/',
       role,
       subscribed: true,
@@ -363,6 +364,27 @@ describe('incremental sync with CONDSTORE', () => {
     expect(s.ctx.messages.flagRows(s.folder().id).find((r) => r.uid === 2)?.seen).toBe(true);
     expect(res.removed).toHaveLength(1);
     expect(s.folder().highestmodseq).toBe(s.fake.modseq.toString());
+  });
+});
+
+describe('a wider window', () => {
+  it('older copies of drafts are checked like every other copy (a thrown away one does not come back)', async () => {
+    const s = setup('drafts');
+    s.fake.add(1, 100); // outside the 90 days
+    s.fake.add(2);
+    await s.run();
+    expect(s.uids()).toEqual([2]);
+    const seen: number[] = [];
+    s.ctx.drafts = {
+      reconcile: (_folder: number, ids: number[]) => {
+        seen.push(...ids);
+        for (const id of ids) s.ctx.messages.deleteById(id);
+        return ids;
+      },
+    } as unknown as typeof s.ctx.drafts;
+    await widenFolder(s.ctx, s.fake as unknown as ImapFlow, s.folder(), 200);
+    expect(seen).toHaveLength(1);
+    expect(s.uids()).toEqual([2]);
   });
 });
 

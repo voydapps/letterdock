@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
+import type { FolderId, AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Banner, Button, IconButton, Initials, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -8,7 +8,7 @@ import { useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { touches, useConvSignal } from '../../store/conversations';
 import { useAccountColor } from '../../lib/hooks';
-import { applyToMessages, applyToRealMessages, deleteMessages, editDraft, noteThreadRead, openCompose, openInWindow, roleOf, saveAsEml } from '../../lib/actions';
+import { actOnFoundConversation, applyToMessages, applyToRealMessages, deleteMessages, editDraft, folderById, noteThreadRead, openCompose, openInWindow, roleOf, saveAsEml } from '../../lib/actions';
 import { printMessage } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
@@ -116,6 +116,7 @@ export function ConversationView({
   scope,
   itemId,
   onBack,
+  foundIn,
 }: {
   threadId: string;
   accountId: string;
@@ -123,6 +124,8 @@ export function ConversationView({
   /** The list row of this conversation (toolbar actions use it). Absent when opened from a search result. */
   itemId?: number | null;
   onBack?: (() => void) | undefined;
+  /** The folder of the message the user found (search results only). */
+  foundIn?: FolderId | undefined;
 }) {
   const epoch = useApp((s) => s.epoch);
   const accounts = useApp((s) => s.accounts);
@@ -357,6 +360,18 @@ export function ConversationView({
   const flagged = row?.flagged ?? false;
   const seen = row?.seen ?? true;
   const canSnooze = !!row && canSnoozeRole(roleOf(row));
+  // From a search result: the mail of this conversation in the Inbox, or else in the folder of the found
+  // message. Never from Trash or Drafts, so nothing here is deleted for good.
+  const foundRole = foundIn === undefined ? undefined : folderById(foundIn)?.role;
+  const foundScope: ListScope | null =
+    row || foundIn === undefined || !data
+      ? null
+      : data.messages.some((m) => m.folderRole === 'inbox' && !m.isDraft)
+        ? { kind: 'accountInbox', accountId }
+        : foundRole === 'trash' || foundRole === 'drafts'
+          ? null
+          : { kind: 'folder', folderId: foundIn };
+  const canArchiveFound = foundScope?.kind === 'accountInbox' || (!!foundScope && foundRole !== 'archive' && foundRole !== 'all');
 
   const renderCard = (m: ConversationMessage, isLeaving: boolean): ReactNode => {
     const card = (
@@ -393,6 +408,16 @@ export function ConversationView({
               <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
                 <Icon name="archive" size={20} />
               </button>
+              <span className="tsep" />
+            </>
+          ) : foundScope ? (
+            <>
+              <DeleteButton name="Delete conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, foundScope, { type: 'delete' })} />
+              {canArchiveFound ? (
+                <button type="button" className="tbtn ico" title="Archive conversation" aria-label="Archive conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, foundScope, { type: 'archive' })}>
+                  <Icon name="archive" size={20} />
+                </button>
+              ) : null}
               <span className="tsep" />
             </>
           ) : null}

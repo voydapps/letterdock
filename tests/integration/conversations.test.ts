@@ -274,6 +274,36 @@ describe('actions on conversations', () => {
   const act = (hh: Harness, threadIds: string[], scope: ListScope, action: object) =>
     hh.engine.handle('conversations.act', { threadIds, scope, action }) as Promise<ConversationActRes>;
 
+  // What "Delete conversation" from a search result relies on (0.9): the Inbox view.
+  it('deleting from the Inbox view leaves a mail in Trash and a draft alone, and one undo restores', async () => {
+    const c = await boot(budgetOpts());
+    const row = byTitle(await list(c.h, { kind: 'unifiedInbox' }), 'Budget');
+    const trash = c.h.folderByRole(c.acc.id, 'trash');
+    // One of the two Inbox mails goes to Trash first, and a reply is saved as a draft.
+    await c.h.engine.handle('messages.apply', { messageIds: [row.messageIds[0]!], action: { type: 'delete' } });
+    await c.h.engine.actions.drain();
+    const left = byTitle(await list(c.h, { kind: 'unifiedInbox' }), 'Budget');
+    const draft = (await c.h.engine.handle('compose.prepare', { mode: 'reply', sourceMessageId: left.latest.id })) as {
+      draftId: string; accountId: string; subject: string;
+    };
+    await c.h.engine.handle('compose.saveDraft', {
+      draftId: draft.draftId, accountId: draft.accountId, to: [{ address: 'anna@example.com' }], cc: [], bcc: [],
+      subject: draft.subject, html: '<p>Draft text</p>', attachmentTokens: [],
+    });
+    const cards = async () =>
+      ((await c.h.engine.handle('conversations.get', { threadId: row.threadId, accountId: c.acc.id })) as GetConversationRes).messages;
+    const res = await act(c.h, [row.threadId], { kind: 'accountInbox', accountId: c.acc.id }, { type: 'delete' });
+    expect(res.messageCount).toBe(1);
+    expect(res.requiresConfirm).toBeFalsy();
+    expect(c.h.folderMessages(trash.id)).toHaveLength(2); // nothing was deleted for good
+    expect((await cards()).filter((m) => m.isDraft)).toHaveLength(1);
+    await c.h.engine.actions.drain();
+    await c.h.engine.handle('messages.undo', { undoToken: res.undoToken });
+    await c.h.engine.actions.drain();
+    expect(c.h.folderMessages(trash.id)).toHaveLength(1);
+    expect((await cards()).filter((m) => m.isDraft)).toHaveLength(1);
+  });
+
   it('archive moves only the messages in this folder, one undo brings them back', async () => {
     const c = await boot(budgetOpts());
     const row = byTitle(await list(c.h, { kind: 'unifiedInbox' }), 'Budget');

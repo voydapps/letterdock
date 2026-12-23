@@ -7,6 +7,7 @@ import type {
   ConversationRow,
   Folder,
   FolderId,
+  ListScope,
   MarkAllReadScope,
   UndoKind,
   MessageAction,
@@ -53,7 +54,7 @@ export function setLeaveHandler(fn: (info: LeaveInfo) => void): () => void {
   };
 }
 
-function folderById(id: FolderId): Folder | undefined {
+export function folderById(id: FolderId): Folder | undefined {
   return useApp.getState().folders.find((f) => f.id === id);
 }
 
@@ -356,6 +357,26 @@ function patchRows(ids: MessageId[], header: Partial<MessageHeader>, conv: (c: C
   useList.setState((s) => ({
     items: s.items.map((m) => (set.has(m.id) ? { ...m, ...header, ...(m.conv ? { conv: { ...m.conv, ...conv(m.conv) } } : {}) } : m)),
   }));
+}
+
+/**
+ * Delete or archive a conversation opened from a search result. There is no list row, so the view is named
+ * here; the engine then picks the messages as it does for "Delete conversation" in the list of that view.
+ */
+export async function actOnFoundConversation(threadId: string, scope: ListScope, action: { type: 'delete' | 'archive' }): Promise<void> {
+  try {
+    const res = await call('conversations.act', { threadIds: [threadId], scope, action });
+    if (res.failed.length > 0) toastError(res.failed[0]!.error.message);
+    if (res.succeeded.length > 0) {
+      if (res.undoToken) useUndo.getState().push({ tokens: [res.undoToken], count: res.undoCount ?? res.messageCount, kind: undoKindOf(action) });
+      else toast(describe(action, res.messageCount, action.type === 'delete'));
+    } else if (res.failed.length === 0) {
+      toast(action.type === 'delete' ? 'There is nothing to delete here.' : 'There is nothing to archive here.');
+    }
+  } catch (e) {
+    toastError(asAppError(e).message);
+  }
+  void useList.getState().refresh();
 }
 
 async function applyToConversations(rows: ListItem[], action: MessageAction, opts: ApplyOptions = {}): Promise<boolean> {

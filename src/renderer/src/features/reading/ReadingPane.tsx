@@ -95,7 +95,7 @@ function SearchMessage({ header }: { header: MessageHeader }) {
     };
   }, [threadId, header.accountId]);
   if (showing && threadId) {
-    return <ConversationView threadId={threadId} accountId={header.accountId} onBack={() => setShowing(false)} />;
+    return <ConversationView threadId={threadId} accountId={header.accountId} foundIn={header.folderId} onBack={() => setShowing(false)} />;
   }
   return (
     <MessageView

@@ -207,7 +207,7 @@ export class WorkPool {
     /** A connection went silent in the middle of a job (the network may be gone without a word). */
     private readonly onSilent: () => void = () => undefined,
     /** When a rested connection is checked before the user's job (connTimings.ts, `workRest`). */
-    private readonly rest: { afterMs: number; checkMs: number } = DEFAULT_TIMINGS.workRest,
+    private readonly rest: { afterMs: number; checkMs: number; graceMs: number } = DEFAULT_TIMINGS.workRest,
   ) {}
 
   run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
@@ -328,16 +328,17 @@ export class WorkPool {
         return first.client;
       }
       if ('error' in first) {
-        // Its answer still counts. (A dead one ends by itself: `silenceMs`.)
-        if (await Promise.race([ended, asked])) return old;
-        this.gone(old);
+        // Its answer still counts, for a while: the job holds a place that others wait for.
+        const tooLate = new Promise<null>((res) => (timer = setTimeout(() => res(null), this.rest.graceMs)));
+        const last = await Promise.race([ended, asked, tooLate]);
+        if (last) return old;
+        if (last === null) this.dead(old);
+        else this.gone(old);
         throw first.error;
       }
-      // Signed in anew, and still no word from the old one: it is dead, and the others most likely too.
+      // Signed in anew, and still no word from the old one.
       spare = null;
-      this.discard(old);
-      this.dropIdle();
-      this.onSilent();
+      this.dead(old);
       return first.client;
     } finally {
       waiting = false;
@@ -353,8 +354,13 @@ export class WorkPool {
 
   /** The connection ended while it was asked. Closed by the server says nothing about the others; silence does. */
   private gone(old: ImapFlow): void {
+    if (silent.has(old)) this.dead(old);
+    else this.discard(old);
+  }
+
+  /** It never answered: the other resting ones are most likely dead too, and the main connection is asked. */
+  private dead(old: ImapFlow): void {
     this.discard(old);
-    if (!silent.has(old)) return;
     this.dropIdle();
     this.onSilent();
   }

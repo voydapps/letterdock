@@ -6,7 +6,7 @@ import { jobStartOf, Semaphore, WorkPool } from '../../src/engine/imap/connectio
 const quiet = (ms: number) => new Promise((r) => setTimeout(r, ms));
 interface Fake { name: number; usable: boolean; noops: number; dead: boolean; closed: boolean }
 
-function setup(rest = { afterMs: 50, checkMs: 100 }) {
+function setup(rest = { afterMs: 50, checkMs: 100, graceMs: 200 }) {
   const made: Fake[] = [];
   let silent = 0;
   const pool = new WorkPool(
@@ -63,7 +63,7 @@ describe('a connection that rested', () => {
   });
 
   it('is asked while the pool closes: that does not hang, and no new one is opened', async () => {
-    const s = setup({ afterMs: 0, checkMs: 200 });
+    const s = setup({ afterMs: 0, checkMs: 200, graceMs: 200 });
     await s.pool.run('user', s.nameOf);
     s.made[0]!.dead = true;
     const job = s.pool.run('user', s.nameOf).catch((e: Error) => e.message);
@@ -99,7 +99,7 @@ describe('a rested connection that does not answer in time', () => {
       () => direct-- > 0
         ? Promise.resolve(make().client)
         : new Promise((yes, no) => logins.push({ ok: () => yes(make().client), refuse: () => no(new Error('Too many simultaneous connections')) })),
-      () => o.max ?? 2, new Semaphore(12), () => 60_000, () => void silent++, { afterMs: 20, checkMs: 40 },
+      () => o.max ?? 2, new Semaphore(12), () => 60_000, () => void silent++, { afterMs: 20, checkMs: 40, graceMs: 300 },
     );
     const used = async (c: ImapFlow) => made.findIndex((m) => m.client === c) + 1;
     await Promise.all(Array.from({ length: o.first ?? 1 }, () => pool.run('sync', () => quiet(5))));
@@ -173,6 +173,23 @@ describe('a rested connection that does not answer in time', () => {
     await quiet(20);
     s.made[0]!.client.close();
     expect(await job).toBe('Too many simultaneous connections');
+    expect(s.logins).toHaveLength(1);
+    await s.slotsRight();
+    await s.pool.close();
+  });
+
+  it('the new login is refused and the old one stays silent: it gets a last chance, not the whole silence limit', async () => {
+    const s = await start({ first: 2 });
+    const job = s.open();
+    await quiet(80);
+    const t0 = performance.now();
+    s.logins[0]!.refuse();
+    await quiet(150);
+    expect(s.made.map((m) => m.closed)).toEqual([false, false]); // it may still answer
+    expect(await Promise.race([job, quiet(2000).then(() => 'still waiting')])).toBe('Too many simultaneous connections');
+    expect(performance.now() - t0).toBeGreaterThan(250);
+    expect(s.made.map((m) => m.closed)).toEqual([true, true]);
+    expect(s.silent()).toBe(1);
     expect(s.logins).toHaveLength(1);
     await s.slotsRight();
     await s.pool.close();

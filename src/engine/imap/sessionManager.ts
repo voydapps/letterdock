@@ -214,6 +214,11 @@ export class SessionManager {
     for (const s of this.sessions.values()) s.prefetchSettingsChanged();
   }
 
+  /** Some list snippets were emptied after the backfill may have run (SnippetRepair): read them now. */
+  readSnippetsAgain(): void {
+    for (const s of this.sessions.values()) s.readSnippetsAgain();
+  }
+
   /** Test hook: start every account's background download without the start delay. */
   prefetchNow(): void {
     for (const s of this.sessions.values()) s.prefetchNow();

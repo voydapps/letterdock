@@ -517,6 +517,44 @@ export class MessageRepo {
     })();
   }
 
+  /**
+   * The next `span` messages after `afterId`: the last id of them (null: there are no more) and the ones whose
+   * list snippet has "&...;" in it. `canAsk`: without a body, and `snippetTodo` can give it to the backfill.
+   */
+  codedSnippetRows(
+    afterId: number,
+    span: number,
+  ): { last: number | null; rows: { id: number; folderId: number; snippet: string; cached: boolean; canAsk: boolean }[] } {
+    const { last } = this.db
+      .prepare('SELECT max(id) AS last FROM (SELECT id FROM message WHERE id > ? ORDER BY id LIMIT ?)')
+      .get(afterId, span) as { last: number | null };
+    if (last === null) return { last, rows: [] };
+    const rows = this.db
+      .prepare(
+        `SELECT id, folder_id AS folderId, snippet, body_state = 'cached' AS cached,
+                uid > 0 AND NOT (body_tries >= ? AND body_tries_version IS ?) AS canAsk
+           FROM message WHERE id > ? AND id <= ? AND snippet LIKE '%&%;%' ORDER BY id`,
+      )
+      .all(MAX_BODY_TRIES, this.appVersion, afterId, last) as {
+      id: number;
+      folderId: number;
+      snippet: string;
+      cached: number;
+      canAsk: number;
+    }[];
+    return { last, rows: rows.map((r) => ({ ...r, cached: r.cached === 1, canAsk: r.canAsk === 1 })) };
+  }
+
+  /** Replace the list snippet of a message without a body. An empty one is read again by the backfill. */
+  rewriteBareSnippet(id: MessageId, snippet: string): void {
+    this.db.transaction(() => {
+      const done = this.db
+        .prepare("UPDATE message SET snippet = @s, snippet_checked = CASE WHEN @s = '' THEN 0 ELSE snippet_checked END WHERE id = @id AND body_state = 'none'")
+        .run({ s: snippet, id });
+      if (done.changes > 0) this.db.prepare("UPDATE message_fts SET snippet = ? WHERE rowid = ? AND snippet <> ''").run(snippet, id);
+    })();
+  }
+
   /** Newest rows of a folder that still have no snippet, no cached body and were never tried. */
   snippetTodo(folderId: FolderId, limit: number): { id: MessageId; uid: number }[] {
     return this.db

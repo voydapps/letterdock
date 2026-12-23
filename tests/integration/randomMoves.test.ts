@@ -4,7 +4,9 @@
 //   - mail the user did not choose does not change;
 //   - no mail disappears from the server without an order to delete it for good, and none is there twice;
 //   - undo and the History report only what is true on the server;
-//   - at the end this PC and the server show the same.
+//   - at the end this PC and the server show the same;
+//   - a pin, a star and a snooze stay with mail that the user did not move;
+//   - without MOVE, when the server never lets us delete the first one: Delete again and again makes one copy.
 import { afterEach, expect, it } from 'vitest';
 import { gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
 import type { GapHost } from '../../src/engine/imap/gapRunner';
@@ -47,6 +49,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   const pick = <T>(l: readonly T[]): T => l[Math.floor(rnd() * l.length)]!;
   const some = <T>(l: readonly T[], share: number): T[] => l.filter(() => rnd() < share);
   const kind = (['plain', 'noUidPlus', 'noMove', 'gmail'] as const)[seed % 4]!;
+  /** For what was added later: the steps of a seed stay what they were. */
+  const rnd2 = mulberry32(seed * 7_919);
   const said: string[] = [kind];
   const say = (s: string) => void said.push(s);
 
@@ -141,6 +145,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   let jobs = 0;
   /** In some runs the server refuses moves for good: then it is not known where the mail must be, only that it lives. */
   const refuses = rnd() < 0.3;
+  /** Without MOVE: from some time on it copies, and does not let us delete the first one. Then a mail is in two folders. */
+  const keepsFirst = kind === 'noMove' && rnd2() < 0.5;
   const net = async (on_: boolean) => {
     online = on_;
     await call('system.networkChanged', { online: on_ });
@@ -166,6 +172,61 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     say(`clean-up: ${end.done}`);
     // A flag that the phone set in the meantime keeps a mail, so it is not known yet which ones go.
     moved(gone, null, end.undoToken);
+    // (What the server did not let go is not in the History, and a copy of it can be in Trash.)
+    if (keepsFirst) moved(before, null);
+  };
+  // ---------- what the user puts on a mail ----------
+  const until = Date.now() + 86_400_000;
+  const marks = new Map<string, { pin?: true; sleep?: true }>();
+  /** Starred here. */
+  const starred = new Set<string>();
+  /**
+   * It is not known here if these end with a star: the phone changed it too, or the mail was on its way (when its new
+   * folder is rebuilt just then, it is read from the server again, and a star that waits is dropped), or its folder is
+   * deleted (the same, when the server does not do it and the folder comes back).
+   */
+  const anyStar = new Set<string>();
+  const asleep = (id: number) => engine.ctx.messages.row(id)?.snoozed_until != null;
+  const mark = async () => {
+    const list = visible();
+    const m = list[Math.floor(rnd2() * list.length)];
+    if (!m) return;
+    const what = Math.floor(rnd2() * 3);
+    if (what === 1) {
+      // (Gmail: one set of flags for all copies; the test server has one for each.)
+      if (all || (kind === 'noMove' && whereOnServer(m.name).length > 1) || twoOfIt.has(m.name)) return;
+      const { flags } = mails.get(m.name)!;
+      const flagged = engine.ctx.messages.row(m.id)!.flag_flagged === 0;
+      if (flagged === flags.has('\\Flagged')) return; // (the phone was faster)
+      say(`${flagged ? 'star' : 'no star'} ${m.name}`);
+      starred.add(m.name);
+      if (engine.ctx.messages.row(m.id)!.uid <= 0) anyStar.add(m.name);
+      if (flagged) flags.add('\\Flagged');
+      else flags.delete('\\Flagged');
+      await call('messages.apply', { messageIds: [m.id], action: { type: 'flag', flagged } });
+      return;
+    }
+    say(`${what === 0 ? 'pin' : 'snooze'} ${m.name}`);
+    if (what === 0) engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(m.id);
+    else await call('snooze.set', { messageIds: [m.id], until });
+    marks.set(m.name, { ...marks.get(m.name), ...(what === 0 ? { pin: true } : { sleep: true }) });
+  };
+  /** The user presses Delete again: the mail is still there. */
+  const again = async () => {
+    const list = visible().filter((m) => mails.get(m.name)!.chosen);
+    const m = list[Math.floor(rnd2() * list.length)];
+    if (!m) return;
+    say(`delete ${m.name} again and again`);
+    const inTrash = () => on(TRASH).filter((x) => x.name === m.name).length;
+    const before = inTrash();
+    for (let i = 0; i < 3; i++) {
+      const now = visible().find((x) => x.name === m.name && x.path === m.path);
+      if (!now) return;
+      await call('messages.apply', { messageIds: [now.id], action: { type: 'delete' } });
+      moved([now], null);
+      if (online) await engine.actions.flush(acc);
+    }
+    if (online) expect([m.name, inTrash() - before <= 1]).toEqual([m.name, true]);
   };
   const actions: [number, () => Promise<unknown>][] = [
     [4, async () => {
@@ -180,7 +241,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     }],
     [2, clean],
     [1, async () => {
-      const list = rows('INBOX').map((m) => ({ id: m.id, name: m.subject, path: 'INBOX' }));
+      const list = rows('INBOX').filter((m) => !asleep(m.id)).map((m) => ({ id: m.id, name: m.subject, path: 'INBOX' }));
       const out = some(list, 0.3);
       const s = await call<SelectionSnapshot>('selection.create', { scope: { kind: 'folder', folderId: row('INBOX')!.id }, unreadOnly: false, grouped: false });
       const end = await job('selection.apply', { selectionId: s.selectionId, action: { type: 'delete' }, excludeIds: out.map((m) => m.id) });
@@ -219,6 +280,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const flag = pick(['\\Flagged', '\\Flagged', '\\Answered']);
       const { flags } = mails.get(m.name)!;
       const add = !flags.has(flag);
+      if (starred.has(m.name) && flag === '\\Flagged') anyStar.add(m.name);
       // Without MOVE a mail can be in two folders for a while, and then the flag is only on one of the two.
       if (kind === 'noMove' && whereOnServer(m.name).length > 1) twoOfIt.add(m.name);
       if (add) flags.add(flag);
@@ -289,6 +351,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
         const mail = mails.get(m.subject)!;
         mail.chosen = true;
         mail.at = null;
+        anyStar.add(m.subject);
       }
       let name = 'Shopping';
       if (rnd() < 0.5) {
@@ -320,6 +383,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       if (!m || m.path === 'Shopping') return;
       say(`pin ${m.name}`);
       engine.ctx.db.prepare('UPDATE message SET pinned_at = 5 WHERE id = ?').run(m.id);
+      marks.set(m.name, { ...marks.get(m.name), pin: true });
     }],
     [2, () => new Promise((r) => setTimeout(r, Math.floor(rnd() * 60)))],
   ];
@@ -329,6 +393,12 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   try {
     for (let i = 0; i < STEPS; i++) {
       await pick(wheel)();
+      if (rnd2() < 0.4) await mark();
+      if (keepsFirst && i > 3 && rnd2() < 0.4) await again();
+      if (keepsFirst && i === 3) {
+        say('from now on it does not let us delete');
+        srv.rejectNext(['UID STORE'], { code: 'NOPERM', times: 1e6, when: (c) => JSON.stringify(c.attributes).includes('\\\\Deleted') });
+      }
       if (process.env['RANDOM_MAP']) say(`    ${map()}`);
     }
 
@@ -369,12 +439,18 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const copies = paths().filter((p) => p !== all).flatMap((p) => on(p)).filter((x) => x.name === name);
       const anywhere = whereOnServer(name).length;
       if (!m.mayDie) expect([name, 'is there', anywhere > 0]).toEqual([name, 'is there', true]);
+      if (copies.length > 1 && keepsFirst) twoOfIt.add(name);
       if (!twoOfIt.has(name)) expect([name, 'once', copies.length <= 1]).toEqual([name, 'once', true]);
       if (!m.chosen) expect([name, at]).toEqual([name, [m.home]]);
-      if (m.at !== null && !refuses && !m.mayDie && !twoOfIt.has(name)) expect([name, at]).toEqual([name, [m.at]]);
+      const mine = marks.get(name);
+      if (!m.chosen && mine && !m.mayDie) {
+        const r = engine.ctx.db.prepare('SELECT pinned_at, snoozed_until FROM message WHERE subject = ? AND folder_id = ?').raw().get(name, row(m.home)!.id);
+        expect([name, r]).toEqual([name, [mine.pin ? 5 : null, mine.sleep ? until : null]]);
+      }
+      if (m.at !== null && !refuses && !keepsFirst && !m.mayDie && !twoOfIt.has(name)) expect([name, at]).toEqual([name, [m.at]]);
       if (copies[0] && !twoOfIt.has(name)) {
-        const flags = [...copies[0].flags].filter((f) => f === '\\Flagged' || f === '\\Answered').sort();
-        expect([name, flags]).toEqual([name, [...m.flags].sort()]);
+        const known = (f: string) => f === '\\Answered' || (f === '\\Flagged' && !anyStar.has(name));
+        expect([name, [...copies[0].flags].filter(known).sort()]).toEqual([name, [...m.flags].filter(known).sort()]);
       }
     }
     for (const p of paths().filter((x) => x !== all)) {

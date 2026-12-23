@@ -207,6 +207,24 @@ describe('the same draft on two PCs (R6)', () => {
     expect(rows(w)).toHaveLength(2);
   });
 
+  it('the same when the other PC saves while the sync after our upload is still running', async () => {
+    const w = await boot();
+    // The sync asks for new mail, for changed flags and for the list of all UIDs, in this order. Stop it
+    // after the first step: it did not see the new copy, but it will see that the old one is gone.
+    const hold = imap!.holdCommands(['UID FETCH'], (p) => p.attributes?.length === 3);
+    const req = await saved(w, 'TEXT-OLD');
+    await waitFor('sync stopped', () => hold.held() === 1);
+    await otherPcSaves(midOf(box('Drafts')[0]), 'TEXT-NEW');
+    hold.release();
+    await w.h.engine.sessions.get(w.accountId).syncFolderById(w.draftsId);
+    await call(w.h, 'compose.saveDraft', { ...req, html: '<p>TEXT-MINE</p>' });
+    await waitFor('uploaded', () => bodies('Drafts').includes('TEXT-MINE'));
+    await w.h.engine.compose.drain();
+    await quiet();
+    expect(bodies('Drafts')).toEqual(['TEXT-MINE', 'TEXT-NEW']);
+    expect(rows(w)).toHaveLength(2);
+  });
+
   for (const [name, plugins] of [
     ['with UIDPLUS', DEFAULT_PLUGINS],
     ['without UIDPLUS', DEFAULT_PLUGINS.filter((p) => p !== 'UIDPLUS')],

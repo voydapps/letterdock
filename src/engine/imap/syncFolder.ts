@@ -115,6 +115,20 @@ function stillConnected(client: ImapFlow): void {
   if (client.usable === false || client.mailbox === false) throw noAnswer();
 }
 
+/**
+ * The mailbox as it was when we opened it. imapflow keeps changing the object it returned: every answer that
+ * mentions a newer message, also one we did not ask for, moves `uidNext`, `highestModseq` and `exists` on.
+ * Saved as our cursors, those numbers would skip mail that this sync never fetched, for good.
+ */
+async function openMailbox(client: ImapFlow, path: string): Promise<Mailbox> {
+  return { ...(await client.mailboxOpen(path, { readOnly: true })) };
+}
+
+/** Where the next sync starts: behind what the folder had when it was opened and what we fetched since. */
+function nextUid(mb: Mailbox, fetched: number[]): number {
+  return fetched.reduce((max, uid) => Math.max(max, uid + 1), mb.uidNext || 1);
+}
+
 function emptyResult(kind: SyncResult['kind']): SyncResult {
   return { added: [], updated: [], removed: [], newUnread: [], kind };
 }
@@ -125,7 +139,7 @@ export async function syncFolder(
   folder: FolderRow,
   syncDays: number,
 ): Promise<SyncResult> {
-  const mb = await client.mailboxOpen(folder.path, { readOnly: true });
+  const mb = await openMailbox(client, folder.path);
   const uidValidity = Number(mb.uidValidity);
   const state = ctx.folders.syncState(folder.id)!;
   const decision = checkUidValidity(state.uidvalidity, uidValidity);
@@ -183,6 +197,7 @@ async function initialSync(
   const found = mb.exists > 0 ? answered(await client.search({ since }, { uid: true })) : [];
   const max = folder.role === 'inbox' ? INITIAL_MAX_INBOX : INITIAL_MAX_OTHER;
   const picks = pickInitialUids(found, max);
+  const next = nextUid(mb, picks);
   let done = 0;
   for (const batch of chunk(picks, FETCH_BATCH)) {
     const fetched = await fetchHeaders(client, batch);
@@ -208,11 +223,11 @@ async function initialSync(
   // Only now do we persist cursors, so an interrupted sync restarts cleanly.
   ctx.folders.saveSyncState(folder.id, {
     uidvalidity: Number(mb.uidValidity),
-    uidnext: mb.uidNext,
+    uidnext: next,
     highestmodseq: mb.highestModseq !== undefined ? mb.highestModseq.toString() : null,
     serverExists: mb.exists,
     lastSyncAt: ctx.now(),
-    oldestSyncedUid: picks.length > 0 ? Math.min(...picks) : mb.uidNext,
+    oldestSyncedUid: picks.length > 0 ? Math.min(...picks) : next,
     historyComplete: mb.exists <= picks.length,
   });
   return res;
@@ -249,13 +264,16 @@ async function incrementalSync(
   const fromUid = state.uidnext ?? 1;
   const oldest = state.oldestSyncedUid ?? 1;
 
-  // 1. New messages.
-  if (mb.exists > 0 && mb.uidNext > fromUid) {
+  let next = Math.max(nextUid(mb, []), fromUid);
+
+  // 1. New messages. (A server that does not tell UIDNEXT is always asked.)
+  if (mb.exists > 0 && (!mb.uidNext || mb.uidNext > fromUid)) {
     const rows = (
       (await client.fetchAll(`${fromUid}:*`, HEADER_QUERY, {
         uid: true,
       })) as unknown as FetchedLike[]
     ).filter((m) => m.uid >= fromUid);
+    next = Math.max(next, nextUid(mb, rows.map((m) => m.uid)));
     const { added, updated } = upsertFetched(ctx, folder, rows);
     learnContacts(ctx, added);
     await addSnippets(ctx, client, folder, rows, added);
@@ -328,13 +346,15 @@ async function incrementalSync(
     res.updated.push(...ctx.messages.applyFlags(folder.id, flagUpdates));
   }
   if (serverUids) {
-    const localUids = ctx.messages.flagRows(folder.id, oldest).map((r) => r.uid);
+    // Rows from `next` on are not in our picture of the folder: an upload or a move of ours that ran on
+    // another connection meanwhile has just put them there.
+    const localUids = ctx.messages.flagRows(folder.id, oldest).map((r) => r.uid).filter((uid) => uid < next);
     const gone = findExpunged(localUids, serverUids, oldest);
     if (gone.length > 0) res.removed.push(...ctx.messages.deleteByUids(folder.id, gone));
   }
 
   ctx.folders.saveSyncState(folder.id, {
-    uidnext: Math.max(mb.uidNext, fromUid),
+    uidnext: next,
     highestmodseq: serverModseq,
     serverExists: mb.exists,
     lastSyncAt: ctx.now(),

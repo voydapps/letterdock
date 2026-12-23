@@ -19,7 +19,26 @@ class FakeImap {
   modseq = 1n;
   calls: string[] = [];
   failFetchAfter: number | null = null;
+  /** Something that happens on the server just before it answers this command ("search", "fetch", ...). */
+  before: Record<string, (() => void) | undefined> = {};
+  /** The same, just after the answer was made. */
+  after: Record<string, (() => void) | undefined> = {};
   private fetches = 0;
+  /**
+   * The open mailbox. As in imapflow this is one live object: its numbers follow what the server
+   * reports while other commands run.
+   */
+  private mailbox: { exists: number; uidNext: number; highestModseq: bigint | undefined } | null = null;
+
+  /** The answer to a command also tells how many messages there are now. */
+  private answer<T>(call: string, make: () => T): T {
+    this.calls.push(call);
+    this.before[call]?.();
+    const res = make();
+    this.after[call]?.();
+    if (this.mailbox) this.mailbox.exists = this.msgs.length;
+    return res;
+  }
 
   add(uid: number, daysAgo = 1, flags: string[] = []): void {
     this.modseq++;
@@ -47,13 +66,16 @@ class FakeImap {
 
   async mailboxOpen() {
     this.calls.push('open');
-    return {
+    this.mailbox = null;
+    const mailbox = {
       path: 'INBOX',
       uidValidity: this.uidValidity,
       uidNext: this.maxUid + 1,
       exists: this.msgs.length,
       highestModseq: this.condstore ? this.modseq : undefined,
     };
+    this.mailbox = mailbox;
+    return mailbox;
   }
 
   private expand(range: string): Set<number> {
@@ -68,46 +90,57 @@ class FakeImap {
   }
 
   async search(q: { since?: Date; uid?: string }) {
-    this.calls.push('search');
-    let list = this.msgs;
-    if (q.since) list = list.filter((m) => m.internalDate >= q.since!);
-    if (q.uid) {
-      const set = this.expand(q.uid);
-      list = list.filter((m) => set.has(m.uid));
-    }
-    return list.map((m) => m.uid);
+    return this.answer('search', () => {
+      let list = this.msgs;
+      if (q.since) list = list.filter((m) => m.internalDate >= q.since!);
+      if (q.uid) {
+        const set = this.expand(q.uid);
+        list = list.filter((m) => set.has(m.uid));
+      }
+      return list.map((m) => m.uid);
+    });
   }
 
   async fetchAll(range: string, query: Record<string, unknown>, opts: { changedSince?: bigint }) {
-    this.calls.push(opts.changedSince !== undefined ? 'fetch-changedsince' : 'fetch');
     this.fetches++;
     if (this.failFetchAfter !== null && this.fetches > this.failFetchAfter) {
       throw new Error('connection lost');
     }
+    const call = opts.changedSince !== undefined ? 'fetch-changedsince' : query.envelope ? 'fetch' : 'fetch-flags';
+    return this.answer(call, () => this.rows(range, query, opts));
+  }
+
+  private rows(range: string, query: Record<string, unknown>, opts: { changedSince?: bigint }) {
     const set = this.expand(range);
-    return this.msgs
+    const found = this.msgs
       .filter((m) => set.has(m.uid))
-      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince)
-      .map((m) => ({
-        seq: m.uid,
-        uid: m.uid,
-        flags: m.flags,
-        size: 500,
-        internalDate: m.internalDate,
-        modseq: this.condstore ? m.modseq : undefined,
-        ...(query.envelope
-          ? {
-              envelope: {
-                subject: m.subject,
-                messageId: `<${m.uid}@x>`,
-                date: m.internalDate,
-                from: [{ name: 'A', address: 'a@x.com' }],
-                to: [{ address: 'me@example.com' }],
-              },
-              bodyStructure: { type: 'text/plain' },
-            }
-          : {}),
-      }));
+      .filter((m) => opts.changedSince === undefined || m.modseq > opts.changedSince);
+    for (const m of found) {
+      const mb = this.mailbox;
+      if (!mb) continue;
+      if (mb.uidNext <= m.uid) mb.uidNext = m.uid + 1;
+      if (this.condstore && (mb.highestModseq ?? 0n) < m.modseq) mb.highestModseq = m.modseq;
+    }
+    return found.map((m) => ({
+      seq: m.uid,
+      uid: m.uid,
+      flags: m.flags,
+      size: 500,
+      internalDate: m.internalDate,
+      modseq: this.condstore ? m.modseq : undefined,
+      ...(query.envelope
+        ? {
+            envelope: {
+              subject: m.subject,
+              messageId: `<${m.uid}@x>`,
+              date: m.internalDate,
+              from: [{ name: 'A', address: 'a@x.com' }],
+              to: [{ address: 'me@example.com' }],
+            },
+            bodyStructure: { type: 'text/plain' },
+          }
+        : {}),
+    }));
   }
 }
 
@@ -330,6 +363,73 @@ describe('incremental sync with CONDSTORE', () => {
     expect(s.ctx.messages.flagRows(s.folder().id).find((r) => r.uid === 2)?.seen).toBe(true);
     expect(res.removed).toHaveLength(1);
     expect(s.folder().highestmodseq).toBe(s.fake.modseq.toString());
+  });
+});
+
+describe('the mailbox changes while a sync runs', () => {
+  for (const condstore of [true, false]) {
+    const flags = condstore ? 'fetch-changedsince' : 'fetch-flags';
+    const how = condstore ? 'with CONDSTORE' : 'without CONDSTORE';
+    const synced = async (n = 2) => {
+      const s = setup();
+      s.fake.condstore = condstore;
+      for (let u = 1; u <= n; u++) s.fake.add(u);
+      await s.run();
+      return s;
+    };
+
+    it(`mail that arrives after the new mail was fetched comes with the next sync (${how})`, async () => {
+      const s = await synced();
+      s.fake.add(3);
+      // Number 4 arrives before the question about changed flags: its answer tells about 4 as well.
+      s.fake.before[flags] = () => s.fake.add(4);
+      await s.run();
+      s.fake.before = {};
+      expect(s.uids()).toEqual([1, 2, 3]);
+      const res = await s.run();
+      expect(s.uids()).toEqual([1, 2, 3, 4]);
+      expect(res.newUnread).toHaveLength(1);
+      expect((await s.run()).added).toEqual([]);
+    });
+
+    it(`mail that is deleted elsewhere just after the list of all mail was read goes with the next sync (${how})`, async () => {
+      const s = await synced(3);
+      s.fake.add(4);
+      s.fake.after[condstore ? 'search' : flags] = () => s.fake.expunge(1, false);
+      await s.run();
+      s.fake.after = {};
+      await s.run();
+      expect(s.uids()).toEqual([2, 3, 4]);
+    });
+
+    it(`a row that another connection just put into the folder stays (${how})`, async () => {
+      const s = await synced();
+      s.fake.expunge(2);
+      // Our own upload or move: the row gets its number from the server while the sync still has the old list.
+      s.fake.after[condstore ? 'search' : flags] = () => {
+        s.fake.add(3);
+        const id = s.ctx.messages.idAt(s.folder().id, 1)!;
+        s.ctx.messages.relocate(id, s.folder().id, 3);
+      };
+      await s.run();
+      expect(s.uids()).toEqual([3]);
+    });
+  }
+
+  it('a flag change during the first sync is noticed by the next one', async () => {
+    const s = setup(null);
+    s.fake.condstore = true;
+    for (let u = 1; u <= 150; u++) s.fake.add(u);
+    // The newest 100 are read first. Then one of them changes, and after it one of the others.
+    s.fake.after.fetch = () => {
+      s.fake.after = {};
+      s.fake.setFlags(140, ['\\Seen']);
+      s.fake.setFlags(10, ['\\Seen']);
+    };
+    await s.run();
+    await s.run();
+    const rows = s.ctx.messages.flagRows(s.folder().id);
+    expect(rows.filter((r) => r.seen).map((r) => r.uid)).toEqual([10, 140]);
   });
 });
 

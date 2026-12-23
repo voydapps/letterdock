@@ -1144,7 +1144,8 @@ export class ComposeService implements DraftsApi {
         continue;
       }
       for (const d of this.repo.draftsByMessageId(row.account_id, row.message_id)) {
-        if (d.local_message_pk === id) continue;
+        // (`local_message_pk` can be this very id although the row is new: when the row it meant is gone, SQLite
+        // gives its id to the next one. So the id proves nothing here; `server_mark` tells whose copy it is.)
         if (d.server_dirty === 1) {
           // Our newer text has not reached the server yet: the server copy is an older version.
           this.ctx.messages.deleteById(id);

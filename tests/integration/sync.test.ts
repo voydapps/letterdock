@@ -2,7 +2,7 @@
 // Flag/expunge cases run twice: with CONDSTORE and without (full flag-fetch fallback).
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AccountStatus } from '../../src/shared/ipc';
-import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
+import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import {
   DEFAULT_PLUGINS,
   PLUGINS_NO_CONDSTORE,
@@ -299,6 +299,20 @@ describe.each([
     );
     expect(ev.removed).toContain(victim.id);
     expect(hh.folderByRole(acc.id, 'inbox').totalCount).toBe(2);
+  });
+
+  it('mail that arrives in the middle of a sync is not left out', async () => {
+    const { h: hh, acc, server: srv } = await boot(plugins);
+    await waitForInboxCursors(hh, [acc.id]);
+    // The question about changed flags comes after the one for new mail. Its answer tells about every mail.
+    const has = (list: unknown, name: string) => Array.isArray(list) && list.some((x) => (x as { value?: unknown } | null)?.value === name);
+    const hold = srv.holdCommands(['UID FETCH'], (p) => has(p.attributes?.[1], 'FLAGS') && !has(p.attributes?.[1], 'ENVELOPE'));
+    srv.deliver('INBOX', { raw: rawMessage({ subject: 'One' }) });
+    await waitFor('sync stopped', () => hold.held() > 0);
+    srv.deliver('INBOX', { raw: rawMessage({ subject: 'Two' }) });
+    hold.release();
+    await hh.engine.sessions.get(acc.id).syncFolderById(hh.folderByRole(acc.id, 'inbox').id);
+    expect(subjects(hh, acc.id)).toEqual(['One', 'Seed 1', 'Seed 2', 'Seed 3', 'Two']);
   });
 
   it('a delete followed by a new arrival keeps UIDs straight', async () => {

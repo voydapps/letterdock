@@ -20,8 +20,8 @@ import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { moveNotesAt } from '../db/folderNotes';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
-import { hasUnknown, knownMail } from '../imap/gapCheck';
-import { deleteOrLeave, lookAt } from '../imap/moveMails';
+import { hasUnknown, knownMail, uidsOf } from '../imap/gapCheck';
+import { deleteOrLeave, lookAt, type OurMarks } from '../imap/moveMails';
 import type { SessionManager } from '../imap/sessionManager';
 import { mailId } from '../messages/identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
@@ -931,8 +931,17 @@ export class FolderOps {
         const { known, waits } = outgoing();
         // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
         const uids = (all || []).filter((u) => !waits.has(u) && (hidden.has(u) || (known && u < next! && !shown.has(u))));
+        const marked = op.p.marked?.uv === Number(mb.uidValidity) ? uidsOf(op.p.marked.uids) : new Set<number>();
+        const ours: OurMarks = {
+          has: (u) => marked.has(u),
+          set: (list, on) => {
+            for (const u of list) if (on) marked.add(u); else marked.delete(u);
+            op.p = { ...op.p, marked: { uv: Number(mb.uidValidity), uids: toSequenceSet([...marked].sort((a, b) => a - b)) } };
+            this.queue.persistPayload(op);
+          },
+        };
         for (const part of chunk(uids, 5000)) {
-          await deleteOrLeave(c, part, async () => this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete'));
+          await deleteOrLeave(c, part, ours, async () => this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete'));
         }
         return true;
       }),

@@ -90,6 +90,8 @@ export interface MovePayload extends MailPayload {
 export interface DeletePayload extends MailPayload {
   folderId: number;
   uv: number | null;
+  /** It was marked as deleted by us, and it is not known if it is gone (imap/moveMails.ts, OurMarks). */
+  marked?: true;
 }
 
 /** Create a folder. The local row (`folderId`) already exists; `path` is what to create on the server. */
@@ -156,6 +158,8 @@ export interface FolderEmptyPayload {
   /** The folder as it was then: mail that comes later (from `next` on) is not deleted, except these rows. */
   uv?: number | null;
   next?: number | null;
+  /** Those that were marked as deleted by us, as a UID set (imap/moveMails.ts, OurMarks), in the folder with this UIDVALIDITY. */
+  marked?: { uv: number; uids: string };
 }
 
 /** Set the Answered or Forwarded flag on the source of a reply or forward. Best effort. */

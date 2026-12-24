@@ -137,24 +137,43 @@ async function present(c: ImapFlow, uids: readonly number[], live = false): Prom
 }
 
 /**
+ * Which mails were marked as deleted by us. The line can drop between the mark and the delete, and the next try (perhaps
+ * after a restart) finds a mark and must know whose it is. So it is stored, right before the command goes out.
+ */
+export interface OurMarks {
+  has(uid: number): boolean;
+  /** These are marked now, or not any more. */
+  set(uids: readonly number[], marked: boolean): void;
+}
+
+/**
  * Runs a delete of these. The server marks them as deleted first and then takes them away: when it refuses the second
  * half, the mark goes again, else nobody shows the mail any more, and it is still there. (Not a mark that was there before.)
  */
-export async function deleteOrLeave<R>(c: ImapFlow, uids: readonly number[], run: () => Promise<R>): Promise<R> {
+export async function deleteOrLeave<R>(c: ImapFlow, uids: readonly number[], ours: OurMarks, run: () => Promise<R>): Promise<R> {
   const live = [...(await present(c, uids, true))];
+  if (live.length > 0) ours.set(live, true);
   try {
     return await run();
   } catch (e) {
-    await unmark(c, live);
+    await takeBack(c, uids, ours);
     throw e;
   }
 }
 
-/** Not to be deleted any more. As well as it goes: the error that is on its way counts. */
-async function unmark(c: ImapFlow, uids: readonly number[]): Promise<void> {
-  for (const part of c.usable ? chunk([...uids], BATCH) : []) {
-    if (!(await c.messageFlagsRemove(toSequenceSet(part), ['\\Deleted'], { uid: true }).catch(() => false))) return;
+/** A delete that did not happen: our marks go. When the line drops now, it is not over: the next try does it. */
+async function takeBack(c: ImapFlow, uids: readonly number[], ours: OurMarks): Promise<void> {
+  const mine = uids.filter((u) => ours.has(u));
+  if (await unmark(c, mine)) ours.set(mine, false);
+  else if (!c.usable) throw lost();
+}
+
+/** Not to be deleted any more. False: the server did not do it for all. */
+async function unmark(c: ImapFlow, uids: readonly number[]): Promise<boolean> {
+  for (const part of chunk([...uids], BATCH)) {
+    if (!c.usable || !(await c.messageFlagsRemove(toSequenceSet(part), ['\\Deleted'], { uid: true }).catch(() => false))) return false;
   }
+  return true;
 }
 
 /** Opens a mailbox. Null: the server has no such folder. */
@@ -373,7 +392,8 @@ export async function findMails<T extends MailId>(c: ImapFlow, wanted: readonly 
  * `forGood`: for a permanent delete a mail that is looked for must be known exactly, and there must be no second one like
  * it. `unclear`: these were not taken because of that. `unsure`: see findMails; also when all but the size is the same
  * (another copy, or a server that counts anew). `wrong`: with `forGood`, these uids are the numbers of other
- * mail: then the mail is looked for, and the folder must be checked (`repairFolder`).
+ * mail: then the mail is looked for, and the folder must be checked (`repairFolder`). `live`: these are certainly not
+ * marked as deleted (only known without `forGood`).
  */
 export async function locate<T extends MailId & { uid: number | null }>(
   c: ImapFlow,
@@ -381,12 +401,13 @@ export async function locate<T extends MailId & { uid: number | null }>(
   expectedUv: number | null,
   items: readonly T[],
   forGood = false,
-): Promise<{ uv: number | null; rebuilt: boolean; at: Map<T, number>; unclear: T[]; unsure: Set<T>; wrong: number[] }> {
+): Promise<{ uv: number | null; rebuilt: boolean; at: Map<T, number>; unclear: T[]; unsure: Set<T>; wrong: number[]; live: Set<T> }> {
   const at = new Map<T, number>();
+  const live = new Set<T>();
   const other = new Map<MailId, number>();
   const unclear: T[] = [];
   const box = await openBox(c, path);
-  if (!box) return { uv: null, rebuilt: false, at, unclear, unsure: new Set(), wrong: [] };
+  if (!box) return { uv: null, rebuilt: false, at, unclear, unsure: new Set(), wrong: [], live };
   const uv = Number(box.uidValidity);
   const rebuilt = expectedUv !== null && uv !== expectedUv;
   const known = rebuilt ? [] : items.filter((i) => i.uid !== null);
@@ -395,8 +416,14 @@ export async function locate<T extends MailId & { uid: number | null }>(
     for (const { item, uid } of seen.there) at.set(item, uid);
     for (const { item, uid } of seen.other) other.set(item, uid);
   } else if (expectedUv !== null) {
-    const there = await present(c, known.map((i) => i.uid!));
-    for (const i of known) if (there.has(i.uid!)) at.set(i, i.uid!);
+    // (One question for nearly all mail: hardly ever one is marked as deleted, or gone.)
+    const unmarked = await present(c, known.map((i) => i.uid!), true);
+    const rest = known.filter((i) => !unmarked.has(i.uid!));
+    const marked = rest.length > 0 ? await present(c, rest.map((i) => i.uid!)) : new Set<number>();
+    for (const i of known) {
+      if (unmarked.has(i.uid!)) live.add(i);
+      if (unmarked.has(i.uid!) || marked.has(i.uid!)) at.set(i, i.uid!);
+    }
   } else if (known.length > 0) {
     const uids = known.map((i) => i.uid!);
     const { mails } = await list(c, known[0]!.accountId, toSequenceSet(uids), uids);
@@ -416,7 +443,7 @@ export async function locate<T extends MailId & { uid: number | null }>(
     else if (other.has(i)) unsure.add(i);
     else unclear.push(i);
   }
-  return { uv, rebuilt, at, unclear, unsure, wrong: [...other.values()] };
+  return { uv, rebuilt, at, unclear, unsure, wrong: [...other.values()], live };
 }
 
 /**
@@ -492,7 +519,13 @@ export async function moveMails<T extends MoveItem>(
   for (const i of open()) if (i.onlyLook) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'looked' });
   for (const i of await flaggedOf(open())) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
 
-  // 4. Send.
+  // 4. Send. The user wants these, so they are not to be deleted any more: a mark goes with the mail to the other folder,
+  // and there the next program that cleans up takes it away. (Left by a delete that broke off, or by another program.)
+  const doubt = open().filter((i) => !here.live.has(i)).map((i) => at.get(i)!);
+  if (doubt.length > 0) {
+    const live = await present(c, doubt, true);
+    if (!(await unmark(c, doubt.filter((u) => !live.has(u)))) && !c.usable) throw lost();
+  }
   let created = false;
   for (let tries = 0; ; tries++) {
     const items = open();

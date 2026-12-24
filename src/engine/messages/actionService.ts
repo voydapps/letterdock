@@ -39,7 +39,7 @@ import { fetchMails } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
 import { askGapCheck, wantMail } from '../imap/gapCheck';
 import { clearCommandFailure, takeCommandFailure } from '../imap/connectionPool';
-import { deleteOrLeave, locate, moveMails, notToldError, refusal, whenRenumbered, type MailId, type Mark, type MoveItem, type MoveOutcome, type MoveResult } from '../imap/moveMails';
+import { deleteOrLeave, locate, moveMails, notToldError, refusal, whenRenumbered, type MailId, type Mark, type MoveItem, type MoveOutcome, type MoveResult, type OurMarks } from '../imap/moveMails';
 import {
   isFolderOp,
   PendingQueue,
@@ -2348,7 +2348,19 @@ export class ActionService implements PendingOpsApi {
           this.sessions.get(accountId).run('user', async (c) => {
             const found = await locate(c, path, uv, items.map((i) => ({ ...mailId(i.row), uid: i.uid, item: i })), true);
             if (found.wrong.length > 0 && folder) this.sessions.get(accountId).repairFolder(folder.id, found.wrong);
-            await deleteOrLeave(c, [...found.at.values()], () => this.sendToUids(c, [...found.at.values()], 'delete', (set) => c.messageDelete(set, { uid: true })));
+            const opAt = new Map([...found.at].map(([k, uid]) => [uid, k.item.op]));
+            const ours: OurMarks = {
+              has: (uid) => opAt.get(uid)!.p.marked === true,
+              set: (uids, marked) =>
+                this.queue.atomic(() => {
+                  for (const op of uids.map((u) => opAt.get(u)!)) {
+                    const { marked: _m, ...p } = op.p;
+                    op.p = marked ? { ...p, marked } : p;
+                    this.queue.persistPayload(op);
+                  }
+                }),
+            };
+            await deleteOrLeave(c, [...found.at.values()], ours, () => this.sendToUids(c, [...found.at.values()], 'delete', (set) => c.messageDelete(set, { uid: true })));
             return { unclear: found.unclear.length, unsure: [...found.unsure].map((k) => k.item) };
           }),
         ));

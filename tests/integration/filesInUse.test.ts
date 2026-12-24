@@ -317,3 +317,23 @@ describe('files without a row', () => {
     expect(readdirSync(join(h.dataDir, 'compose'))).toEqual([]);
   });
 });
+
+it('an attachment stays as long as the window that asks where to save it is open', async () => {
+  const id = idOf('Report 1');
+  const pdf = (await openMail(id)).attachments.find((a) => !a.inline)!;
+  const { path } = await call<{ path: string }>('attachments.prepare', { attachmentId: pdf.id, hold: 'one' });
+  await call('attachments.prepare', { attachmentId: pdf.id, hold: 'two' });
+  h.settings.maxBodyCacheMB = 0;
+  laterOn();
+  await everyJob();
+  expect(existsSync(path)).toBe(true);
+  await call('attachments.release', { hold: 'one' });
+  await everyJob();
+  expect(existsSync(path)).toBe(true);
+  await call('attachments.release', { hold: 'two' });
+  await call('attachments.release', { hold: 'two' }); // (nothing happens)
+  await everyJob();
+  expect(existsSync(path)).toBe(false);
+  await expect(call('attachments.prepare', { attachmentId: 999_999, hold: 'three' })).rejects.toThrow();
+  await call('attachments.release', { hold: 'three' });
+});

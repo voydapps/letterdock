@@ -1,4 +1,5 @@
 // Handlers for channels the main process owns (see shared/channels.ts).
+import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, nativeTheme, net, shell } from 'electron';
 import { convert as htmlToText } from 'html-to-text';
@@ -74,6 +75,16 @@ export interface HandlerDeps {
 }
 
 export function createMainHandlers(d: HandlerDeps): MainHandlers {
+  /** The file of an attachment. Nothing deletes it while `use` runs (the user may think for a long time). */
+  async function withAttachment<T>(attachmentId: number, use: (prep: PreparedAttachment) => Promise<T>): Promise<T> {
+    const hold = randomUUID();
+    try {
+      return await use(await d.engine.request<PreparedAttachment>('attachments.prepare', { attachmentId, hold }));
+    } finally {
+      void d.engine.request('attachments.release', { hold }).catch(() => undefined); // (a new engine holds nothing)
+    }
+  }
+
   async function saveAs(prep: PreparedAttachment): Promise<boolean> {
     // The dialog belongs to whichever window asked (main or a message window).
     const win = BrowserWindow.getFocusedWindow() ?? d.getWindow();
@@ -128,10 +139,7 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
     'oauth.cancel': (r) => d.oauth.cancel(r.sessionId),
     'oauth.reauthorize': (r) => d.oauth.reauthorize(r),
 
-    'attachments.open': async (r) => {
-      const prep = await d.engine.request<PreparedAttachment>('attachments.prepare', {
-        attachmentId: r.attachmentId,
-      });
+    'attachments.open': (r) => withAttachment(r.attachmentId, async (prep) => {
       const ask = attachmentDialog(prep.filename, prep.path);
       if (ask) {
         const { choices, ...opts } = ask;
@@ -146,13 +154,8 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
       const err = await shell.openPath(prep.path);
       if (err)
         throw new AppException('INTERNAL', 'Could not open the attachment.', { details: err });
-    },
-    'attachments.saveAs': async (r) => {
-      const prep = await d.engine.request<PreparedAttachment>('attachments.prepare', {
-        attachmentId: r.attachmentId,
-      });
-      return { saved: await saveAs(prep) };
-    },
+    }),
+    'attachments.saveAs': (r) => withAttachment(r.attachmentId, async (prep) => ({ saved: await saveAs(prep) })),
 
     'compose.openWindow': (r) => d.openCompose(r),
     'message.openWindow': (r) => d.openViewer(r.messageId),

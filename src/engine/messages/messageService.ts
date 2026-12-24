@@ -679,8 +679,23 @@ export class MessageService {
     return usingFiles(attachmentDir(this.ctx, row.account_id, row.id), async () => use(await this.fileOf(att, row)));
   }
 
-  prepareAttachment(attachmentId: number): Promise<PreparedAttachment> {
-    return this.withAttachment(attachmentId, (a) => Promise.resolve(a));
+  private held = new Map<string, () => void>();
+
+  /** `hold`: keep the file until `releaseAttachment(hold)` (a window is asking the user what to do with it). */
+  prepareAttachment(attachmentId: number, hold?: string): Promise<PreparedAttachment> {
+    if (hold === undefined) return this.withAttachment(attachmentId, (a) => Promise.resolve(a));
+    return new Promise((resolve, reject) => {
+      this.withAttachment(attachmentId, (a) => {
+        const released = new Promise<void>((r) => this.held.set(hold, r));
+        resolve(a);
+        return released;
+      }).catch(reject);
+    });
+  }
+
+  releaseAttachment(hold: string): void {
+    this.held.get(hold)?.();
+    this.held.delete(hold);
   }
 
   private async fileOf(

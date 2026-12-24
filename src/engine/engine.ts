@@ -380,6 +380,7 @@ export function createEngine(opts: EngineOptions): Engine {
     [K in
       | 'engine.settings'
       | 'attachments.prepare'
+      | 'attachments.release'
       | 'messages.sourceBytes'
       | 'eml.open'
       | 'eml.close'
@@ -405,7 +406,8 @@ export function createEngine(opts: EngineOptions): Engine {
       return cleanBodyCache();
     },
     'system.powerChanged': (r) => sessions.setOnBattery(r.onBattery),
-    'attachments.prepare': (r) => messages.prepareAttachment(r.attachmentId),
+    'attachments.prepare': (r) => messages.prepareAttachment(r.attachmentId, r.hold),
+    'attachments.release': (r) => messages.releaseAttachment(r.hold),
     'messages.sourceBytes': (r) => messages.sourceBytes(r.messageId),
     'eml.open': (r) => eml.open(r),
     'eml.close': (r) => eml.close(r.token),

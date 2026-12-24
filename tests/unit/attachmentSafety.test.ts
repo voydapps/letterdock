@@ -178,11 +178,13 @@ describe('main: open and save', () => {
     const path = join(dir, `0_${safeFileName(filename)}`);
     writeFileSync(path, 'content');
     const handlers = createMainHandlers({
-      engine: { request: async (ch: string) => engine[ch] ?? { path, filename: safeFileName(filename), size: 7, contentType: 'application/pdf' } },
+      engine: { request: async (ch: string, req: { hold?: string }) => (asked.push([ch, req.hold]), engine[ch]) ?? { path, filename: safeFileName(filename), size: 7, contentType: 'application/pdf' } },
       getWindow: () => null,
     } as never);
     return { handlers, path };
   };
+  let asked: [string, string | undefined][] = [];
+  beforeEach(() => void (asked = []));
   const zone = (p: string) => readFileSync(`${p}:Zone.Identifier`, 'utf8');
 
   it('opens a PDF at once, with the mark on the file', async () => {
@@ -191,6 +193,24 @@ describe('main: open and save', () => {
     expect(el.showMessageBox).not.toHaveBeenCalled();
     expect(el.openPath).toHaveBeenCalledWith(path);
     if (win) expect(zone(path)).toBe(ZONE_TEXT);
+  });
+
+  it('the engine keeps the file until the user has answered, also when saving fails', async () => {
+    const { handlers } = await boot('a.zip');
+    const held = () => asked.filter(([ch]) => ch === 'attachments.prepare').length - asked.filter(([ch]) => ch === 'attachments.release').length;
+    const during: number[] = [];
+    el.showSaveDialog.mockImplementation(async () => (during.push(held()), { canceled: false, filePath: join(dir, 'no', 'such', 'folder', 'x.zip') }));
+    el.showMessageBox.mockImplementation(async () => (during.push(held()), { response: 1 }));
+    await expect(handlers['attachments.saveAs']({ attachmentId: 1 })).rejects.toThrow();
+    expect(held()).toBe(0);
+    await expect(handlers['attachments.open']({ attachmentId: 1 })).rejects.toThrow();
+    expect([held(), during]).toEqual([0, [1, 1, 1]]);
+    const tokens = asked.map(([, hold]) => hold);
+    expect(tokens[0]).toMatch(/.{20}/);
+    expect(tokens).toEqual([tokens[0], tokens[0], tokens[2], tokens[2]]);
+    expect(tokens[2]).not.toBe(tokens[0]);
+    el.showSaveDialog.mockReset();
+    el.showMessageBox.mockReset();
   });
 
   it('never opens a dangerous file, whichever button is pressed', async () => {

@@ -393,7 +393,7 @@ export class ScheduledService implements SchedulerApi {
     }
     const meta = metaOf(r);
     if (!meta) throw new AppException('INTERNAL', DAMAGED);
-    const draftId = this.compose.toDraft(meta, () => {
+    const draftId = this.compose.toDraft(() => {
       this.repo.delete(id);
       return this.compose.reattachDraft(meta, r.send_at);
     });

@@ -1503,9 +1503,12 @@ export class ComposeService implements DraftsApi {
     }
   }
 
+  /** (Two drafts can have the same file: what another draft or message still needs stays.) */
   private async dropFiles(tokens: string[]): Promise<void> {
+    if (tokens.length === 0) return;
+    const keep = this.repo.referencedTokens();
     for (const t of tokens) {
-      const f = this.repo.file(t);
+      const f = keep.has(t) ? null : this.repo.file(t);
       if (!f) continue;
       this.repo.deleteFile(t);
       await rm(dirname(f.path), { recursive: true, force: true }).catch(() => undefined);
@@ -1674,9 +1677,23 @@ export class ComposeService implements DraftsApi {
     return d ? this.forgetInDb(d) : () => undefined;
   }
 
-  /** A cancelled schedule is a normal draft again: shown in Drafts and uploaded in the background. */
+  /**
+   * A cancelled schedule is a normal draft again: shown in Drafts and uploaded in the background. Returns its id: a
+   * new one when there is a draft with another text already (versions before 0.9 could leave one). That one stays.
+   */
   reattachDraft(meta: OutboxMeta, pausedSendAt: number | null = null): string {
-    const req = meta.req;
+    const there = this.repo.draft(meta.req.draftId);
+    const text = parseContent(there?.content_json ?? null);
+    const other = text !== null && !sameContent(text, cleaned(meta.req));
+    const req = other ? { ...meta.req, draftId: randomUUID() } : meta.req;
+    if (there && text && !other) {
+      // (A late save did not know that it was a reply.)
+      const { mode, sourceMessageId, sourceKey, inReplyTo, references } = meta;
+      this.repo.upsertDraft({ ...there, mode, source_message_pk: sourceMessageId, source_key: sourceKey ?? null, in_reply_to: inReplyTo, references_h: references });
+      this.repo.setPausedSendAt(req.draftId, pausedSendAt);
+      this.saveDraftNow(req);
+      return req.draftId;
+    }
     this.repo.upsertDraft({
       draft_id: req.draftId,
       account_id: req.accountId,
@@ -1684,7 +1701,7 @@ export class ComposeService implements DraftsApi {
       source_message_pk: meta.sourceMessageId,
       in_reply_to: meta.inReplyTo,
       references_h: meta.references,
-      message_id: meta.messageId,
+      message_id: other ? generateMessageId(this.requireAccount(req.accountId).email) : meta.messageId,
       content_json: JSON.stringify(req),
       server_folder_id: null,
       updated_at: this.ctx.now(),
@@ -1763,12 +1780,12 @@ export class ComposeService implements DraftsApi {
   }
 
   /** `work` takes a message out of the Outbox or the schedule and makes it a draft again: all of it, or nothing. */
-  toDraft<T>(meta: OutboxMeta | null, work: () => T): T {
+  toDraft<T>(work: () => T): T {
     try {
       return this.ctx.db.transaction(work)();
     } catch (e) {
-      const id = meta?.req.draftId;
-      if (id !== undefined && !this.repo.draft(id)) this.trackSync(id, meta!.req.accountId, null);
+      // (The state of an upload is not in the database.)
+      for (const [id, s] of [...this.syncState]) if (!this.repo.draft(id)) this.trackSync(id, s.accountId, null);
       throw e;
     }
   }
@@ -1827,7 +1844,7 @@ export class ComposeService implements DraftsApi {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
     const meta = parseColumn(outboxMeta, row.meta_json);
-    const res = this.toDraft(meta, () => ({ dropped: this.dropRow(row), ...this.draftOf(row, meta) }));
+    const res = this.toDraft(() => ({ dropped: this.dropRow(row), ...this.draftOf(row, meta) }));
     res.dropped();
     res.after();
     this.checks.delete(id);

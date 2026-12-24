@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { listBackups } from '../../src/engine/db/backup';
+import { backupDir, listBackups, noteRemovedAccount, removedAccounts } from '../../src/engine/db/backup';
 import { openDatabase } from '../../src/engine/db/connection';
 import { setDamageListener } from '../../src/engine/db/dbErrors';
 import { MessageRepo } from '../../src/engine/db/repos/messageRepo';
@@ -147,6 +147,44 @@ describe('Housekeeping', () => {
     const b = listBackups(x.dataDir);
     expect(b).toHaveLength(1);
     expect(b[0]!.at).toBe(x.ctx.now());
+    await x.hk.stop();
+  });
+
+  it('a removal that was refused: the account is not noted as removed any more, the others are', async () => {
+    const x = withFile();
+    await x.hk.runDue();
+    const { dataDir } = x.ctx;
+    const note = join(backupDir(dataDir), 'removed-accounts.json');
+    x.hk.accountRemoving('acc-1');
+    expect(removedAccounts(dataDir)).toEqual(['acc-1']);
+    x.hk.accountStays('acc-1');
+    expect(existsSync(note)).toBe(false);
+    noteRemovedAccount(dataDir, 'acc-gone');
+    x.hk.accountRemoving('acc-1');
+    x.hk.accountStays('acc-1');
+    expect(removedAccounts(dataDir)).toEqual(['acc-gone']);
+    // The note cannot be written: it keeps the names it has, and new backups end it.
+    mkdirSync(`${note}.tmp`);
+    x.hk.accountRemoving('acc-2');
+    expect(removedAccounts(dataDir)).toEqual(['acc-gone']);
+    rmSync(`${note}.tmp`, { recursive: true });
+    x.hk.accountRemoving('acc-1');
+    mkdirSync(`${note}.tmp`);
+    x.hk.accountStays('acc-1');
+    expect(removedAccounts(dataDir)).toEqual(['acc-gone', 'acc-1']);
+    x.later(1000);
+    await x.hk.runDue();
+    expect(existsSync(note)).toBe(false);
+    expect(listBackups(dataDir)).toHaveLength(1);
+  });
+
+  it('the app stopped between the note and the removal: at the next start the account is there, so the note is wrong', async () => {
+    const x = withFile();
+    await x.hk.runDue();
+    noteRemovedAccount(x.ctx.dataDir, 'acc-gone');
+    x.hk.accountRemoving('acc-1');
+    x.hk.start();
+    expect(removedAccounts(x.ctx.dataDir)).toEqual(['acc-gone']);
     await x.hk.stop();
   });
 

@@ -63,7 +63,33 @@ export function removedAccounts(dataDir: string): string[] {
 
 export function noteRemovedAccount(dataDir: string, accountId: string): void {
   if (listBackups(dataDir).length === 0) return; // no backup, nothing to replace
-  writeFileSync(removedFile(dataDir), JSON.stringify([...new Set([...removedAccounts(dataDir), accountId])]), { flush: true });
+  writeRemoved(dataDir, [...new Set([...removedAccounts(dataDir), accountId])]);
+}
+
+/** Its removal did not happen: a repair may take it from the backups again. */
+export function forgetRemovedAccount(dataDir: string, accountId: string): void {
+  const all = removedAccounts(dataDir);
+  const rest = all.filter((id) => id !== accountId);
+  if (rest.length === all.length) return;
+  if (rest.length === 0) clearRemovedAccounts(dataDir);
+  else writeRemoved(dataDir, rest);
+}
+
+/** Under another name first: on a full disk the old note stays as it is. */
+function writeRemoved(dataDir: string, ids: string[]): void {
+  const file = removedFile(dataDir);
+  const tmp = `${file}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify(ids), { flush: true });
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // (it is written over the next time)
+    }
+    throw e;
+  }
 }
 
 export function clearRemovedAccounts(dataDir: string): void {

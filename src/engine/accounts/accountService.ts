@@ -422,7 +422,7 @@ export class AccountService {
       });
     } catch (e) {
       // A full disk: nothing was removed, so the account goes on.
-      this.ctx.onAccountRemoved?.(); // (new backups end the note that says it is gone)
+      this.ctx.onAccountStays?.(accountId);
       await this.sessions.restart(accountId, false);
       throw e;
     }

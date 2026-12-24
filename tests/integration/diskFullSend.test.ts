@@ -340,7 +340,7 @@ describe('removing an account', () => {
 
   it('that is refused: the account goes on by itself, and its planned message leaves', async () => {
     let going = 0;
-    h.engine.ctx.onAccountRemoved = () => void going++; // (the backups are made new: the note that it goes is wrong)
+    h.engine.ctx.onAccountStays = () => void going++; // (the note that it goes is wrong)
     const item = await plan(await newMail('Still here'));
     commitFails();
     await expect(call('accounts.remove', { accountId })).rejects.toMatchObject({ appError: { message: DISK_FULL_TEXT } });

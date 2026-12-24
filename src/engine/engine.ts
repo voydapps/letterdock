@@ -216,6 +216,7 @@ export function createEngine(opts: EngineOptions): Engine {
     nativeBinding: opts.nativeBinding,
   });
   ctx.onAccountRemoving = (id) => housekeeping.accountRemoving(id);
+  ctx.onAccountStays = (id) => housekeeping.accountStays(id);
   ctx.onAccountRemoved = () => housekeeping.accountRemoved();
   const jobs = new Jobs(ctx);
   const selection = new SelectionService(ctx, actions, search, jobs);

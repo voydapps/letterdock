@@ -3,6 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
+import { DISK_FULL_TEXT } from '../../src/shared/errors';
+import { backupNow, noteRemovedAccount, removedAccounts } from '../../src/engine/db/backup';
+import { Housekeeping } from '../../src/engine/housekeeping';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 
@@ -44,4 +47,24 @@ it('new mail cannot be saved: the user is told, mail that is here still opens, a
   room();
   await waitFor('all here', () => h.inboxMessages(acc.id).length === 4, 10_000);
   await waitFor('announced', () => h.eventsOfType('notify:newMail').length > 0);
+});
+
+it('an account cannot be removed: its backups count as good again', async () => {
+  dir = mkdtempSync(join(tmpdir(), 'ld-full-'));
+  server = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'One', text: 'Hello' }) }] });
+  h = await createHarness(server, { dbFile: join(dir, 'mail.db'), dataDir: dir });
+  const acc = await h.addAccount();
+  await waitForInboxCursors(h, [acc.id]);
+  const { ctx } = h.engine;
+  const hk = new Housekeeping(ctx, { dbFile: join(dir, 'mail.db') }); // (the harness opens the database itself: no backups)
+  ctx.onAccountRemoving = (id) => hk.accountRemoving(id);
+  ctx.onAccountStays = (id) => hk.accountStays(id);
+  backupNow(ctx.db, { dataDir: dir, now: Date.now() });
+  noteRemovedAccount(dir, 'acc-gone');
+  const room = fillDisk();
+  await expect(h.engine.handle('accounts.remove', { accountId: acc.id })).rejects.toMatchObject({ appError: { message: DISK_FULL_TEXT } });
+  expect(removedAccounts(dir)).toEqual(['acc-gone']);
+  room();
+  await h.engine.handle('accounts.remove', { accountId: acc.id });
+  expect(removedAccounts(dir)).toEqual(['acc-gone', acc.id]);
 });

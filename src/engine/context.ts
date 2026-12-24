@@ -367,6 +367,8 @@ export interface EngineContext {
   gapPauseMs?: number;
   /** An account is about to be removed (written down first: older backups still hold its data). */
   onAccountRemoving?: (accountId: string) => void;
+  /** ... and that did not happen (a full disk). */
+  onAccountStays?: (accountId: string) => void;
   /** An account was removed: older backups that still hold its data are replaced. */
   onAccountRemoved?: () => void;
   /** Pause of an account after a server rate-limit answer. Default 10 minutes. */

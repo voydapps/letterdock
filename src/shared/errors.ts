@@ -52,10 +52,6 @@ export class AppException extends Error {
   }
 }
 
-export function notImplemented(what: string): AppException {
-  return new AppException('UNSUPPORTED', `${what} is not implemented yet.`);
-}
-
 export function isAppError(value: unknown): value is AppError {
   return (
     typeof value === 'object' &&

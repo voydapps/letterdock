@@ -404,7 +404,13 @@ export class SendersService implements SendersApi, ChangeWatcher {
   }
 
   run(req: CleanupRunReq): { started: true } {
-    void this.jobs.start(req.jobId, (ctl) => this.runJob(req, ctl));
+    const turn = this.actions.turns.take(req.accountIds ?? null);
+    try {
+      void this.jobs.start(req.jobId, (ctl) => this.runJob(req, ctl)).finally(() => turn.end());
+    } catch (e) {
+      turn.end();
+      throw e;
+    }
     return { started: true };
   }
 
@@ -576,7 +582,9 @@ export class SendersService implements SendersApi, ChangeWatcher {
       },
       progress: () => undefined,
     };
-    const end = await this.runJob({ addresses: [address], accountIds: [accountId], includeProtected: true }, ctl, out);
+    const end = await this.actions.turns.during([accountId], () =>
+      this.runJob({ addresses: [address], accountIds: [accountId], includeProtected: true }, ctl, out),
+    );
     if (end.error && out.succeeded.length + out.failed.length === 0) {
       throw new AppException(end.error.code, end.error.message, end.error);
     }

@@ -215,7 +215,7 @@ export class RulesService implements RulesApi {
     const size = this.ctx.rulesBatchSize ?? DEFAULT_BATCH;
     for (let i = 0; i < eligible.length; i += size) {
       const batch = eligible.slice(i, i + size);
-      const out = await this.process(batch, prepared, 'auto');
+      const out = await this.actions.turns.during(batch.map((r) => r.account_id), () => this.process(batch, prepared, 'auto'));
       this.recordGroups(out.items, false);
     }
   }
@@ -708,6 +708,10 @@ export class RulesService implements RulesApi {
 
   /** Reverse the entry: move back, mark unread, unflag. Messages that changed since are left alone. */
   async undoActivity(id: number): Promise<{ restored: number }> {
+    return this.actions.turns.during(null, () => this.takeBack(id));
+  }
+
+  private async takeBack(id: number): Promise<{ restored: number }> {
     const a = this.repo.activityRow(id);
     if (!a) throw new AppException('NOT_FOUND', 'That entry is no longer there.');
     if (a.kind !== 'change') throw new AppException('INVALID_INPUT', 'There is nothing to undo here.');
@@ -802,7 +806,7 @@ export class RulesService implements RulesApi {
     const folders = this.folderRowsFor(accountScope, req.folderId);
     const run = { cancelled: false };
     this.runs.set(req.runId, run);
-    void this.runJob(req, folders, run).finally(() => this.runs.delete(req.runId));
+    void this.actions.turns.during(folders.map((f) => f.account_id), () => this.runJob(req, folders, run)).finally(() => this.runs.delete(req.runId));
     return { runId: req.runId };
   }
 

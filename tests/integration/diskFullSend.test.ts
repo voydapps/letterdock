@@ -208,6 +208,114 @@ describe('Send later', () => {
   });
 });
 
+describe('a planned message that went to the server when nothing can be committed any more', () => {
+  const active = () => (h.engine.scheduled as unknown as { active: Set<number> }).active;
+  const outbox = () => call<OutboxItem[]>('outbox.list');
+  const later = () => new Promise((r) => setTimeout(r, 150));
+  beforeEach(() => h.engine.scheduled.start());
+  afterEach(() => h.engine.scheduled.stop());
+
+  /** Longer than 5 minutes on its way: the schedule looks whether an old version left it behind. */
+  async function longAfter(): Promise<void> {
+    h.engine.ctx.db.prepare('UPDATE scheduled_send SET sending_since = sending_since - 3600000').run();
+    await h.engine.scheduled.recheck();
+  }
+
+  it.each(['sent', 'not confirmed', 'failed', 'damaged'])('%s: the plan and its file stay until that is written down, and nothing is sent twice', async (how) => {
+    Object.assign(h.engine.ctx, { outboxRetryMs: 40, sentCheckDelaysMs: [], sendRetryDelaysMs: [] });
+    const failed = () => h.eventsOfType('scheduled:failed').length;
+    const item = await plan(await newMail('Commit'));
+    const [file] = await files('scheduled');
+    if (how === 'not confirmed') smtp.nextData('acceptThenDrop');
+    const { compose } = h.engine;
+    if (how === 'damaged' || how === 'failed') {
+      // Between the Outbox row and the first try.
+      const dropped = compose as unknown as { schedule(id: number, at: number): void };
+      const schedule = dropped.schedule.bind(compose);
+      dropped.schedule = (id, at) => {
+        dropped.schedule = schedule;
+        const { db } = h.engine.ctx;
+        if (how === 'damaged') db.prepare("UPDATE outbox SET meta_json = json_object('scheduledId', ?) WHERE id = ?").run(item.id, id);
+        else db.prepare("UPDATE outbox SET raw_path = 'gone.eml' WHERE id = ?").run(id);
+        commitFails();
+        schedule(id, at);
+      };
+    } else {
+      h.engine.ctx.sendCheckpoint = (p) => {
+        if (p !== (how === 'sent' ? 'accepted' : 'handedOver')) return;
+        h.engine.ctx.sendCheckpoint = undefined;
+        commitFails();
+      };
+    }
+    await call('scheduled.sendNow', { id: item.id });
+    await waitFor('full', () => back !== null);
+    await later();
+    await longAfter();
+    await later();
+    expect({ files: await files('scheduled'), active: active().has(item.id), plan: (await planned()).map((p) => p.status), failed: failed() }).toEqual({
+      files: [file],
+      active: true,
+      plan: ['sending'],
+      failed: 0,
+    });
+    room();
+    await waitFor('the plan is over', async () => (await planned()).length === 0);
+    await waitFor('no file', async () => (await files('scheduled')).length === 0);
+    expect(active().size).toBe(0);
+    if (how === 'sent') await waitFor('done', async () => (await outbox()).length === 0);
+    else expect((await outbox()).map((o) => [o.state, o.maybeSent ?? false])).toEqual([['failed', how === 'not confirmed']]);
+    expect(failed()).toBe(how === 'failed' || how === 'damaged' ? 1 : 0);
+    expect(smtp.mails).toHaveLength(how === 'sent' || how === 'not confirmed' ? 1 : 0);
+  });
+
+  it('one that a version before 0.7 may have sent, stopped at any write: it never waits in the Outbox to be sent', async () => {
+    Object.assign(h.engine.ctx, { sentCheckDelaysMs: [] });
+    const item = await plan(await newMail('Old'));
+    const { db } = h.engine.ctx;
+    db.prepare("UPDATE scheduled_send SET status = 'sending', sending_since = 1").run();
+    let steps = 0;
+    for (let from = 1; ; from++) {
+      const seen = fullFrom(from);
+      await h.engine.scheduled.recheck();
+      room();
+      const now = await outbox();
+      expect({ from, waits: now.filter((o) => o.maybeSent !== true) }).toEqual({ from, waits: [] });
+      if (now.length === 1) break;
+      expect(seen.count).toBeGreaterThanOrEqual(from);
+      expect((await planned()).map((p) => p.id)).toEqual([item.id]);
+      db.prepare("UPDATE scheduled_send SET status = 'sending', sending_since = 1").run();
+      steps++;
+    }
+    expect(steps).toBeGreaterThan(2);
+    await later();
+    expect(smtp.mails).toHaveLength(0);
+  });
+
+  it('a draft that was sent: it stays a draft until that is written down, and its copy on the server too', async () => {
+    Object.assign(h.engine.ctx, { outboxRetryMs: 40 });
+    const removed = () => h.eventsOfType('messages:changed').flatMap((e) => e.removed);
+    const mail = await newMail('Draft');
+    await call('compose.saveDraft', mail);
+    await waitFor('uploaded', () => onServer() === 1);
+    await h.engine.compose.drain();
+    const [row] = h.folderMessages(h.folderByRole(accountId, 'drafts').id);
+    h.engine.ctx.sendCheckpoint = (p) => void (p === 'accepted' && commitFails());
+    await call('compose.send', mail);
+    await waitFor('full', () => back !== null);
+    await later();
+    expect([onServer(), h.folderMessages(h.folderByRole(accountId, 'drafts').id).length]).toEqual([1, 1]);
+    await new Promise((r) => setTimeout(r, 300)); // (events are collected for a moment)
+    expect(removed()).not.toContain(row!.id);
+    expect(await call<unknown[]>('contacts.suggest', { query: 'x@example', limit: 5 })).toEqual([]);
+    h.engine.ctx.sendCheckpoint = undefined;
+    room();
+    await waitFor('done', async () => onServer() === 0 && (await outbox()).length === 0);
+    expect(h.folderMessages(h.folderByRole(accountId, 'drafts').id)).toHaveLength(0);
+    await waitFor('told', () => removed().includes(row!.id));
+    expect(smtp.mails).toHaveLength(1);
+  });
+});
+
 describe('the upload of a draft', () => {
   it('stopped at any write: it is tried again when there is room, and the server has one copy of the newest text', async () => {
     const mail = await newMail('Draft');

@@ -229,13 +229,14 @@ export interface SchedulerApi {
   /**
    * A message that came from a scheduled send is finished for the schedule: 'sent', 'failed' for good, or
    * 'unclear' (it may have been sent). The last two wait in the Outbox for the user.
+   * Runs in the transaction of the Outbox. Returns what to do when that is committed.
    */
   onOutboxFinished(
     outboxId: number,
     scheduledId: number | undefined,
     result: 'sent' | 'failed' | 'unclear',
     error?: AppError,
-  ): void;
+  ): () => void;
   /**
    * The user cancelled a scheduled message's Outbox row ("Undo send" / remove): the schedule is over,
    * the message becomes a normal draft again. Returns that draft's id.

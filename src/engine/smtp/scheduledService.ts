@@ -129,11 +129,13 @@ export class ScheduledService implements SchedulerApi {
     scheduledId: number | undefined,
     result: 'sent' | 'failed' | 'unclear',
     error?: AppError,
-  ): void {
+  ): () => void {
     const row = scheduledId !== undefined ? this.repo.get(scheduledId) : this.repo.byOutbox(outboxId);
-    if (!row) return;
-    this.finish(row.id);
-    if (result === 'failed') {
+    if (!row) return () => undefined;
+    const after = this.finishInDb(row);
+    return () => {
+      after();
+      if (result !== 'failed') return;
       this.ctx.hub.emit({
         type: 'scheduled:failed',
         accountId: row.account_id,
@@ -141,7 +143,7 @@ export class ScheduledService implements SchedulerApi {
         outboxId,
         error: error ?? toAppError(new AppException('INTERNAL', 'Could not send the message.')),
       });
-    }
+    };
   }
 
   /** Runs in the transaction of the Outbox. `after`: to do when that is committed. */

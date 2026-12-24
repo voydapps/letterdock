@@ -144,6 +144,16 @@ describe('repair', () => {
     expect(n(again, "SELECT seq AS n FROM sqlite_sequence WHERE name = 'outbox'")).toBe(9);
   });
 
+  it('the password of a removed account is still to be deleted after a repair', () => {
+    const dir = tempDir();
+    seed(dir);
+    const db0 = mail(dir).db;
+    db0.prepare("INSERT INTO kv VALUES ('secret.gone:acc-9', '1')").run();
+    db0.close();
+    const { db } = mail(dir, { recovery: 'repair' });
+    expect(n(db, "SELECT COUNT(*) AS n FROM kv WHERE k = 'secret.gone:acc-9'")).toBe(1);
+  });
+
   it('damage in the message table itself: the readable part and the backup are joined', () => {
     const dir = tempDir();
     const ids = seed(dir);

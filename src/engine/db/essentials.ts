@@ -11,6 +11,8 @@ import type { Db } from './connection';
 const NOT_COPIED = new Set(['message', 'body', 'attachment', 'thread_mid', 'kv', 'pending_op']);
 /** Markers that must travel with their data (the ids: see ids.ts). The others describe mail that is not copied. */
 const KEPT_KV = ['contacts.backfill', 'last_message_id', 'last_folder_id'];
+/** `secret.gone:<account>`: a password that is still to be deleted. */
+const SECRETS = "k >= 'secret.gone:' AND k < 'secret.gone;'";
 /** Waiting changes that can be repeated safely. Permanent deletes are left out: the user can do them again. */
 const KEPT_OPS = ['flag', 'move', 'replied', 'folderCreate', 'folderRename'];
 
@@ -240,7 +242,7 @@ export function* copySteps(src: Db, dst: Db, opts: CopyOptions): Generator<void,
   }
   if (wanted('kv') && from.has('kv')) {
     const marks = KEPT_KV.map(() => '?').join(',');
-    if (!copyRows(src, dst, 'kv', infoOf(src, 'kv', from.get('kv')!), `WHERE k IN (${marks})`, KEPT_KV)) damaged.add('kv');
+    if (!copyRows(src, dst, 'kv', infoOf(src, 'kv', from.get('kv')!), `WHERE k IN (${marks}) OR (${SECRETS})`, KEPT_KV)) damaged.add('kv');
   }
   if (opts.pendingOps && wanted('pending_op') && from.has('pending_op')) {
     const marks = KEPT_OPS.map(() => '?').join(',');

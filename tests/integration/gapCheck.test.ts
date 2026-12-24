@@ -334,6 +334,7 @@ it.each(['offline', 'the line drops while it is read'])('Undo of a move that kno
     const state = online ? 'online' : 'offline';
     await waitFor(state, () => h.engine.sessions.statuses()[0]?.state === state);
   };
+  await call('pin.set', { messageIds: [row('Two')!.id], pinned: true });
   await net(false);
   const { undoToken } = await call<ApplyActionRes>('messages.apply', {
     messageIds: [row('Two')!.id],
@@ -354,7 +355,7 @@ it.each(['offline', 'the line drops while it is read'])('Undo of a move that kno
       imap!.dropConnections();
     }) as never);
     await net(true);
-    await quiet();
+    await waitFor('the move was refused and rests', () => op!.attempts > 0 && !op!.inFlight);
     op!.p = { ...op!.p, srcUv: op!.p.srcUv! - 1 };
     breaks = true;
   }
@@ -370,5 +371,5 @@ it.each(['offline', 'the line drops while it is read'])('Undo of a move that kno
     await h.engine.sessions.get(acc).syncFolderById(inbox()).catch(() => undefined);
     return subjects().length === 3;
   });
-  expect([subjects(), h.engine.actions.count(acc)]).toEqual([['One', 'Three', 'Two'], 0]);
+  expect([subjects(), h.engine.actions.count(acc), row('Two')!.pinned_at !== null]).toEqual([['One', 'Three', 'Two'], 0, true]);
 });

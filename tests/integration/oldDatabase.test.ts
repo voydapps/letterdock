@@ -68,7 +68,7 @@ async function lists(acc: string) {
     db.prepare(`SELECT count(*) FROM message WHERE folder_id = ? AND flag_deleted = 0 AND snoozed_until IS NULL ${more}`).pluck().get(id) as number;
   const mine = perFolder.filter((f) => folders.row(f.folderId)?.account_id === acc);
   expect(mine.length).toBeGreaterThanOrEqual(4);
-  expect(mine.map((f) => [f.folderId, f.unread])).toEqual(mine.map((f) => [f.folderId, count(f.folderId, 'AND flag_seen = 0')]));
+  expect(mine.map((f) => [f.folderId, f.unread, f.total])).toEqual(mine.map((f) => [f.folderId, count(f.folderId, 'AND flag_seen = 0'), count(f.folderId)]));
   const inbox = h!.folderByPath(acc, 'INBOX').id;
   expect(unifiedInboxUnread).toBe(count(inbox, 'AND flag_seen = 0'));
   return {

@@ -72,3 +72,23 @@ for (const [name, change] of Object.entries(CHANGES)) {
     await waitFor('the same as on the server', () => JSON.stringify(b.here().sort()) === JSON.stringify(b.onServer().sort()));
   });
 }
+
+it('while a change waits it does not say that this was all: the rest comes later', async () => {
+  const b = await boot();
+  server.deliver('INBOX', mail('copied', 500)); // an old mail with a new number
+  const inbox = h.engine.ctx.folders.rowsForAccount(h.engine.sessions.statuses()[0]!.accountId).find((f) => f.role === 'inbox')!.id;
+  await h.engine.sessions.get(h.engine.sessions.statuses()[0]!.accountId).syncFolderById(inbox);
+  h.engine.ctx.db.prepare("DELETE FROM message WHERE subject = 'copied'").run(); // (left out, as by a first sync)
+  const ops = h.engine.ctx.pendingOps!;
+  const real = ops.count.bind(ops);
+  ops.count = () => 1;
+  let last = { fetched: 0, reachedStart: false };
+  for (let i = 0; i < 5; i++) last = await b.page();
+  expect(b.here()).toHaveLength(651);
+  expect(last).toEqual({ fetched: 0, reachedStart: false });
+  expect(h.engine.ctx.folders.syncState(inbox)!.historyComplete).toBe(false);
+  ops.count = real;
+  expect(await b.page()).toEqual({ fetched: 1, reachedStart: true });
+  expect(b.here().sort()).toEqual(b.onServer().sort());
+  expect(h.engine.ctx.folders.syncState(inbox)!.historyComplete).toBe(true);
+});

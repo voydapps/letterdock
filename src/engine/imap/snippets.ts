@@ -8,6 +8,7 @@ import type { FolderRow } from '../db/repos/folderRepo';
 import { looksLikeMarkup, makeSnippet } from '../messages/bodyUtils';
 import { pickSnippetPart, type FetchedLike, type SnippetPart } from './parse';
 import { toSequenceSet } from './syncDiff';
+import { stillConnected } from './syncFolder';
 
 const PEEK_BYTES = 3072;
 /**
@@ -73,6 +74,7 @@ async function peekGroup(
       { uid: true, bodyParts: [{ key, start: 0, maxLength }] },
       { uid: true },
     )) as unknown as { uid: number; bodyParts?: Map<string, Buffer> }[];
+    stillConnected(client);
     const again: number[] = [];
     for (const r of rows) {
       const buf = r.bodyParts?.get(key.toLowerCase()) ?? r.bodyParts?.get(key);
@@ -177,6 +179,7 @@ export async function backfillSnippetBatch(
     { uid: true, bodyStructure: true },
     { uid: true },
   )) as unknown as FetchedLike[];
+  stillConnected(client);
   const stats = { failed: false };
   const filled = await fillSnippets(ctx, client, rows, idByUid, stats);
   const tried = stats.failed ? filled : todo.map((t) => t.id);

@@ -534,7 +534,8 @@ describe('prefetch: mail that changes while it downloads', () => {
     server.resetMailbox('INBOX', [mk('New X', { ageMs: 1 * HOUR }), mk('New Y', { ageMs: 2 * HOUR })]);
     held.release();
     await settle(500);
-    expect(cachedSubjects(h)).toEqual([]); // nothing from the wrong mailbox
+    // Nothing from the wrong mailbox. (The app noticed it, so it may have read the folder again already.)
+    expect(cachedSubjects(h).filter((s) => s.startsWith('Old'))).toEqual([]);
     const inbox = h.folderByRole(acc.id, 'inbox');
     await h.engine.sessions.get(acc.id).syncFolderById(inbox.id);
     await waitFor('rows rebuilt', () => h!.inboxMessages(acc.id).some((m) => m.subject === 'New X'));

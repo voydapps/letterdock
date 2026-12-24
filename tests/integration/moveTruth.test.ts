@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { notBackNow } from '../../src/engine/messages/actionService';
 import { Resting } from '../../src/engine/messages/heldOps';
-import type { AppEvent, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
-import { createHarness, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
+import type { AppEvent, ApplyActionRes, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
+import { createHarness, reuseIds, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
 
 const NEWS = 'news@shop.example';
@@ -115,6 +115,8 @@ describe('a folder that is deleted while moves out of it wait', () => {
     expect(conflicts()).toEqual([['delete', 'Projects']]);
     await waitFor('the folder is back', () => here('Projects').length === 2);
     expect(here('Archive')).toEqual([]);
+    // (Its row is gone with the folder; the notice has its subject all the same.)
+    expect(h!.eventsOfType('action:failed').map((e) => e.messageIds.map((id) => e.subjects?.[id]))).toEqual([['One']]);
     rowsAreTrue('Projects');
   });
 
@@ -1381,6 +1383,7 @@ describe('Empty Trash next to moves that are not over', () => {
     const box = server!.mailbox('Trash');
     [...server!.raw.connections][0]!.expungeSpecificMessages(box, () => true);
     await sync('Trash');
+    reuseIds(h!);
     server!.deliver('Trash', mail('New'));
     await sync('Trash');
     expect(idOf('Trash', 'New')).toBe(id);
@@ -2691,4 +2694,138 @@ describe('a server that gives a folder a new UIDVALIDITY every time it is opened
       });
     });
   }
+});
+
+describe('what the server did and did not say, and what the user takes back then', () => {
+  it('a star was set and the answer was lost; it is taken away again before the next try', async () => {
+    await boot({ inbox: [mail('One')] });
+    server!.loseAnswers(['UID STORE']);
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: true });
+    await waitFor('the server has it', () => flagsOn('INBOX', 'One').includes('\\Flagged'));
+    await offline();
+    await act([idOf('INBOX', 'One')], { type: 'flag', flagged: false });
+    await online();
+    await sent();
+    expect(flagsOn('INBOX', 'One')).not.toContain('\\Flagged');
+    await sync('INBOX');
+    expect(rows('INBOX').map((m) => m.flagged)).toEqual([false]);
+  });
+
+  it('a star on a mail that was moved and is back: its folder is read anew before the star is sent', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    await offline();
+    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Projects') });
+    await act([idOf('Projects', 'One')], { type: 'flag', flagged: true });
+    await undo(undoToken);
+    const seeds = server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw), flags: [] }));
+    server!.resetMailbox('INBOX', seeds.reverse());
+    server!.rejectNext(['UID STORE'], { code: 'INUSE', times: 2 });
+    await online();
+    await sync('INBOX');
+    await sent();
+    expect(flagsOn('INBOX', 'One')).toContain('\\Flagged');
+    await sync('INBOX');
+    expect(rows('INBOX').filter((m) => m.flagged).map((m) => m.subject)).toEqual(['One']);
+    rowsAreTrue('INBOX');
+  });
+
+  const live = (path: string) => server!.mailbox(path).messages.filter((m) => ![...m.flags].includes('\\Deleted')).map((m) => subjectOf(m.raw));
+
+  it('without MOVE: "not now" to the second half, and then Undo: the mail is not marked as deleted', async () => {
+    await boot({ inbox: [mail('One')], plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.rejectNext(['UID EXPUNGE', 'EXPUNGE'], { code: 'INUSE', times: 1 });
+    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Projects') });
+    await waitFor('refused', () => h!.engine.actions.queue.forAccount(acc)[0]?.attempts === 1);
+    expect(live('INBOX')).toEqual(['One']);
+    await undo(undoToken);
+    await sent();
+    for (const p of ['INBOX', 'Projects']) await sync(p);
+    expect(here('INBOX')).toEqual(['One']);
+    expect(live('INBOX')).toEqual(['One']);
+  });
+
+  it('without MOVE: the copy was made before, the line breaks in the middle of the second half, and then Undo', async () => {
+    await boot({ inbox: [mail('One')], plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    server!.rejectCommands(['UID STORE'], 'No.');
+    await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Projects') });
+    await sent();
+    server!.allowCommands();
+    expect([on('INBOX'), on('Projects')]).toEqual([['One'], ['One']]);
+    server!.dropOnCommands(['UID EXPUNGE', 'EXPUNGE']);
+    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Projects') });
+    await waitFor('marked', () => live('INBOX').length === 0);
+    await offline();
+    server!.allowCommands();
+    await undo(undoToken);
+    await online();
+    await sent();
+    for (const p of ['INBOX', 'Projects']) await sync(p);
+    expect(live('INBOX')).toEqual(['One']);
+    expect([here('INBOX'), here('Projects')]).toEqual([on('INBOX'), on('Projects')]);
+  });
+
+  it('Undo in a folder that has new numbers, and Delete right after it: the mail goes to Trash', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')] });
+    const id = idOf('INBOX', 'One');
+    await offline();
+    const { undoToken } = await act([id], { type: 'move', destFolderId: folder('Projects') });
+    server!.resetMailbox('INBOX', server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw), flags: [] })).reverse());
+    server!.rejectNext(['UID MOVE'], { code: 'INUSE', times: 1e6 });
+    const hold = server!.holdCommands(['UID SEARCH'], () => h!.engine.ctx.folders.syncState(folder('INBOX'))!.uidnext === null);
+    await online();
+    await waitFor('the folder is being read again', () => hold.held() > 0);
+    await undo(undoToken);
+    expect(h!.engine.ctx.messages.row(id)).toBeNull(); // (its mail is read again)
+    const click = call<ApplyActionRes>('messages.apply', { messageIds: [id], action: { type: 'delete' } });
+    await new Promise((r) => setTimeout(r, 50));
+    server!.allowCommands();
+    hold.release();
+    const res = await click;
+    expect(res).toMatchObject({ succeeded: [id], failed: [], undoCount: 1 });
+    await sent();
+    expect([on('INBOX'), on('Trash')]).toEqual([['Two'], ['One']]);
+    await undo(res.undoToken);
+    await sent();
+    expect(on('INBOX')).toEqual(['One', 'Two']);
+  });
+
+  it('without MOVE, the first one stays behind marked as deleted, and the folder has new numbers: Undo brings the pin back', async () => {
+    await boot({ inbox: [mail('One')], plugins: DEFAULT_PLUGINS.filter((p) => p !== 'MOVE') });
+    const id = idOf('INBOX', 'One');
+    await call('pin.set', { messageIds: [id], pinned: true });
+    server!.rejectNext(['UID EXPUNGE'], { code: 'NOPERM', times: 1e6 });
+    const { undoToken } = await act([id], { type: 'move', destFolderId: folder('Projects') });
+    await sent();
+    server!.resetMailbox('INBOX', server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw), flags: [...m.flags] })));
+    await undo(undoToken);
+    server!.allowCommands();
+    await sent();
+    await sync('INBOX');
+    const shown = () => h!.engine.ctx.db.prepare('SELECT pinned_at IS NOT NULL FROM message WHERE folder_id = ? AND flag_deleted = 0').pluck().all(folder('INBOX'));
+    await waitFor('it is here', () => shown().length === 1);
+    expect(shown()).toEqual([1]);
+  });
+
+  // (Not a real full disk: writing about a waiting change fails as it does then.)
+  it.each([['a move', { type: 'delete' }], ['a star', { type: 'flag', flagged: true }]])('the disk is full when %s is sent: it goes on by itself when there is space again', async (_what, action) => {
+    await boot({ inbox: [mail('One')] }, { actionPauseScale: 0.002 });
+    const { db } = h!.engine.ctx;
+    let full = true;
+    let asked = 0;
+    db.function('disk_is_full', () => {
+      asked++;
+      if (full) throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+      return 0;
+    });
+    db.exec('CREATE TEMP TRIGGER no_space_1 BEFORE UPDATE ON main.pending_op BEGIN SELECT disk_is_full(); END');
+    db.exec('CREATE TEMP TRIGGER no_space_2 BEFORE DELETE ON main.pending_op BEGIN SELECT disk_is_full(); END');
+    await act([idOf('INBOX', 'One')], action);
+    await waitFor('more tries than an unknown error gets', () => asked > 14);
+    expect([count(), h!.eventsOfType('action:failed')]).toEqual([1, []]);
+    full = false;
+    await waitFor('sent', () => count() === 0);
+    if (action.type === 'delete') expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
+    else expect(flagsOn('INBOX', 'One')).toContain('\\Flagged');
+    expect(h!.eventsOfType('action:failed')).toEqual([]);
+  });
 });

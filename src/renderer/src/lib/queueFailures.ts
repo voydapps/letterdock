@@ -78,7 +78,7 @@ async function flush(): Promise<void> {
     const lines = list.flatMap((f) =>
       (f.messageIds.length > 0 ? f.messageIds : [-1]).map((id) => ({
         kind: f.kind,
-        subject: subjects.get(id) ?? 'a message',
+        subject: f.subjects?.[id] ?? subjects.get(id) ?? 'a message',
         reason: f.error.message,
         copyIn: f.copyIn,
       })),

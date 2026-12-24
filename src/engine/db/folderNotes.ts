@@ -1,7 +1,7 @@
 // Notes about one folder in the table kv: `<name>:<folder id>`, or `<name>:<folder id>:<more>`.
 import type { Db } from './connection';
 
-const NAMES = ['bad_mail:sync', 'bad_mail:first', 'bad_mail:new', 'bad_mail:older', 'bad_mail:widen', 'bad_mail:rows', 'bad_mail:gap', 'new_mail', 'gap_check', 'rows_checked', 'thrid_done', 'copied', 'marks_wait'];
+const NAMES = ['bad_mail:sync', 'bad_mail:first', 'bad_mail:new', 'bad_mail:older', 'bad_mail:widen', 'bad_mail:rows', 'bad_mail:gap', 'new_mail', 'gap_check', 'rows_checked', 'wrong_row', 'thrid_done', 'copied', 'marks_wait'];
 
 /** `marks_wait_at:<account id>:<path on the server>`: of a folder that was not here when it was written. */
 export const MARKS_AT = 'marks_wait_at:';

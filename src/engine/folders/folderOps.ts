@@ -16,15 +16,18 @@
 //   - A new op is merged into the newest waiting folder op only (so order never changes).
 import type { ImapFlow, SearchObject } from 'imapflow';
 import type { AppError, FolderId, FolderRole, MessageId } from '../../shared/ipc';
-import { AppException, toAppError } from '../../shared/errors';
+import { AppException } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { moveNotesAt } from '../db/folderNotes';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
 import { hasUnknown, knownMail } from '../imap/gapCheck';
+import { deleteOrLeave, lookAt } from '../imap/moveMails';
 import type { SessionManager } from '../imap/sessionManager';
+import { mailId } from '../messages/identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
 import {
   pathBefore,
+  reasonOf,
   shouldKeep,
   type FolderCreateOp,
   type FolderDeleteOp,
@@ -91,6 +94,9 @@ const parentPath = (path: string, delimiter: string | null): string | null => {
   const i = path.lastIndexOf(delimiter);
   return i > 0 ? path.slice(0, i) : null;
 };
+
+/** Empty was pressed for other mail than the server has there now. */
+const folderChanged = () => new AppException('SERVER_REJECTED', 'The folder changed on the server. Look at it, then empty it again.');
 
 /** Why a folder was not deleted on the server although the user asked for it. */
 const NOT_EMPTY = { code: 'SERVER_REJECTED' as const, details: 'folder not empty' };
@@ -433,12 +439,13 @@ export class FolderOps {
       limit: 1,
     }).total ?? 0;
     const visible = Math.max(0, total - (inside.length - all.length));
+    const were = this.stillHidden(row.id, all);
     this.ctx.db.transaction(() => {
       this.ctx.messages.setFlagColumn(all, 'flag_deleted', true);
       const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
       // (Is one of them not here yet, only on the server? Then only what was hidden is deleted.)
       const known = [...keep].every((id) => this.ctx.messages.row(id)?.folder_id === row.id);
-      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next: known ? next : null });
+      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next: known ? next : null, ...(were.length > 0 ? { were } : {}) });
     })();
     this.ctx.folders.recomputeCounts(row.id);
     this.ctx.hub.changed({ folderIds: [row.id], removed: all });
@@ -507,7 +514,7 @@ export class FolderOps {
           return await this.execEmpty(accountId, op);
       }
     } catch (e) {
-      const err = toAppError(e);
+      const err = reasonOf(e);
       // (imapflow throws when a folder command is refused, also for a passing reason.)
       const notNow = err.code === 'SERVER_REJECTED' ? isNotNow(err.details ?? '', this.namesIn(op)) : null;
       const waits = notNow === 'code' || (notNow === 'words' && this.mayWait(op));
@@ -669,7 +676,8 @@ export class FolderOps {
         this.finish(op);
         const row = this.ctx.folders.row(op.p.folderId);
         if (row) {
-          const ids = this.stillHidden(row.id, op.p.ids);
+          const were = new Set(op.p.were);
+          const ids = this.stillHidden(row.id, op.p.ids).filter((id) => !were.has(id));
           this.ctx.messages.setFlagColumn(ids, 'flag_deleted', false);
           this.ctx.folders.recomputeCounts(row.id);
           this.ctx.hub.changed({ folderIds: [row.id], added: ids });
@@ -892,25 +900,40 @@ export class FolderOps {
         const { next } = op.p;
         const uv = op.p.uv ?? this.ctx.folders.syncState(row.id)?.uidvalidity ?? null;
         if (uv !== null && Number(mb.uidValidity) !== uv) {
-          throw new AppException('SERVER_REJECTED', 'The folder changed on the server. Look at it, then empty it again.');
+          throw folderChanged();
         }
         const all = await c.search({ all: true }, { uid: true });
         this.host.requireOk(c, all, 'request');
+        // Mail that he took out, and the server has it here until that move runs, stays. Its number is not known: then
+        // nobody can tell it from old mail, and only what was hidden goes.
+        const outgoing = (): { known: boolean; waits: Set<number> } => {
+          const out = { known: next != null, waits: new Set<number>() };
+          for (const { p } of this.queue.moveOps()) {
+            if (p.srcPath !== undefined || p.srcFolderId !== row.id) continue;
+            if (p.origUid === null || p.srcUv !== Number(mb.uidValidity)) out.known = false;
+            else out.waits.add(p.origUid);
+          }
+          return out;
+        };
+        // The number decides what goes and what stays, so it must be the one of that mail. (Below `next` all goes that is
+        // not shown, whatever mail it is.)
+        const mustBe = this.ctx.messages
+          .serverRows(row.id)
+          .filter((r) => (r.flag_deleted === 0 ? next != null && r.uid < next : next == null || r.uid >= next || !outgoing().known));
+        const { other } = await lookAt(c, mustBe.map((r) => ({ ...mailId(r), uid: r.uid })));
+        if (other.size > 0) {
+          this.sessions.get(accountId).repairFolder(row.id, [...other].map((m) => m.uid));
+          throw folderChanged();
+        }
         const hidden = new Set(this.stillHidden(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid));
         // Neither does mail go that is shown here: the user took it out before, and the server refused that move.
         const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0).map((r) => r.uid));
-        // Nor mail that he took out, and the server has it here until that move runs. Its number is not known: then
-        // nobody can tell it from old mail, and only what was hidden goes.
-        const waits = new Set<number>();
-        let known = next != null;
-        for (const { p } of this.queue.moveOps()) {
-          if (p.srcPath !== undefined || p.srcFolderId !== row.id) continue;
-          if (p.origUid === null || p.srcUv !== Number(mb.uidValidity)) known = false;
-          else waits.add(p.origUid);
-        }
+        const { known, waits } = outgoing();
         // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
         const uids = (all || []).filter((u) => !waits.has(u) && (hidden.has(u) || (known && u < next! && !shown.has(u))));
-        for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
+        for (const part of chunk(uids, 5000)) {
+          await deleteOrLeave(c, part, async () => this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete'));
+        }
         return true;
       }),
     );

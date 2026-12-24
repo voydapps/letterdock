@@ -9,7 +9,7 @@ import { COPY_HEADER, copyWords, fetchedToHeader, flagsToSet, type FetchedLike, 
 import { fetchEach, fetchWary, isRefusal, Tries } from './badMail';
 import { noteGaps, wantMail } from './gapCheck';
 import { dropWaits, dueWaits, MAX_WAITS, noteArrived, noteWaits, stuckFor } from './newMail';
-import { checkStoredRows, joinTwins, syncedRange } from './rowCheck';
+import { checkStoredRows, joinTwins, repairRows, syncedRange } from './rowCheck';
 import {
   checkUidValidity,
   chunk,
@@ -185,6 +185,7 @@ export async function syncFolder(
   } else if (decision === 'first' || state.uidnext === null) {
     result = await initialSync(ctx, client, folder, mb, syncDays);
   } else {
+    const back = await repairRows(ctx, client, folder, mb);
     const res = emptyResult('incremental');
     result = await incrementalSync(ctx, client, folder, mb, state, res).catch((e) => {
       // It broke off: what it stored until then is in the list already. (newMail.ts announces it.)
@@ -195,6 +196,7 @@ export async function syncFolder(
       }
       throw e;
     });
+    if (back.length > 0) result = { ...result, kind: 'incremental', updated: [...result.updated, ...back] };
   }
   return result;
   }

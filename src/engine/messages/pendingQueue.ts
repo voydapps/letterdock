@@ -9,6 +9,8 @@
 import type { AppError } from '../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../db/connection';
+import { isDiskFull, noteDbError } from '../db/dbErrors';
+import { toAppError } from '../../shared/errors';
 import type { Mark } from '../imap/moveMails';
 import type { HeldOps } from './heldOps';
 import { sameMail, type Remembered } from './identity';
@@ -55,6 +57,11 @@ export interface MovePayload extends MailPayload {
    * that came since. It is not shown while this waits: the row of this mail is shown there (`leaving`).
    */
   sent?: Mark & { copy?: number };
+  /**
+   * The copy was made before, and now the first one is taken away: on the server it can be marked as deleted already, so
+   * this cannot be cancelled here any more.
+   */
+  half?: true;
   /**
    * Set when the folder is not on this PC any more: its path on the server. From then on the ids above mean
    * nothing (SQLite gives them to new folders).
@@ -144,6 +151,8 @@ export interface FolderEmptyPayload {
   folderId: number;
   /** The rows that were hidden when the op was queued (they are removed when it ran). */
   ids: number[];
+  /** Those of `ids` that were hidden before (marked as deleted by another program): they stay hidden when it is refused. */
+  were?: number[];
   /** The folder as it was then: mail that comes later (from `next` on) is not deleted, except these rows. */
   uv?: number | null;
   next?: number | null;
@@ -169,6 +178,8 @@ interface Base {
   lastError: string | null;
   /** Being sent to the server right now. Never changed or merged while true. */
   inFlight: boolean;
+  /** It was sent before (or perhaps: before a restart), and the server may have done it although nobody heard so. */
+  maybeDone: boolean;
 }
 export type FlagOp = Base & { kind: 'flag'; p: FlagPayload };
 export type MoveOp = Base & { kind: 'move'; p: MovePayload };
@@ -222,6 +233,12 @@ export function shouldKeep(err: AppError, ops: readonly { unknownTries: number }
     WAIT_CODES.has(err.code) ||
     (err.retryable && !(err.code === 'INTERNAL' && ops.some((o) => o.unknownTries + 1 >= MAX_UNKNOWN_TRIES)))
   );
+}
+
+/** Why a command failed. Not that our disk is full: the server has nothing to do with that, so it goes on to the queue. */
+export function reasonOf(e: unknown): AppError {
+  if (isDiskFull(e)) throw e;
+  return toAppError(e);
 }
 
 export class PendingQueue {
@@ -283,6 +300,7 @@ export class PendingQueue {
         unknownTries: 0,
         lastError: r.last_error,
         inFlight: false,
+        maybeDone: true,
       } as PendingOp);
     }
   }
@@ -430,7 +448,7 @@ export class PendingQueue {
       (o): o is FlagOp => o.kind === 'flag' && !o.inFlight && o.p.col === p.col && sameMail(o.p, p),
     );
     if (same) {
-      if (same.p.prev === p.value) {
+      if (same.p.prev === p.value && !same.maybeDone) {
         this.remove(same);
         return 'cancelled';
       }
@@ -488,6 +506,7 @@ export class PendingQueue {
       unknownTries: 0,
       lastError: null,
       inFlight: false,
+      maybeDone: false,
     } as PendingOp;
     this.push(op);
     this.changed(accountId);
@@ -526,30 +545,50 @@ export class PendingQueue {
   }
 
   remove(op: PendingOp): void {
+    if (!this.dirty) return this.removeMany([op]);
     this.removeQuiet(op);
     this.changed(op.accountId);
   }
 
   removeMany(ops: readonly PendingOp[]): void {
     if (ops.length === 0) return;
-    this.db.transaction(() => {
+    // (When the disk is full, they must stay in the list too.)
+    this.atomic(() => {
       for (const o of ops) this.removeQuiet(o);
-    })();
-    for (const a of new Set(ops.map((o) => o.accountId))) this.changed(a);
+      for (const a of new Set(ops.map((o) => o.accountId))) this.changed(a);
+    });
   }
 
   setInFlight(ops: readonly PendingOp[], value: boolean): void {
-    for (const o of ops) o.inFlight = value;
+    for (const o of ops) {
+      o.inFlight = value;
+      o.maybeDone ||= value;
+    }
   }
 
   /** A try failed for a temporary reason: count it and keep the op. */
   noteFailure(ops: readonly PendingOp[], message: string, code?: AppError['code']): void {
-    const upd = this.db.prepare('UPDATE pending_op SET attempts = ?, last_error = ? WHERE id = ?');
     for (const o of ops) {
       o.attempts += 1;
       if (code === 'INTERNAL') o.unknownTries += 1;
       o.lastError = message;
-      upd.run(o.attempts, message, o.id);
+    }
+    try {
+      const upd = this.db.prepare('UPDATE pending_op SET attempts = ?, last_error = ? WHERE id = ?');
+      for (const o of ops) upd.run(o.attempts, message, o.id);
+    } catch (e) {
+      // (The disk can be full, and that can be why it failed.) The next try must be planned all the same: the numbers
+      // in memory are enough for that.
+      noteDbError(e);
+    }
+  }
+
+  /** The row of this message is in this folder now: that is where a change that waits looks for it. */
+  flagsFollow(accountId: string, msgId: number, who: Remembered, folderId: number): void {
+    for (const o of this.flagChanges(accountId, msgId, who)) {
+      if (o.inFlight || o.p.folderId === folderId) continue;
+      (o as { p: MailPayload & { folderId: number } }).p = { ...o.p, folderId };
+      this.persistPayload(o);
     }
   }
 

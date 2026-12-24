@@ -1889,6 +1889,8 @@ export type AppEvent =
       /** Which account and what kind of change was undone (for the toast text). */
       accountId?: AccountId;
       kind?: 'read' | 'flag' | 'move' | 'delete';
+      /** Of mail that is not here any more (it comes back under another id). */
+      subjects?: Record<MessageId, string>;
       /**
        * The server let Letterdock copy these to this folder, and did not let it remove them from where they are: they
        * are in both. Another try makes no second copy. Say it.

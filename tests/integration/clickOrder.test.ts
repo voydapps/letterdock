@@ -189,3 +189,49 @@ it('mail is to be read again, and its folder is gone by then: the engine goes on
   h!.engine.ctx.folders.delete(f.id);
   expect(() => a.fetchNow()).not.toThrow();
 });
+
+describe('one of two accounts does not answer', () => {
+  let other: FakeImapServer | null = null;
+  afterEach(async () => {
+    other?.dropConnections();
+    await other?.close().catch(() => undefined);
+    other = null;
+  });
+
+  it('an action over both is done at once for the other one, and Empty there does not wait', async () => {
+    await boot(['One'], 'Trash', ['Old']);
+    other = await startFakeImap({ inbox: [mail('Far')] });
+    const far = (await h!.addAccount({ email: 'far@example.com', imap: { host: other.host, port: other.port, security: 'ssl' } })).id;
+    await waitForInboxCursors(h!, [acc, far]);
+    const farIn = h!.folderByPath(far, 'INBOX').id;
+    const farId = await waitFor('its mail', () => h!.folderMessages(farIn)[0]?.id);
+    const hold = other.holdCommands(['UID STORE', 'STORE']);
+    release = () => hold.release();
+    void act([farId], { type: 'markRead', read: true });
+    await waitFor('it is at work', () => hold.held() > 0);
+    const both = act([idOf('INBOX', 'One'), farId], { type: 'delete' });
+    await waitFor('the other one is in Trash', () => idOf('Trash', 'One') !== undefined);
+    await call('folders.empty', { folderId: folder('Trash') });
+    // (Clicked before Empty, so it is gone with the rest.)
+    expect([on('INBOX'), on('Trash'), hold.held() > 0]).toEqual([['Zero'], [], true]);
+    hold.release();
+    release = null;
+    const res = await both;
+    expect(res).toMatchObject({ failed: [], undoCount: 2 });
+    expect([...res.succeeded].sort()).toHaveLength(2);
+    await sent();
+    expect(other.mailbox('Trash').messages).toHaveLength(1);
+  });
+
+  it('the account is removed while Empty waits: a clear answer', async () => {
+    await boot(['One'], 'Trash', ['Old']);
+    const goOn = await opened(idOf('INBOX', 'One'), 'slow');
+    const empty = call('folders.empty', { folderId: folder('Trash') });
+    const said = expect(empty).rejects.toMatchObject({ appError: { code: 'NOT_FOUND', message: 'Folder not found.' } });
+    // (Only the last step of accounts.remove: what comes before it can end the wait sooner.)
+    h!.engine.ctx.accounts.remove(acc);
+    goOn();
+    await said;
+    await call('accounts.remove', { accountId: acc }).catch(() => undefined);
+  });
+});

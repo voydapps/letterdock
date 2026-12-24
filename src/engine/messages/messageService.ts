@@ -19,8 +19,9 @@ import { isDiskFull } from '../db/dbErrors';
 import { MAX_BODY_TRIES } from '../db/repos/messageRepo';
 import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
-import { findMails, openBox } from '../imap/moveMails';
-import { rowKey } from './identity';
+import { findMails, lookAt, openBox } from '../imap/moveMails';
+import { mailId } from './identity';
+import { isOtherSource } from './otherSource';
 import { clearCommandFailure, jobStartOf, takeCommandFailure, type JobStart, type Priority } from '../imap/connectionPool';
 import { mapNetworkError } from '../imap/errors';
 import { forgetRowsChecked } from '../imap/rowCheck';
@@ -356,6 +357,7 @@ export class MessageService {
     ctl?: Pick<Fetching, 'started' | 'aborted' | 'times'>,
   ): Promise<Buffer> {
     const asked = performance.now();
+    const pending = this.ctx.pendingOps;
     const loc = await this.sourceLocation(row);
     const session = this.sessions.get(row.account_id);
     return session.run(lane, async (c) => {
@@ -368,6 +370,15 @@ export class MessageService {
       clearCommandFailure(c);
       let uid: number | null = null;
       let refused = false;
+      /** The number of this mail in the open folder. */
+      const find = async (): Promise<number | null> => {
+        const mail = mailId(row);
+        const { hits, unsure } = await findMails(c, [mail]);
+        const hit = hits.get(mail);
+        refused ||= unsure.size > 0;
+        return hit && !hit.other ? hit.uid : null;
+      };
+      let byNumber = false;
       let at = performance.now();
       for (const path of [loc.path, ...(loc.else ? [loc.else] : [])]) {
         at = performance.now();
@@ -380,22 +391,30 @@ export class MessageService {
         if (path === loc.path && loc.uv !== null && !same) forgetRowsChecked(this.ctx, row.folder_id);
         // The next sync of a folder that was rebuilt on the server rebuilds its rows: nothing to do now.
         if (!same && loc.uv !== null && lane === 'background') throw new AppException('NOT_FOUND', 'The folder changed on the server.');
+        byNumber = same;
         if (same && !loc.else) uid = loc.uid;
         else if (same) uid = (await c.search({ uid: String(loc.uid) }, { uid: true }) || [])[0] ?? null;
-        else {
-          const mail = { accountId: row.account_id, mid: row.message_id, key: rowKey(row), date: row.date_ms, size: row.size, subject: row.subject };
-          const { hits, unsure } = await findMails(c, [mail]);
-          const hit = hits.get(mail);
-          uid = hit && !hit.other ? hit.uid : null;
-          refused ||= unsure.size > 0;
-        }
+        else uid = await find();
         if (uid !== null) break;
       }
-      if (uid === null && refused) {
-        throw new AppException('SERVER_REJECTED', 'The mail server does not give out this message now. Try again later.', { retryable: true });
+      const sourceOf = async (number: number | null) => {
+        if (number === null && refused) {
+          throw new AppException('SERVER_REJECTED', 'The mail server does not give out this message now. Try again later.', { retryable: true });
+        }
+        if (number === null) throw new AppException('NOT_FOUND', 'This message is no longer on the server.');
+        return c.fetchOne(String(number), { source: true }, { uid: true });
+      };
+      let m = await sourceOf(uid);
+      if (byNumber && m && m.source && isOtherSource(row, m.source)) {
+        // The number is the one of another mail? The server says what it is. (It can write the Message-ID in another way
+        // than the mail itself: then this is the right one.)
+        const { other } = await lookAt(c, [{ ...mailId(row), uid: uid! }]);
+        if (other.size > 0) {
+          const folder = this.ctx.folders.rowsForAccount(row.account_id).find((f) => (pending?.serverPath?.(f) ?? f.path) === loc.path);
+          if (folder) session.repairFolder(folder.id, [uid!]);
+          m = await sourceOf(await find());
+        }
       }
-      if (uid === null) throw new AppException('NOT_FOUND', 'This message is no longer on the server.');
-      const m = await c.fetchOne(String(uid), { source: true }, { uid: true });
       times.fetchMs = performance.now() - at;
       if (!m || !m.source) {
         // imapflow answers a refused FETCH with "nothing". Tell a busy server from a missing message.
@@ -475,14 +494,6 @@ export class MessageService {
   }
 
   private async store(row: MessageRow, ctl: Fetching, source: Buffer, parsed: ParsedSource | null): Promise<MessageBody> {
-    if (ctl.prefetch && row.message_id && parsed?.messageId) {
-      // Safety net for the background download: if the folder was rebuilt between the check and the
-      // fetch, the uid can point at another message. Never store that body under this row.
-      const bare = (s: string) => s.trim().replace(/^<|>$/g, '').toLowerCase();
-      if (bare(row.message_id) !== bare(parsed.messageId)) {
-        throw new AppException('NOT_FOUND', 'The folder changed on the server.');
-      }
-    }
     const incomplete = !parsed || parsed.tooDeep;
     const html = parsed && !parsed.tooDeep ? parsed.html : null;
     const text = !parsed

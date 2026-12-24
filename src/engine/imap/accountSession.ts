@@ -25,7 +25,8 @@ import { LoginBudget, type HostBudgets } from './loginBudget';
 import { DEFAULT_TIMINGS, stepOf, type ConnTimings, type TimerHandle } from './connTimings';
 import { dedupeRoles, mapRole, syncPriority } from './mailboxRoles';
 import { backfillSnippetBatch, BACKFILL_BATCH } from './snippets';
-import { checkUnsyncedFolder, rowsCheckedFor } from './rowCheck';
+import { isNeverSynced } from './findByMessageId';
+import { checkUnsyncedFolder, forgetRowsChecked, noteWrongRow, rowsCheckedFor } from './rowCheck';
 import { loadOlder, syncFolder } from './syncFolder';
 import { GapRunner } from './gapRunner';
 import { isWidenPending, pruneToWindow, setWidenPending, widenFolder } from './history';
@@ -1328,6 +1329,21 @@ export class AccountSession {
     return this.syncFolderRow(row, priority).catch((e) => {
       this.syncFailed(row.path, e);
       throw e;
+    });
+  }
+
+  /** Somebody saw that a row of this folder has the number of another mail. The repair runs by itself: do not wait for it. */
+  repairFolder(id: FolderId, uids: readonly number[]): void {
+    const row = this.ctx.folders.row(id);
+    if (!row || row.account_id !== this.account.id || this.stopped) return;
+    const synced = !isNeverSynced(this.ctx, row);
+    if (synced) noteWrongRow(this.ctx, row, uids);
+    else forgetRowsChecked(this.ctx, id);
+    // (Not inside of the job that found it: that one holds a connection.)
+    setImmediate(() => {
+      if (this.stopped || !this.isReady()) return; // (the next connection syncs every folder)
+      if (synced) void this.syncFolderRow(row, 'sync').catch((e) => this.syncFailed(row.path, e));
+      else void this.checkUnsynced(() => this.stopped);
     });
   }
 

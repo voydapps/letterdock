@@ -18,8 +18,9 @@ import type { HeaderInput, MessageRow } from '../db/repos/messageRepo';
 import { rowKey } from '../messages/identity';
 import { fetchEach, Tries } from './badMail';
 import { copyWords, fetchedToHeader, type FetchedLike } from './parse';
+import { readFolderNote, writeFolderNote } from '../db/folderNotes';
 import { chunk, diffFlags, FETCH_BATCH, toSequenceSet } from './syncDiff';
-import { addSnippets, answered, noAnswer, stillConnected } from './syncFolder';
+import { addSnippets, answered, noAnswer, stillConnected, upsertFetched } from './syncFolder';
 
 const DAY_MS = 86_400_000;
 /** UIDs in one command (a very long line is refused by some servers). */
@@ -34,6 +35,8 @@ export interface RowCheck {
   removed: number[];
   /** The rows that have the number of their mail: number -> row. */
   sure: Map<number, number>;
+  /** Mail that is on the server under the number of a row that was another mail. */
+  others: FetchedLike[];
 }
 
 type Found = { header: HeaderInput; fetched: FetchedLike };
@@ -114,16 +117,20 @@ export async function checkStoredRows(
 ): Promise<Omit<RowCheck, 'sure'>> {
   const updated = new Set<number>();
   const removed = new Set<number>();
+  const others = new Map<number, FetchedLike>();
+  let sure: RowCheck['sure'] = new Map();
   for (let round = 1; ; round++) {
-    const res = await checkRows(ctx, client, folder, mb);
+    const res = await checkRows(ctx, client, folder, mb, sure);
+    ({ sure } = res);
     for (const id of res.updated) updated.add(id);
     for (const id of res.removed) removed.add(id);
-    if (ctx.messages.serverRows(folder.id).every((r) => res.sure.get(r.uid) === r.id)) break;
+    for (const m of res.others) others.set(m.uid, m);
+    if (ctx.messages.serverRows(folder.id).every((r) => sure.get(r.uid) === r.id)) break;
     // (Rows come in without an end? The old UIDVALIDITY stays, so nothing takes a wrong number for a true one.)
     if (round === MAX_ROUNDS) throw noAnswer();
   }
   done();
-  return { updated: [...updated].filter((id) => !removed.has(id)), removed: [...removed] };
+  return { updated: [...updated].filter((id) => !removed.has(id)), removed: [...removed], others: [...others.values()] };
 }
 
 async function checkRows(
@@ -131,9 +138,13 @@ async function checkRows(
   client: ImapFlow,
   folder: FolderRow,
   mb: { exists: number; uidValidity: bigint },
+  /** From the rounds before: only the rows that came since then are looked at. */
+  before: RowCheck['sure'],
 ): Promise<RowCheck> {
-  const rows = ctx.messages.serverRows(folder.id);
-  if (rows.length === 0) return { updated: [], removed: [], sure: new Map() };
+  const all = ctx.messages.serverRows(folder.id);
+  const rows = all.filter((r) => before.get(r.uid) !== r.id);
+  const isSure = all.filter((r) => before.get(r.uid) === r.id);
+  if (rows.length === 0) return { updated: [], removed: [], sure: before, others: [] };
   const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? rowsCheckedFor(ctx, folder.id);
   const sameNumbers = known !== null && known === Number(mb.uidValidity);
 
@@ -149,7 +160,7 @@ async function checkRows(
   };
   const silent = new Set(there.filter((u) => !at.has(u)));
   if (silent.size > 0) orFail();
-  const kept = new Map<number, MessageRow>(); // UID on the server -> row
+  const kept = new Map(isSure.map((r) => [r.uid, r])); // UID on the server -> row
   const lost: MessageRow[] = [];
   for (const r of rows) {
     const h = at.get(r.uid)?.header;
@@ -220,7 +231,8 @@ async function checkRows(
   stillConnected(client);
 
   // 2. Change, all or nothing. (The app was in use meanwhile: a row that is another one now is left alone.)
-  const res: RowCheck = { updated: [], removed: [], sure: new Map([...kept].map(([uid, r]) => [uid, r.id])) };
+  const others = lost.map((r) => at.get(r.uid)?.fetched).filter((m): m is FetchedLike => m !== undefined && !kept.has(m.uid));
+  const res: RowCheck = { updated: [], removed: [], sure: new Map([...kept].map(([uid, r]) => [uid, r.id])), others };
   const drafts = folder.role === 'drafts';
   const waiting = ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id) ?? new Set<number>();
   const untouched = (r: MessageRow): boolean => {
@@ -312,6 +324,45 @@ export function setRowsChecked(ctx: EngineContext, folderId: number, uidvalidity
   ctx.folders.saveSyncState(folderId, { uidvalidity });
   ctx.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(checkedKey(folderId), String(uidvalidity));
 }
+/**
+ * A row of this folder had one of these numbers, and they are of another mail (that must not happen). The next sync of the
+ * folder looks at all of its rows then. (AccountSession.repairFolder starts that.)
+ */
+export function noteWrongRow(ctx: EngineContext, folder: FolderRow, uids: readonly number[]): void {
+  ctx.log.warn({ folderId: folder.id }, 'a message here has the number of another one on the server; the folder is checked');
+  const all = new Set([...(readFolderNote<WrongRow>(ctx.db, WRONG_ROW, folder.id)?.uids ?? []), ...uids]);
+  writeFolderNote(ctx.db, WRONG_ROW, folder.id, { uids: [...all] } satisfies WrongRow);
+}
+const WRONG_ROW = 'wrong_row';
+interface WrongRow {
+  uids: number[];
+}
+
+/**
+ * For a folder of which somebody noticed that: every row gets the number of its mail, and the mail that had no row
+ * because of that comes in. (It is not new mail.) Returns the rows that came in.
+ */
+export async function repairRows(
+  ctx: EngineContext,
+  client: ImapFlow,
+  folder: FolderRow,
+  mb: { exists: number; uidValidity: bigint },
+): Promise<number[]> {
+  const note = readFolderNote<WrongRow>(ctx.db, WRONG_ROW, folder.id);
+  if (!note) return [];
+  const { others } = await checkStoredRows(ctx, client, folder, mb, () => undefined);
+  const without = (uid: number): boolean => ctx.messages.idAt(folder.id, uid) === null;
+  // (The row that had this number can be deleted by now.)
+  const known = new Set(others.map((m) => m.uid));
+  const more = note.uids.filter((u) => !known.has(u) && without(u));
+  if (more.length > 0) others.push(...(await fetchEach(client, more)).rows);
+  const { added } = upsertFetched(ctx, folder, Number(mb.uidValidity), others.filter((m) => without(m.uid)), false);
+  writeFolderNote(ctx.db, WRONG_ROW, folder.id, null);
+  await addSnippets(ctx, client, folder, others, added);
+  if (added.length > 0) ctx.hub.changed({ folderIds: [folder.id], added });
+  return added;
+}
+
 /** The rows are checked again at the next connect. */
 export function forgetRowsChecked(ctx: EngineContext, folderId: number): void {
   ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(checkedKey(folderId));

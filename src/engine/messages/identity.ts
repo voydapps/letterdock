@@ -1,5 +1,6 @@
 // Is the row behind a remembered id still the same mail? (See shared/messageKey.ts for why it may not be.)
 import { messageKey } from '../../shared/messageKey';
+import type { MailId } from '../imap/moveMails';
 import type { EngineContext } from '../context';
 import type { MessageRow } from '../db/repos/messageRepo';
 
@@ -28,6 +29,11 @@ export interface Remembered {
 
 export function remember(r: MessageRow): Required<Remembered> {
   return { mid: r.message_id, key: rowKey(r), date: r.date_ms, size: r.size };
+}
+
+/** What tells this mail from another one on the server. */
+export function mailId(row: MessageRow): Required<MailId> {
+  return { accountId: row.account_id, ...remember(row), subject: row.subject };
 }
 
 /** Can the two be the same mail? Only a difference that is known for certain says no. */

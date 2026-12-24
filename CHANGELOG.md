@@ -26,6 +26,7 @@
 - A message moved out of Trash or Spam into a folder could be deleted for good if you then deleted that folder and emptied Trash or Spam right after. It now stays.
 - A new folder with the same name as a folder you just deleted could stay closed, or was not made on the server.
 - A folder you just made could disappear until the next sync.
+- After a mail server gave the messages in a folder new numbers, Undo could connect a message to the wrong one. Deleting it then removed another message.
 - Pressing Delete twice quickly could delete a message for good instead of moving it to Trash.
 - Empty Trash no longer deletes mail that came in after you pressed it, or that you had just taken out.
 - One change that the mail server refuses for a while no longer holds up all the others.

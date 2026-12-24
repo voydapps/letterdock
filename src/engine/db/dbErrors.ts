@@ -1,5 +1,8 @@
 // What went wrong with the mail database, in the few kinds the app handles differently.
+import { DISK_FULL_TEXT, isDiskFull } from '../../shared/errors';
 import type { DbProblemKind } from '../../shared/internal';
+
+export { DISK_FULL_TEXT, isDiskFull };
 
 /** The database was made by a newer version of the app. */
 export class NewerDatabaseError extends Error {
@@ -24,13 +27,6 @@ const codeOf = (e: unknown): string => {
   const c = (e as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : '';
 };
-
-export const DISK_FULL_TEXT = 'Your disk is full. Free some space and try again.';
-
-export function isDiskFull(e: unknown): boolean {
-  const c = codeOf(e);
-  return c === 'SQLITE_FULL' || c === 'ENOSPC' || c === 'EDQUOT';
-}
 
 export function isCorrupt(e: unknown): boolean {
   const c = codeOf(e);

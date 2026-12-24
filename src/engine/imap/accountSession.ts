@@ -9,7 +9,7 @@ import type {
   FolderId,
   LoadOlderRes,
 } from '../../shared/ipc';
-import { AppException, makeError } from '../../shared/errors';
+import { AppException, DISK_FULL_TEXT, makeError } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
 import { pendingStatus, type EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
@@ -33,6 +33,19 @@ import { anyNotes, askAgainIn, deliverNews, dueWaits } from './newMail';
 import { newMailToAnnounce } from '../notify';
 import { backfillThreadIdsBatch, markThreadIdsDone, threadIdsDone } from './threadIds';
 import { Prefetcher } from '../messages/prefetch';
+import { uploadsTimeMs } from '../uploads';
+
+interface Question {
+  /** Silence for this long means that the main connection is dead. */
+  limitMs: number;
+  /** Then the work connections are most likely dead too. */
+  dropWork: boolean;
+  /** The line may only be full: see `pingIdle`. */
+  maybeFull: boolean;
+  /** How long it waits, and how long nothing came on any connection of the account. */
+  askedMs: number;
+  silentMs: number;
+}
 
 export interface SessionShared {
   semaphore: Semaphore;
@@ -167,7 +180,8 @@ export class AccountSession {
   private loggedFailures = new Set<string>();
   private loggedSyncErrors = new Map<string, string>();
 
-  private aliveCheck = false;
+  /** The question to the main connection that waits for its answer. */
+  private question: Question | null = null;
   private backfillRunning = false;
   private backfillAgain = false;
   private backfilled = new Map<FolderId, number>();
@@ -272,6 +286,9 @@ export class AccountSession {
       () => (this.usesIdle ? this.t.workIdleCloseMs : this.t.workIdleCloseNoIdleMs),
       () => void this.pingIdle(this.t.watchdogTimeoutMs, false),
       this.t.workRest,
+      this.t.workKeepMs,
+      this.t.backgroundLongMs,
+      { ms: this.t.openSilenceMs, endMs: this.t.readSilenceMs, ask: () => void this.pingIdle(this.t.aliveTimeoutMs, true, true) },
     );
     // A login that was refused a moment ago still counts: do not try again too soon.
     const wait = this.loginWait('auto');
@@ -700,8 +717,12 @@ export class AccountSession {
     }
     const wasSignedOut = this.signIn !== null;
     this.connected();
-    if (wasSignedOut || this.needBootstrap) void this.afterOnline(gen);
-    else this.scheduleInboxSync(0);
+    if (wasSignedOut || this.needBootstrap) return void this.afterOnline(gen);
+    // Logins work again: what waited for one goes on (looks into Sent for unclear mail, copies, drafts). After
+    // the Inbox, over the same connection: a server that just had too many must not get a second one now.
+    void this.syncInbox()
+      .then(() => (this.stopped || gen !== this.connectGeneration ? undefined : this.ctx.drafts?.flush(this.account.id)))
+      .catch((e) => this.ctx.log.warn({ accountId: this.account.id, err: errText(e) }, 'uploading waiting drafts failed'));
   }
 
   /** Signed in and ready: clear every problem and say so in the log. */
@@ -737,6 +758,20 @@ export class AccountSession {
       ?.recheck()
       .catch((e) => this.ctx.log.warn({ err: errText(e) }, 'checking scheduled messages failed'));
     await this.bootstrap(gen);
+  }
+
+  /** See `ConnTimings.openSilenceMs`, `WorkPool.doubt`, `giveUp` and `keepForUser`. */
+  get openSilenceMs(): number {
+    return this.t.openSilenceMs;
+  }
+  keepForUser(): void {
+    this.pool?.keepForUser();
+  }
+  doubtResting(): void {
+    this.pool?.doubt();
+  }
+  giveUp(client: ImapFlow): void {
+    this.pool?.giveUp(client);
   }
 
   /** The connection is up and can take commands (queued changes are only sent then). */
@@ -926,32 +961,129 @@ export class AccountSession {
   /**
    * Ask the main connection for a sign of life; without one it is replaced. `dropWork`: running work
    * connections are most likely dead too (after sleep). Otherwise they have their own silence limit.
+   * `maybeFull`: the user waits, and that alone does not mean that the line is dead. When something fills the upload
+   * line, the question waits behind it. So every byte that comes on any connection counts as a sign of life, and
+   * what is uploaded here gets the time that it may need. All together never longer than `watchdogTimeoutMs`.
    */
-  private async pingIdle(limitMs: number, dropWork: boolean): Promise<void> {
+  private async pingIdle(limitMs: number, dropWork: boolean, maybeFull = false): Promise<void> {
     const c = this.idleClient;
-    if (!c || this.aliveCheck) return;
-    this.aliveCheck = true;
+    if (!c) return;
+    if (this.question) {
+      // It was asked already, and that answer counts for both. The one who has less time decides.
+      const q = this.question;
+      if (!dropWork) return;
+      q.maybeFull = maybeFull && (q.maybeFull || !q.dropWork);
+      q.dropWork = true;
+      q.limitMs = Math.min(limitMs, q.limitMs);
+      if (!maybeFull) q.askedMs = 0; // (it was asked before the sleep)
+      return;
+    }
+    const q: Question = { limitMs, dropWork, maybeFull, askedMs: 0, silentMs: 0 };
+    this.question = q;
     let timer: TimerHandle | null = null;
+    let lineWorks = false;
     try {
       await Promise.race([
         c.noop(),
         new Promise((_, reject) => {
-          timer = this.t.timers.set(() => reject(new Error('no answer')), limitMs);
+          const every = Math.min(limitMs, this.t.aliveTimeoutMs) / 10;
+          const received = () => new Map([c, ...(this.pool?.clients() ?? [])].map((x) => [x, x.stats?.().received ?? 0]));
+          let before = received();
+          let uploadMs = 0;
+          const look = () => {
+            const now = received();
+            const came = [...now].some(([x, bytes]) => bytes > (before.get(x) ?? 0));
+            before = now;
+            q.askedMs += every;
+            q.silentMs = came ? 0 : q.silentMs + every;
+            uploadMs = Math.max(uploadMs, uploadsTimeMs()); // (when it is done, its last part may still be on the way)
+            const most = Math.max(q.limitMs, this.t.watchdogTimeoutMs);
+            const dead = q.maybeFull ? q.silentMs >= Math.min(q.limitMs + uploadMs, most) : q.askedMs >= q.limitMs;
+            if (!dead && q.askedMs < most) return void (timer = this.t.timers.set(look, every));
+            lineWorks = !dead;
+            reject(new Error('no answer'));
+          };
+          timer = this.t.timers.set(look, every);
         }),
       ]);
     } catch {
       if (this.idleClient === c) {
-        if (dropWork) this.pool?.dropAll();
+        if (q.dropWork && !lineWorks) this.pool?.dropAll();
         this.idleLost(c);
       }
     } finally {
       if (timer !== null) this.t.timers.clear(timer);
-      this.aliveCheck = false;
+      this.question = null;
     }
   }
 
-  /** Run a job on the work pool. While the account connects, the job waits for the result of that. */
+  /**
+   * A read that the user waits for. When its connection is lost in the middle, it is done once more. Never for a
+   * change on the server (a move, a delete, an upload): it may have worked, and only its owner can find that out.
+   * A connection that gives nothing for `readSilenceMs` is ended here, so it counts as lost. (Not both at the same
+   * time: a read stores what it gets, and a folder has one writer.) The second time there is no limit but the usual one.
+   */
+  private readonly lost = Symbol('lost');
+  async read<T>(fn: (c: ImapFlow) => Promise<T>): Promise<T> {
+    let lost = false;
+    const once = async (c: ImapFlow): Promise<T | symbol> => {
+      const end = this.whenQuiet(c, () => {
+        this.pool?.doubt();
+        this.pool?.giveUp(c);
+      });
+      try {
+        const got = await fn(c);
+        lost = !c.usable; // (some commands answer "nothing" then, instead of an error)
+        return lost ? this.lost : got;
+      } catch (e) {
+        lost = !c.usable;
+        throw e;
+      } finally {
+        end();
+      }
+    };
+    const got = await this.run('user', once).catch((e: unknown) => {
+      if (!lost || this.stopped) throw e;
+      return this.lost;
+    });
+    return got === this.lost ? this.run('user', fn) : (got as T);
+  }
+
+  /** Calls `fn` when this connection gives nothing for `readSilenceMs`. Returns the end of the watch. */
+  private whenQuiet(c: ImapFlow, fn: () => void): () => void {
+    const every = this.t.readSilenceMs / 20;
+    let bytes = c.stats().received;
+    let looks = 0; // (not the clock: after a long pause of the PC or the engine, the data is still to be read)
+    const timer = setInterval(() => {
+      const now = c.stats().received;
+      looks = now === bytes ? looks + 1 : 0;
+      bytes = now;
+      if (looks < 20) return;
+      clearInterval(timer);
+      this.ctx.log.info({ accountId: this.account.id }, 'a connection gave nothing for a long time; reading again over another one');
+      fn();
+    }, every);
+    return () => clearInterval(timer);
+  }
+
+  /**
+   * Run a job on the work pool. While the account connects, the job waits for the result of that. The same when the
+   * line turned out to be dead while a job of the user still waited for its turn: nothing of it was done yet.
+   */
   async run<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
+    const ready = this.isReady();
+    let begun = false;
+    const job = (c: ImapFlow) => {
+      begun = true;
+      return fn(c);
+    };
+    return this.runOnce(priority, job).catch((e: unknown) => {
+      if (priority !== 'user' || begun || !ready || this.isReady() || this.stopped) throw e;
+      return this.runOnce(priority, job);
+    });
+  }
+
+  private async runOnce<T>(priority: Priority, fn: (c: ImapFlow) => Promise<T>): Promise<T> {
     if (this.pool && !this.isReady()) {
       // Something is wanted from the server: a good moment to stop waiting for the backoff. Not after a
       // refused or unwelcome login: only the slow retries, Retry and Sync now may sign in then.
@@ -1082,7 +1214,8 @@ export class AccountSession {
    * connection is up: a sync that fails because we are offline is no news.
    */
   private syncFailed(folder: string, e: unknown): void {
-    const code = mapNetworkError(e).code;
+    const { code, message } = mapNetworkError(e);
+    if (message === DISK_FULL_TEXT) this.ctx.hub.emit({ type: 'disk:full' });
     const line = { accountId: this.account.id, folder, code, err: errText(e) };
     if (!this.isReady() || this.loggedSyncErrors.get(folder) === code) {
       this.ctx.log.debug(line, 'folder sync failed');
@@ -1162,13 +1295,18 @@ export class AccountSession {
 
   private threadIdsRunning = false;
   private threadIdsUnsupported = false;
+  private threadIdsAgain = false;
 
   /**
    * Gmail tells which messages belong to one conversation. Rows stored before we asked for that get
    * it now, folder by folder, on the lowest-priority lane. Once per folder (kv marker).
    */
   private async backfillThreadIds(): Promise<void> {
-    if (this.threadIdsRunning || this.stopped || this.threadIdsUnsupported) return;
+    if (this.stopped || this.threadIdsUnsupported) return;
+    if (this.threadIdsRunning) {
+      this.threadIdsAgain = true; // it may be ending right now, together with the old connection
+      return;
+    }
     this.threadIdsRunning = true;
     try {
       for (const f of this.syncableFolders()) {
@@ -1196,6 +1334,10 @@ export class AccountSession {
       this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'conversation id backfill stopped');
     } finally {
       this.threadIdsRunning = false;
+      if (this.threadIdsAgain) {
+        this.threadIdsAgain = false;
+        void this.backfillThreadIds();
+      }
     }
   }
 
@@ -1277,7 +1419,11 @@ export class AccountSession {
    * small batches, so user actions and sync always go first. Bounded per folder and per session.
    */
   private async backfillSnippets(): Promise<void> {
-    if (this.backfillRunning || this.stopped) return;
+    if (this.stopped) return;
+    if (this.backfillRunning) {
+      this.backfillAgain = true;
+      return;
+    }
     this.backfillRunning = true;
     try {
       for (const f of this.syncableFolders()) {
@@ -1304,6 +1450,10 @@ export class AccountSession {
       this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'snippet backfill failed');
     } finally {
       this.backfillRunning = false;
+      if (this.backfillAgain) {
+        this.backfillAgain = false;
+        void this.backfillSnippets();
+      }
     }
     if (this.backfillAgain && !this.stopped) {
       this.backfillAgain = false;
@@ -1343,6 +1493,9 @@ export class AccountSession {
     });
   }
 
+  /** Folder -> what its first sync stored, until one gets to its end. */
+  private firstSyncs = new Map<FolderId, Set<number>>();
+
   /** Coalesces concurrent requests: one run in flight, at most one queued re-run. */
   private syncFolderRow(folder: FolderRow, priority: Priority): Promise<void> {
     // A folder that is created or renamed here but not on the server yet cannot be synced.
@@ -1364,12 +1517,20 @@ export class AccountSession {
           entry.rerun = false;
           const fresh = this.ctx.folders.row(folder.id);
           if (!fresh) return;
-          const res = await this.withFolderLock(folder.id, () =>
-            this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays)),
-          ).catch(async (e) => {
+          const stored = this.firstSyncs.get(fresh.id) ?? new Set<number>();
+          this.firstSyncs.set(fresh.id, stored);
+          let brokeOff = false;
+          const sync = (c: ImapFlow) => {
+            brokeOff ||= stored.size > 0;
+            return syncFolder(this.ctx, c, fresh, this.account.syncDays, stored);
+          };
+          const res = await this.withFolderLock(folder.id, () => (priority === 'user' ? this.read(sync) : this.run(priority, sync))).catch(async (e) => {
             await this.handOver(fresh.id);
             throw e;
           });
+          this.firstSyncs.delete(fresh.id);
+          // A first sync reads previews only for mail that is new to it, not for what an earlier try has stored.
+          if (brokeOff) void this.backfillSnippets();
           this.lastSyncAt = this.ctx.now();
           this.loggedSyncErrors.delete(fresh.path);
           this.gaps.synced(fresh.id);
@@ -1447,7 +1608,7 @@ export class AccountSession {
     const running = this.olderRuns.get(folderId);
     if (running) return running;
     const job = this.withFolderLock(folderId, () =>
-      this.run('user', (c) => loadOlder(this.ctx, c, folderId)),
+      this.read((c) => loadOlder(this.ctx, c, folderId)),
     );
     this.olderRuns.set(folderId, job);
     const done = () => {
@@ -1465,7 +1626,7 @@ export class AccountSession {
     let entries: Awaited<ReturnType<ImapFlow['list']>>;
     for (;;) {
       const gen = this.ctx.pendingOps?.folderGen?.(this.account.id) ?? 0;
-      const got = await this.run('user', async (c) => ({
+      const got = await this.read(async (c) => ({
         entries: await c.list(),
         prefix: c.namespace?.prefix ?? '',
       }));

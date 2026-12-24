@@ -23,6 +23,9 @@ export interface LogLimits {
   keep: number;
 }
 
+/** Lines that wait while the file cannot be written; more than this is dropped. */
+const MAX_WAITING_BYTES = 1024 * 1024;
+
 const LIMITS: LogLimits = { maxBytes: 5 * 1024 * 1024, keep: 5 };
 
 const sizeOf = (file: string): number => {
@@ -58,7 +61,9 @@ export function createLogger(dir: string, name: string, verbose: boolean, limits
   let size = sizeOf(file);
   if (size >= limits.maxBytes && shiftFiles(file, limits.keep)) size = 0;
   let nextCheck = Math.max(limits.maxBytes, size + limits.maxBytes / 5);
-  const dest = pino.destination({ dest: file, sync: false });
+  const dest = pino.destination({ dest: file, sync: false, maxLength: MAX_WAITING_BYTES });
+  // A full disk: without this the error would end the program. The line waits, and goes out with a later one.
+  dest.on('error', () => undefined);
   const write = dest.write.bind(dest);
   dest.write = (line: string) => {
     const ok = write(line);

@@ -15,6 +15,7 @@ import type {
 import { AppException, toAppError } from '../../shared/errors';
 import { domainOf, findProviderByDomain, findProviderByHost, resolveUsername } from '../../shared/providers';
 import type { EngineContext } from '../context';
+import { isDiskFull } from '../db/dbErrors';
 import { longTask } from '../longTask';
 import type { Credential } from '../../shared/internal';
 import { createImapClient } from '../imap/connectionPool';
@@ -65,6 +66,9 @@ function validateEndpoint(e: ServerEndpoint, label: string): void {
     throw new AppException('INVALID_INPUT', `Enter a valid ${label} port.`);
   }
 }
+
+/** kv: the password of an account that was removed is still to be deleted. */
+const SECRET_GONE = 'secret.gone:';
 
 export class AccountService {
   constructor(
@@ -223,7 +227,13 @@ export class AccountService {
     try {
       this.ctx.accounts.insert(account, this.ctx.now());
     } catch (e) {
-      await this.ctx.secrets.delete(account.id).catch(() => undefined);
+      try {
+        this.noteGone(account.id);
+      } catch {
+        /* the same full disk */
+      }
+      await this.forgetSecret(account.id);
+      if (isDiskFull(e)) throw e; // has its own text
       throw new AppException('DB_ERROR', 'Could not save the account.', { details: String(e) });
     }
     this.sessions.addAndStart(account);
@@ -395,27 +405,63 @@ export class AccountService {
     const a = this.ctx.accounts.get(accountId);
     if (!a) throw new AppException('NOT_FOUND', 'Account not found.');
     await this.sessions.remove(accountId);
-    await this.ctx.scheduler?.forgetAccount(accountId);
+    const forgetPlans = this.ctx.scheduler?.forgetAccount(accountId);
     const hadRules = this.ctx.rules?.hasRulesFor(accountId) ?? false;
     const outboxFiles = this.ctx.db
       .prepare('SELECT raw_path FROM outbox WHERE account_id = ?')
       .all(accountId) as { raw_path: string }[];
-    for (const f of outboxFiles) await rm(f.raw_path, { force: true }).catch(() => undefined);
     const ids = this.ctx.messages.idsForAccount(accountId);
     this.ctx.onAccountRemoving?.(accountId);
     longTask('remove account', () => {
+      this.noteGone(accountId); // (the app may stop before the password is deleted)
       this.ctx.accounts.remove(accountId); // cascades folders, messages, bodies, attachments
       this.ctx.messages.ftsDeleteMany(ids);
     });
+    // (Not before: with a full disk the account stays, and so must its messages.)
+    for (const f of outboxFiles) await rm(f.raw_path, { force: true }).catch(() => undefined);
+    await forgetPlans?.();
     this.ctx.contacts.removeAccount(accountId);
     if (hadRules) this.ctx.rules?.afterAccountRemoved(); // its rules went with it (cascade)
     this.ctx.pendingOps?.forgetAccount(accountId);
-    await this.ctx.secrets.delete(accountId).catch(() => undefined);
+    await this.forgetSecret(accountId);
     // A file that is open in another program stays for now; the clean-up job deletes it later.
     await rm(join(this.ctx.dataDir, 'attachments', accountId), { recursive: true, force: true }).catch(() => undefined);
     this.ctx.onAccountRemoved?.();
     this.ctx.hub.emit({ type: 'accounts:changed' });
     this.ctx.hub.changed({ removed: ids });
+  }
+
+  /** Write down that the password of this account must be deleted. */
+  private noteGone(accountId: string): void {
+    this.ctx.db.prepare('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)').run(SECRET_GONE + accountId, '1');
+  }
+
+  /** The account is gone either way. When its password cannot be deleted now, the next start tries again. */
+  private async forgetSecret(accountId: string): Promise<void> {
+    try {
+      await this.ctx.secrets.delete(accountId);
+    } catch (e) {
+      this.ctx.log.warn({ accountId, err: toAppError(e).code }, 'the saved password of a removed account could not be deleted; trying again at the next start');
+      return;
+    }
+    try {
+      this.ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(SECRET_GONE + accountId);
+    } catch {
+      /* a full disk: the next start asks once more */
+    }
+  }
+
+  /**
+   * At the start: passwords that could not be deleted when their account was removed. Only what is on that list, never
+   * "all without an account": with an empty database that would be every password.
+   */
+  async forgetLeftSecrets(): Promise<void> {
+    const keys = this.ctx.db.prepare('SELECT k FROM kv WHERE k > ? AND k < ?').pluck().all(SECRET_GONE, `${SECRET_GONE}~`) as string[];
+    for (const k of keys) {
+      const id = k.slice(SECRET_GONE.length);
+      if (this.ctx.accounts.get(id)) this.ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(k); // it was not removed after all
+      else await this.forgetSecret(id);
+    }
   }
 
   reorder(orderedIds: string[]): void {

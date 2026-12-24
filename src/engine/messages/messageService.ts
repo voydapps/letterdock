@@ -2,6 +2,7 @@ import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { deflate as deflateCb, inflate as inflateCb } from 'node:zlib';
+import type { ImapFlow } from 'imapflow';
 import type {
   FolderId,
   ListMessagesReq,
@@ -26,6 +27,7 @@ import { mapNetworkError } from '../imap/errors';
 import { forgetRowsChecked } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
+import { attachmentDir, usingFiles } from './attachmentFiles';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
 import { authClearlyFailed, authServerTrusted, evaluateAuth, readListHeaders, type ListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
@@ -53,10 +55,14 @@ interface Fetching {
   /** The connection job has begun. A prefetch that has not begun yet is replaced by a user open. */
   started: boolean;
   aborted: boolean;
+  /** The user waits for it (not a background download that nobody opened yet). */
+  wanted: boolean;
+  /** The connection that is reading the message now. */
+  client?: ImapFlow | null;
   /** Bytes the cache holds for the saved body (for the cache size count). */
   savedBytes: number;
   /** Where the time went (for the log line about a slow open). */
-  times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
+  times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; /** Silence: asked for on a second connection after this time. */ askedAgainMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
 }
 
 /** An open that took longer than this gets a line in the log. */
@@ -90,7 +96,7 @@ export class MessageService {
 
   canLoadOlder(scope: ListScope): boolean {
     const base =
-      'uidvalidity IS NOT NULL AND history_complete = 0 AND oldest_synced_uid > 1 AND selectable = 1';
+      'uidvalidity IS NOT NULL AND history_complete = 0 AND oldest_synced_uid IS NOT NULL AND selectable = 1';
     let sql: string;
     let arg: unknown[] = [];
     switch (scope.kind) {
@@ -175,7 +181,10 @@ export class MessageService {
       if (!auto) this.opened(id);
     };
     const row = this.requireRow(id);
-    if (!auto) this.countOpen(row);
+    if (!auto) {
+      this.countOpen(row);
+      if (this.sessions.has(row.account_id)) this.sessions.get(row.account_id).keepForUser();
+    }
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
     // Mail that could not be read completely gets another try, until it failed too often.
     if (cached && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
@@ -193,6 +202,7 @@ export class MessageService {
       if (running.started || running.auto) {
         // A download that does not count as an open is running: wait for it (one download), and
         // then count this one.
+        running.wanted = true;
         return this.timed(row, running).then((b) => {
           opened();
           return b;
@@ -260,6 +270,7 @@ export class MessageService {
       auto,
       started: false,
       aborted: false,
+      wanted: lane === 'user',
       savedBytes: 0,
       times: {},
     };
@@ -350,18 +361,63 @@ export class MessageService {
     };
   }
 
+  /**
+   * The source for an open. When the server sends nothing for a while, the connection may be dead: the message is
+   * read over another one too, and the first that brings it wins. The silent one is not closed before that,
+   * because it may only be slow, and the server may refuse a new login. (Only the read is done twice, once.)
+   */
+  private async fetchWatched(row: MessageRow, lane: Priority, ctl: Fetching): Promise<Buffer> {
+    const session = this.sessions.get(row.account_id);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const t0 = performance.now();
+    const again = { started: false, aborted: false, times: {} };
+    const first = this.fetchSource(row, lane, ctl).finally(() => (ctl.client = null));
+    const silent = new Promise<ImapFlow>((res) => {
+      let seen: { client: ImapFlow; bytes: number; at: number } | null = null;
+      const look = () => {
+        const { client } = ctl;
+        const now = performance.now();
+        const bytes = client ? client.stats().received : 0;
+        if (!client) seen = null;
+        else if (!seen || seen.client !== client || seen.bytes !== bytes) seen = { client, bytes, at: now };
+        else if (ctl.wanted && now - seen.at >= session.openSilenceMs) return res(client);
+        timer = setTimeout(look, session.openSilenceMs / 10);
+      };
+      look();
+    });
+    try {
+      const got = await Promise.race([first, silent]);
+      if (Buffer.isBuffer(got)) return got;
+      const before = got.stats().received;
+      ctl.times.askedAgainMs = performance.now() - t0;
+      session.doubtResting();
+      const second = this.fetchSource(row, 'user', again);
+      const winner = await Promise.any([first, second.then((s) => ({ s }))]).catch(() => null);
+      if (winner === null) return await first; // both failed
+      if (Buffer.isBuffer(winner)) return winner;
+      if (got.stats().received === before) session.giveUp(got);
+      return winner.s;
+    } finally {
+      clearTimeout(timer);
+      again.aborted = true; // when it still waits for its turn: it does nothing then
+    }
+  }
+
   private async fetchSource(
     row: MessageRow,
     lane: Priority = 'user',
-    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times'>,
+    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times' | 'client'>,
   ): Promise<Buffer> {
     const asked = performance.now();
     const loc = await this.sourceLocation(row);
     const session = this.sessions.get(row.account_id);
-    return session.run(lane, async (c) => {
-      if (ctl?.aborted) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
+    const source = await session.run(lane, async (c) => {
+      if (ctl?.aborted) return null; // (not an error here: the pool would close a good connection)
       const times: Fetching['times'] = ctl?.times ?? {};
-      if (ctl) ctl.started = true;
+      if (ctl) {
+        ctl.started = true;
+        ctl.client = c;
+      }
       const start = jobStartOf(c);
       Object.assign(times, start);
       if (start) times.beforeMs = Math.max(0, performance.now() - asked - start.queueMs - start.connectMs);
@@ -411,6 +467,8 @@ export class MessageService {
       }
       return m.source;
     });
+    if (!source) throw new AppException('NOT_FOUND', 'Skipped: the message is being opened.');
+    return source;
   }
 
   private async fetchAndCache(row: MessageRow, ctl: Fetching, lane: Priority): Promise<MessageBody> {
@@ -420,7 +478,7 @@ export class MessageService {
     if ((row.size ?? 0) >= WORKER_MIN_BYTES) this.reader.warm();
     // A message that could only be read partly has its source stored: no new download for a new try.
     const source =
-      (row.body_state === 'cached' ? await this.storedSource(row.id) : null) ?? (await this.fetchSource(row, lane, ctl));
+      (row.body_state === 'cached' ? await this.storedSource(row.id) : null) ?? (await this.fetchWatched(row, lane, ctl));
     // Deleted or moved away while the download ran: drop it (and write no files for it).
     if (!this.ctx.messages.row(row.id)) {
       throw new AppException('NOT_FOUND', 'This message is no longer available.');
@@ -430,7 +488,7 @@ export class MessageService {
     ctl.times.parseMs = performance.now() - at;
     at = performance.now();
     try {
-      const body = await this.store(row, ctl, source, parsed);
+      const body = await usingFiles(attachmentDir(this.ctx, row.account_id, row.id), () => this.store(row, ctl, source, parsed));
       ctl.times.saveMs = performance.now() - at;
       return body;
     } catch (e) {
@@ -491,7 +549,7 @@ export class MessageService {
         ? htmlToLines(parsed.html ?? '')
         : parsed.text;
 
-    const attDir = join(this.ctx.dataDir, 'attachments', row.account_id, String(row.id));
+    const attDir = attachmentDir(this.ctx, row.account_id, row.id);
     const atts: {
       partId: string;
       filename: string | null;
@@ -611,9 +669,39 @@ export class MessageService {
 
   // ---------- attachments ----------
 
-  async prepareAttachment(attachmentId: number): Promise<PreparedAttachment> {
+  /** The file of an attachment, downloaded if needed. `use` can read it before anything may delete it. */
+  async withAttachment<T>(attachmentId: number, use: (a: PreparedAttachment) => Promise<T>): Promise<T> {
     const att = this.ctx.messages.attachmentRow(attachmentId);
     if (!att) throw new AppException('NOT_FOUND', 'Attachment not found.');
+    const row = this.requireRow(att.message_pk);
+    // It counts as just opened: the space for downloads is made with older ones first.
+    this.opened(row.id);
+    return usingFiles(attachmentDir(this.ctx, row.account_id, row.id), async () => use(await this.fileOf(att, row)));
+  }
+
+  private held = new Map<string, () => void>();
+
+  /** `hold`: keep the file until `releaseAttachment(hold)` (a window is asking the user what to do with it). */
+  prepareAttachment(attachmentId: number, hold?: string): Promise<PreparedAttachment> {
+    if (hold === undefined) return this.withAttachment(attachmentId, (a) => Promise.resolve(a));
+    return new Promise((resolve, reject) => {
+      this.withAttachment(attachmentId, (a) => {
+        const released = new Promise<void>((r) => this.held.set(hold, r));
+        resolve(a);
+        return released;
+      }).catch(reject);
+    });
+  }
+
+  releaseAttachment(hold: string): void {
+    this.held.get(hold)?.();
+    this.held.delete(hold);
+  }
+
+  private async fileOf(
+    att: NonNullable<ReturnType<EngineContext['messages']['attachmentRow']>>,
+    row: MessageRow,
+  ): Promise<PreparedAttachment> {
     const filename = safeFileName(att.filename, `attachment-${att.id}`);
     if (att.cached_path) {
       try {
@@ -629,7 +717,6 @@ export class MessageService {
         /* cache file vanished: fetch again */
       }
     }
-    const row = this.requireRow(att.message_pk);
     const source = await this.fetchSource(row);
     const parsed = await this.reader.read(source).catch((e: Error) => {
       throw new AppException('INTERNAL', 'This attachment could not be read. Save the message as a file instead.', {
@@ -638,7 +725,7 @@ export class MessageService {
     });
     const found = parsed.attachments[Number(att.part_id)];
     if (!found) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
-    const dir = join(this.ctx.dataDir, 'attachments', row.account_id, String(row.id));
+    const dir = attachmentDir(this.ctx, row.account_id, row.id);
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);
     await writeFile(path, found.content);
@@ -658,10 +745,10 @@ export class MessageService {
   ): Promise<{ contentType: string; data: Uint8Array } | null> {
     const att = this.ctx.messages.attachmentByContentId(messageId, contentId);
     if (!att) return null;
-    const prepared = await this.prepareAttachment(att.id);
-    if (prepared.size > MAX_CID_BYTES) return null;
-    const data = await readFile(prepared.path);
-    return { contentType: prepared.contentType, data: new Uint8Array(data) };
+    return this.withAttachment(att.id, async (prepared) => {
+      if (prepared.size > MAX_CID_BYTES) return null;
+      return { contentType: prepared.contentType, data: new Uint8Array(await readFile(prepared.path)) };
+    });
   }
 
   // ---------- images, older mail ----------

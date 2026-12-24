@@ -384,6 +384,7 @@ export function createEngine(opts: EngineOptions): Engine {
     [K in
       | 'engine.settings'
       | 'attachments.prepare'
+      | 'attachments.release'
       | 'messages.sourceBytes'
       | 'eml.open'
       | 'eml.close'
@@ -409,7 +410,8 @@ export function createEngine(opts: EngineOptions): Engine {
       return cleanBodyCache();
     },
     'system.powerChanged': (r) => sessions.setOnBattery(r.onBattery),
-    'attachments.prepare': (r) => messages.prepareAttachment(r.attachmentId),
+    'attachments.prepare': (r) => messages.prepareAttachment(r.attachmentId, r.hold),
+    'attachments.release': (r) => messages.releaseAttachment(r.hold),
     'messages.sourceBytes': (r) => messages.sourceBytes(r.messageId),
     'eml.open': (r) => eml.open(r),
     'eml.close': (r) => eml.close(r.token),
@@ -559,6 +561,11 @@ export function createEngine(opts: EngineOptions): Engine {
           ctx.log.warn({ err: String(e?.message ?? e) }, 'contacts backfill failed'),
         );
       });
+      phase('leftSecrets', () => {
+        void accounts.forgetLeftSecrets().catch((e) =>
+          ctx.log.warn({ err: String(e?.message ?? e) }, 'could not look for passwords that are still to be deleted'),
+        );
+      });
       phase('housekeeping', () => housekeeping.start());
       if ('repaired' in opened && opened.repaired) repairToldTo(db);
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
@@ -581,20 +588,32 @@ export function createEngine(opts: EngineOptions): Engine {
       if (limitMs !== undefined) {
         const end = Date.now() + limitMs;
         const left = (max = limitMs) => Math.max(0, Math.min(max, end - Date.now()));
+        const ms: Record<string, number> = {};
+        const timed = async <T>(step: string, p: Promise<T>): Promise<T> => {
+          const t = Date.now();
+          try {
+            return await p;
+          } finally {
+            ms[step] = Date.now() - t;
+          }
+        };
         // Little patience for work that goes on at the next start anyway, then cut the connections.
-        await within(housekeeping.stop(), left(1000));
-        await within(jobs.drain(), left(1000));
-        await compose.shutdown(left(3000));
+        await timed('housekeeping', within(housekeeping.stop(), left(1000)));
+        await timed('jobs', within(jobs.drain(), left(1000)));
+        await timed('sending', compose.shutdown(left(3000)));
         actions.stop();
-        await within(actions.drain(), left(1000));
-        await within(sessions.shutdown(), left());
+        await timed('changes', within(actions.drain(), left(1000)));
+        await timed('connections', within(sessions.shutdown(), left()));
         const rest = Promise.allSettled([compose.drain(), jobs.drain(), senders.choices.idle(), actions.drain(), cacheCleaning]);
-        const finished = (await within(rest, left())) !== undefined;
+        const finished = (await timed('rest', within(rest, left()))) !== undefined;
         ctx.hub.close();
         // Something still runs: leave the database open for it. The process ends now, and what was
         // written is safe without a clean close.
+        const t = Date.now();
         if (finished) db.close();
-        else ctx.log.warn('closing with work in progress');
+        ms['database'] = Date.now() - t;
+        if (finished) ctx.log.info({ ms }, 'closed; time of each step');
+        else ctx.log.warn({ ms }, 'closing with work in progress');
         return;
       }
       await housekeeping.stop();

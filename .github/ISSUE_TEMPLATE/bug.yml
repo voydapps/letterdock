@@ -1,0 +1,54 @@
+name: Something does not work
+description: Report a problem with Letterdock.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everybody can read this report. **Please do not include passwords, email addresses or the text of private mail**, also not in pictures.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: And what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can I make it happen?
+      placeholder: |
+        1. Open ...
+        2. Click ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Letterdock version
+      description: You find it in Settings, on the About page.
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: Windows 11
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Email provider
+      description: Only if the problem is about one account.
+      options:
+        - Gmail or Google Workspace
+        - Outlook.com or Microsoft 365
+        - iCloud Mail
+        - Yahoo Mail or AOL Mail
+        - Another one (please say which one above)
+  - type: textarea
+    id: log
+    attributes:
+      label: Lines from the log
+      description: Optional. "Open log folder" in Settings shows the files. Copy only the lines from the time of the problem, and remove names and addresses first. Please do not attach whole files.
+      render: text

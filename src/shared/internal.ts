@@ -130,7 +130,9 @@ export interface MainToEngineMethods {
   'quit.sendNow': { req: { limitMs: number }; res: SendNowResult };
   /** Finish and close the database. The process is stopped after the answer (or after the limit). */
   'engine.shutdown': { req: { limitMs: number }; res: void };
-  'attachments.prepare': { req: { attachmentId: number }; res: PreparedAttachment };
+  /** `hold`: a new word. The file is not deleted until `attachments.release` with the same word. */
+  'attachments.prepare': { req: { attachmentId: number; hold?: string }; res: PreparedAttachment };
+  'attachments.release': { req: { hold: string }; res: void };
   /** The raw message (RFC 822 bytes) and its subject, for "Save as .eml". Needs a connection. */
   'messages.sourceBytes': { req: { messageId: number }; res: { data: Uint8Array; subject: string } };
   /** Files picked in the native dialog: the engine copies them and returns opaque tokens. */

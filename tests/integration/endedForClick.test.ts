@@ -1,0 +1,132 @@
+// A sync or background job whose connection gave nothing for a long time is ended when the user clicks, and is done
+// again. What it had noted before that must not make the second run skip something.
+import { afterEach, expect, it } from 'vitest';
+import type { SyncResult } from '../../src/engine/imap/syncFolder';
+import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
+import { PLUGINS_GMAIL, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
+
+let imap: FakeImapServer;
+let h: Harness;
+let acc: string;
+let clicking: ReturnType<typeof setInterval> | null = null;
+afterEach(async () => {
+  if (clicking) clearInterval(clicking);
+  clicking = null;
+  await h.cleanup();
+  await imap.close();
+});
+
+const mail = (n: number, hoursOld = 1) => {
+  const date = new Date(Date.now() - hoursOld * 3_600_000 - n * 1000);
+  return { raw: rawMessage({ subject: `M${n}`, messageId: `<m${n}@x>`, text: `body of ${n}`, date }), internaldate: date, gmThrid: String(1000 + n) };
+};
+const db = () => h.engine.ctx.db;
+const count = (sql: string) => db().prepare(sql).pluck().get() as number;
+const session = () => h.engine.sessions.get(acc);
+const inboxId = () => h.folderByRole(acc, 'inbox').id;
+
+async function boot(o: FakeImapOptions, ready = true) {
+  imap = await startFakeImap(o);
+  h = await createHarness(imap, {
+    connTimings: { openSilenceMs: 100, aliveTimeoutMs: 400, watchdogTimeoutMs: 2000, readSilenceMs: 300, backgroundLongMs: 100, workSilenceMs: 60_000 },
+  });
+  h.settings.maxWorkConnectionsPerAccount = 1;
+  if (ready) await add();
+}
+async function add() {
+  acc = (await h.addAccount()).id;
+  await waitForInboxCursors(h, [acc]);
+  await waitFor('every folder', () => h.engine.ctx.folders.rowsForAccount(acc).every((f) => f.selectable !== 1 || f.uidnext !== null));
+  await waitFor('online', () => session().getStatus().state === 'online');
+}
+/** The next command that fits (or the next `times`) gets no answer. The user clicks all the time, so its job is ended and done again. */
+function loseOne(command: string, fits: (words: string) => boolean = () => true, times = 1) {
+  const real = imap.raw.getCommandHandler(command);
+  if (!real) throw new Error(`no ${command}`);
+  const lost = { n: 0 };
+  imap.raw.setCommandHandler(command, (c, parsed, data, callback) => {
+    if (lost.n < times && fits(String(data))) lost.n++;
+    else real(c, parsed, data, callback);
+  });
+  clicking = setInterval(() => {
+    if (acc && h.engine.sessions.has(acc)) void session().run('user', (c) => c.noop()).catch(() => undefined);
+  }, 50);
+  return lost;
+}
+
+it('conversations of Gmail: every old mail gets its own', async () => {
+  await boot({ plugins: PLUGINS_GMAIL, inbox: Array.from({ length: 400 }, (_, i) => mail(i)) });
+  await new Promise((r) => setTimeout(r, 300));
+  db().prepare("UPDATE message SET thread_id = 'old' || id").run();
+  db().prepare("DELETE FROM kv WHERE k LIKE 'thrid_done%'").run();
+  const lost = loseOne('UID FETCH');
+  await (session() as unknown as { backfillThreadIds(): Promise<void> }).backfillThreadIds();
+  expect(lost.n).toBe(1);
+  expect(count("SELECT COUNT(*) FROM message WHERE thread_id LIKE 'g:%'")).toBe(400);
+}, 60_000);
+
+it.each([1, 2, 3])('the first sync of the Inbox, ended at the previews of step %i of 3: new mail is announced after it, and all mail counts', async (step) => {
+  await boot({ inbox: Array.from({ length: 230 }, (_, i) => mail(i, 30)) }, false);
+  let peeks = 0;
+  const lost = loseOne('UID FETCH', (d) => /BODY\.PEEK\[1?\]/.test(d) && ++peeks === step);
+  const seen: SyncResult[] = [];
+  const light = h.engine.ctx.light!;
+  const real = light.onNewMail.bind(light);
+  light.onNewMail = (f, r) => (f.role === 'inbox' && seen.push(r as SyncResult), real(f, r));
+  const choices: number[] = [];
+  const senders = h.engine.ctx.senders!;
+  const after = senders.afterSync.bind(senders);
+  senders.afterSync = (f, r) => (f.role === 'inbox' && choices.push(r.added.length), after(f, r));
+  await add();
+  expect(lost.n).toBe(1);
+  clearInterval(clicking!);
+  expect(seen[0]).toMatchObject({ kind: 'initial' });
+  expect(new Set(seen[0]!.added).size).toBe(230);
+  expect(choices[0]).toBe(230);
+  imap.deliver('INBOX', mail(999, 0));
+  await session().syncFolderById(inboxId());
+  await waitFor('told', () => h.eventsOfType('notify:newMail').length > 0);
+  expect(h.eventsOfType('notify:newMail').flatMap((e) => e.messages.map((m) => m.subject))).toEqual(['M999']);
+}, 60_000);
+
+it('previews of older mail: none stays empty', async () => {
+  await boot({ inbox: Array.from({ length: 30 }, (_, i) => mail(i)) });
+  await waitFor('previews', () => count("SELECT COUNT(*) FROM message WHERE snippet LIKE 'body%'") === 30);
+  await new Promise((r) => setTimeout(r, 300));
+  for (const words of [/BODYSTRUCTURE/, /BODY\.PEEK\[/]) {
+    db().prepare("UPDATE message SET snippet = '', snippet_checked = 0").run();
+    const lost = loseOne('UID FETCH', (d) => words.test(d));
+    await (session() as unknown as { backfillSnippets(): Promise<void> }).backfillSnippets();
+    clearInterval(clicking!);
+    expect(lost.n, String(words)).toBe(1);
+    expect(count("SELECT COUNT(*) FROM message WHERE snippet LIKE 'body%'"), String(words)).toBe(30);
+  }
+}, 60_000);
+
+it.each(['previews', 'conversations'])('%s: a new connection while the work of the old one still ends: it goes on', async (what) => {
+  await boot({ plugins: PLUGINS_GMAIL, inbox: Array.from({ length: 5 }, (_, i) => mail(i)) });
+  await waitFor('previews', () => count("SELECT COUNT(*) FROM message WHERE snippet LIKE 'body%'") === 5);
+  await new Promise((r) => setTimeout(r, 300));
+  db().prepare("UPDATE message SET snippet = '', snippet_checked = 0, thread_id = 'old' || id").run();
+  db().prepare("DELETE FROM kv WHERE k LIKE 'thrid_done%'").run();
+  const s = session() as unknown as { backfillSnippets(): Promise<void>; backfillThreadIds(): Promise<void>; pool: { dropAll(): void } };
+  const start = () => (what === 'previews' ? s.backfillSnippets() : s.backfillThreadIds());
+  const held = imap.holdCommands(['UID FETCH']);
+  const first = start();
+  await waitFor('asked', () => held.held() === 1);
+  await start(); // as every new connection does
+  s.pool.dropAll();
+  imap.allowCommands();
+  await first;
+  const done = what === 'previews' ? "snippet LIKE 'body%'" : "thread_id LIKE 'g:%'";
+  await waitFor('all of them', () => count(`SELECT COUNT(*) FROM message WHERE ${done}`) === 5, 4000);
+});
+
+it.each([1, 2, 3, 4])('the previews of the first sync are cut %i times: they come without a new connection', async (times) => {
+  await boot({ inbox: Array.from({ length: 230 }, (_, i) => mail(i, 30)) }, false);
+  const lost = loseOne('UID FETCH', (d) => /BODY\.PEEK\[1?\]/.test(d), times);
+  await add();
+  await waitFor('all cut', () => lost.n === times);
+  clearInterval(clicking!);
+  await waitFor('all previews', () => count("SELECT COUNT(*) FROM message WHERE snippet LIKE 'body%'") === 230, 6000);
+}, 60_000);

@@ -1,6 +1,6 @@
 // Quit and "Restart to update": the order of the steps, every way back, and that no step can hang.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { QUIT_LIMITS, QuitFlow, type QuitDeps, type QuitWindow } from '../../src/main/quitFlow';
+import { EXIT_MS, exitSoon, QUIT_LIMITS, QuitFlow, type QuitDeps, type QuitWindow } from '../../src/main/quitFlow';
 import type { QuitInfo, SendNowResult } from '../../src/shared/internal';
 
 const never = <T>() => new Promise<T>(() => undefined);
@@ -42,14 +42,21 @@ class World {
   sendNow: () => Promise<SendNowResult> = async () => ({ unsent: 0, failed: 0 });
   answers: boolean[] = [];
   asked: string[] = [];
-  shutdown: () => Promise<void> = async () => undefined;
+  shutdown: (limitMs: number) => Promise<void> = async () => undefined;
+  saves: () => Promise<void> = async () => undefined;
+  logged: { data: Record<string, unknown>; text: string }[] = [];
   stays = 0;
+  /** How long the user looks at a question. */
+  think = 0;
   readonly flow: QuitFlow;
 
   constructor() {
     const d: QuitDeps = {
       composeWindows: () => this.windows,
-      waitForSaves: async () => void this.order.push('saves'),
+      waitForSaves: () => {
+        this.order.push('saves');
+        return this.saves();
+      },
       quitInfo: () => this.info(),
       sendNow: () => {
         this.order.push('send');
@@ -57,17 +64,18 @@ class World {
       },
       ask: async (q) => {
         this.asked.push(q.message);
+        if (this.think > 0) await new Promise((r) => setTimeout(r, this.think));
         return this.answers.shift() ?? false;
       },
       stay: () => void this.stays++,
       showSending: (n) => void this.order.push(`sending ${n}`),
       hideWindows: () => void this.order.push('hide'),
-      shutdownEngine: () => {
+      shutdownEngine: (limitMs) => {
         this.order.push('engine');
-        return this.shutdown();
+        return this.shutdown(limitMs);
       },
       dispose: () => void this.order.push('dispose'),
-      log: { info: () => undefined, warn: () => undefined },
+      log: { info: (o, m) => void this.logged.push({ data: o as Record<string, unknown>, text: m }), warn: () => undefined },
     };
     this.flow = new QuitFlow(d);
   }
@@ -197,6 +205,58 @@ describe('QuitFlow', () => {
     w = new World();
     w.info = () => Promise.reject(new Error('engine is restarting'));
     expect((await run()).ok).toBe(true);
+  });
+
+  it('an engine that never says anything: closed after about 10 s in all, and the engine still gets some time', async () => {
+    let given = 0;
+    w.info = () => never();
+    w.shutdown = (ms) => ((given = ms), never());
+    const r = await run();
+    expect(r.ok).toBe(true);
+    expect(r.ms + EXIT_MS).toBeLessThanOrEqual(10_500);
+    expect(given).toBeGreaterThanOrEqual(QUIT_LIMITS.engineMinMs);
+    expect(w.order.at(-1)).toBe('dispose');
+  });
+
+  it('... also when a save hangs as well', async () => {
+    w.info = () => never();
+    w.saves = () => new Promise((r) => setTimeout(r, 3000));
+    w.shutdown = () => never();
+    expect((await run()).ms + EXIT_MS).toBeLessThanOrEqual(14_000);
+  });
+
+  it('the limit does not run while a question is on the screen', async () => {
+    let given = 0;
+    w.info = async () => ({ scheduled: 1, waiting: 0, ready: 0 });
+    w.answers = [true];
+    w.think = 5 * 60_000;
+    w.shutdown = async (ms) => void (given = ms);
+    const r = await run('quit', 10 * 60_000);
+    expect(r.ok).toBe(true);
+    expect(r.ms).toBeGreaterThanOrEqual(5 * 60_000);
+    expect(given).toBe(QUIT_LIMITS.engineMs);
+  });
+
+  it('the log says how long each step took', async () => {
+    w.info = async () => ({ scheduled: 1, waiting: 0, ready: 1 });
+    w.answers = [true];
+    w.think = 4000;
+    w.sendNow = () => new Promise((r) => setTimeout(() => r({ unsent: 0, failed: 0 }), 700));
+    w.windows = [new FakeWindow(w, 'a', 500)];
+    w.shutdown = () => new Promise((r) => setTimeout(r, 1200));
+    await run();
+    const line = w.logged.find((l) => l.text === 'closed; time of each step')!;
+    expect(line.data).toMatchObject({ reason: 'quit', ms: { question: 4000, windows: 500, send: 700, engine: 1200 } });
+  });
+
+  it('a window that does not let the app go: the process ends all the same', async () => {
+    let ended = 0;
+    const said: string[] = [];
+    exitSoon({ exit: () => void ended++, warn: (m) => void said.push(m) });
+    await vi.advanceTimersByTimeAsync(EXIT_MS - 100);
+    expect(ended).toBe(0);
+    await vi.advanceTimersByTimeAsync(300);
+    expect([ended, said.length]).toEqual([1, 1]);
   });
 
   it('a second quit while one runs joins it; a message window opened meanwhile is closed too', async () => {

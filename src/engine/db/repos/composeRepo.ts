@@ -1,4 +1,5 @@
 // Outbox, local draft state and picked compose files.
+import { basename, dirname } from 'node:path';
 import type { Db } from '../connection';
 
 export interface OutboxRow {
@@ -291,6 +292,13 @@ export class ComposeRepo {
       .iterate() as IterableIterator<{ j: string }>;
     for (const { j } of rows) for (const m of j.matchAll(/file:[0-9a-f-]{36}/g)) out.add(m[0]);
     return out;
+  }
+
+  /** What in this folder of the data folder has a row: names of files, for "compose" of the folder around the file. */
+  ownedFiles(folder: 'outbox' | 'scheduled' | 'compose'): Set<string> {
+    const sql = { outbox: 'SELECT raw_path FROM outbox', scheduled: 'SELECT raw_path FROM scheduled_send', compose: 'SELECT path FROM compose_file' };
+    const paths = this.db.prepare(sql[folder]).pluck().all() as (string | null)[];
+    return new Set(paths.map((p) => basename(folder === 'compose' ? dirname(p ?? '') : (p ?? ''))));
   }
 
   setPausedSendAt(draftId: string, at: number | null): void {

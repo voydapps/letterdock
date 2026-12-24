@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { MAIL_TEXT_SIZES, type AppSettings, type OAuthSettings, type OAuthSettingsUpdate, type QuickReply } from '../shared/ipc';
 import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REPLY_TEXT_MAX } from '../shared/ipc';
 import { AppException } from '../shared/errors';
 import { BUILT_IN_MICROSOFT_CLIENT_ID } from './buildConfig';
 import { isValidTenant } from './oauth/microsoft';
+import { isMissing, isUnreadable, putAside, readAtOnce, readPatiently, replaceFile } from './safeFile';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   notifications: { enabled: true, mutedAccountIds: [], showPreview: true, sound: true },
@@ -107,68 +107,177 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
   return out;
 }
 
-/** A virus scanner or a backup program can hold the file for a moment. */
-function readPatiently(path: string): string {
-  for (let i = 0; ; i++) {
-    try {
-      return readFileSync(path, 'utf8');
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code ?? '';
-      if (i >= 5 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw e;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+/**
+ * A change by a window that shows the defaults, for settings that are something else. A group or a list comes whole:
+ * only what differs from the defaults is what the user changed.
+ */
+function onTopOf(real: Partial<AppSettings>, patch: Partial<AppSettings>): Partial<AppSettings> {
+  type Bag = Record<string, unknown>;
+  // (The default of every list is empty: everything in it was added.)
+  const both = (first: unknown[], second: unknown[]) => [...first, ...second.filter((v) => !first.some((f) => isDeepStrictEqual(f, v)))];
+  const out: Bag = { ...patch };
+  for (const [key, v] of Object.entries(patch)) {
+    const now = (real as Bag)[key];
+    if (Array.isArray(v)) {
+      // (The newest command is the first one.)
+      out[key] = key === 'recentCommands' ? both(v, now as unknown[]) : both(now as unknown[], v);
+    } else if (v !== null && typeof v === 'object') {
+      const shown = (DEFAULT_SETTINGS as unknown as Bag)[key] as Bag;
+      const merged: Bag = { ...(now as Bag) };
+      for (const [k, w] of Object.entries(v)) {
+        if (Array.isArray(w)) merged[k] = both(merged[k] as unknown[], w);
+        else if (w !== shown[k]) merged[k] = w;
+      }
+      out[key] = merged;
     }
   }
+  return out;
 }
+
+/** Look again this often for a settings file that could not be read. */
+const RETRY_MS = 1000;
+const NO_LIMIT = 1e9;
 
 /** Non-secret settings in settings.json. */
 export class SettingsStore {
-  private file: StoredFile;
+  private file: StoredFile = { app: mergeSettings(undefined), oauth: { microsoft: { ...DEFAULT_OAUTH } } };
   /** Why settings.json could not be read at the start (the defaults are used then). For the log. */
   readonly loadError: string | null = null;
+  /** The file was damaged, so the defaults are used from now on. (A file that only cannot be read right now is read again.) */
+  wasReset = false;
+  /** It could not be read at the start: parts of the app may have begun with defaults. */
+  readonly wasLate: boolean = false;
 
-  /** An unreadable settings file must be put aside before a new one is written. */
-  private setAside = false;
+  /** The file is there but was not read: read it before a new one is written. */
+  private unread = true;
+  /** It could not be read, and may be fine: the user's settings are not known yet. */
+  private waiting = false;
+  private triedAt = -Infinity;
+  private onRead: (() => void)[] = [];
+  private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly path: string) {
+    try {
+      this.read();
+    } catch (e) {
+      // (The error of JSON.parse quotes the file.)
+      this.loadError = e instanceof SyntaxError ? 'The file is damaged: no JSON with settings in it.' : String((e as Error)?.message ?? e);
+      this.waiting = isUnreadable(e);
+      this.wasLate = this.waiting;
+      this.wasReset = !this.waiting;
+      // Damaged content will not get better, and it may hold what the user typed (quick replies!): keep it.
+      if (e instanceof SyntaxError) {
+        try {
+          this.startNew();
+        } catch {
+          /* the next change tries again */
+        }
+      }
+    }
+  }
+
+  /** False: the file could not be read yet, and these are the defaults, not what the user chose. */
+  get known(): boolean {
+    return !this.waiting;
+  }
+
+  /** Run this when the file was read (or found to be damaged): now, or as soon as that is possible. */
+  whenRead(run: () => void): void {
+    if (this.known) return run();
+    this.onRead.push(run);
+    this.timer ??= setInterval(() => this.tryAgain(), RETRY_MS);
+    this.timer.unref?.();
+  }
+
+  /** One quick look, at most once a second: `get` is called very often. */
+  private tryAgain(read = readAtOnce): void {
+    if (!this.waiting || performance.now() - this.triedAt < RETRY_MS * 0.9) return;
+    this.triedAt = performance.now();
+    try {
+      this.read(read);
+    } catch (e) {
+      if (isUnreadable(e)) return;
+      this.damaged();
+    }
+    this.arrived();
+  }
+
+  /** For what is decided once and early: if the file could not be read yet, wait once more for it (250 ms). */
+  waitABit(): void {
+    this.triedAt = -Infinity;
+    this.tryAgain(readPatiently);
+  }
+
+  private damaged(): void {
+    this.wasReset = true;
+    try {
+      this.startNew();
+    } catch {
+      /* the next change tries again */
+    }
+  }
+
+  private arrived(): void {
+    if (!this.waiting) return;
+    this.waiting = false;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    for (const run of this.onRead.splice(0)) run();
+  }
+
+  private read(readFile: (path: string) => Buffer = readPatiently): void {
     let raw: Partial<StoredFile> = {};
     try {
-      const v = JSON.parse(readPatiently(path)) as unknown;
+      const v = JSON.parse(readFile(this.path).toString('utf8')) as unknown;
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SyntaxError('The file does not hold settings.');
       raw = v as Partial<StoredFile>;
     } catch (e) {
-      // No file is the first run. Anything else is a problem worth a line in the log.
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.loadError = String((e as Error)?.message ?? e);
-        this.setAside = true;
-        // Damaged content will not get better. A file that is only locked now may be fine at the next start.
-        if (e instanceof SyntaxError) this.keepUnreadable();
-      }
+      if (!isMissing(e)) throw e; // no file is the first run
     }
     this.file = {
       app: mergeSettings(raw.app),
       oauth: { microsoft: { ...DEFAULT_OAUTH, ...(raw.oauth?.microsoft ?? {}) } },
     };
+    this.unread = false;
+  }
+
+  private startNew(): void {
+    putAside(this.path);
+    this.unread = false;
+  }
+
+  /** Before a change: what is in the file must be known, or it would be lost. */
+  private ensureRead(): void {
+    if (!this.unread) return;
+    try {
+      this.read();
+    } catch (e) {
+      if (isUnreadable(e)) {
+        throw new AppException('INTERNAL', 'Letterdock cannot read its settings file right now. Try again in a moment.', {
+          retryable: true,
+        });
+      }
+      this.wasReset ||= this.waiting; // (else it was told at the start)
+      this.startNew();
+    }
+    this.arrived();
   }
 
   /**
-   * Put a settings file that could not be read aside as settings.json.corrupt, so nothing the user typed
-   * is lost (quick replies!). An older one is not overwritten.
+   * For jobs that delete, download or install something because of a setting: as long as the settings are not known,
+   * values with which they do nothing.
    */
-  private keepUnreadable(): void {
-    let to = `${this.path}.corrupt`;
-    if (existsSync(to)) to = `${this.path}.${new Date().toISOString().replace(/[^0-9]/g, '')}.corrupt`;
-    try {
-      renameSync(this.path, to);
-      this.setAside = false;
-    } catch {
-      /* save() tries again before it writes a new file */
-    }
+  careful(): AppSettings {
+    const s = this.get();
+    if (this.known) return s;
+    return { ...s, maxBodyCacheMB: NO_LIMIT, imageCacheMaxMb: NO_LIMIT, imageCacheMaxAgeDays: NO_LIMIT, prefetchDays: 0, autoUpdateCheck: false };
   }
 
   /** Reads the Windows accent colour; set by the main process. */
   accent: () => string | undefined = () => undefined;
 
   get(): AppSettings {
+    this.tryAgain();
     const out = structuredClone(this.file.app) as AppSettings;
     const accent = out.useWindowsAccent ? this.accent() : undefined;
     if (accent) out.windowsAccent = accent;
@@ -176,12 +285,14 @@ export class SettingsStore {
   }
 
   set(patch: Partial<AppSettings>): AppSettings {
-    this.file.app = mergeSettings({ ...this.file.app, ...patch });
-    this.save();
+    const late = this.waiting; // the window that sends this shows the defaults
+    this.ensureRead();
+    this.save({ ...this.file, app: mergeSettings({ ...this.file.app, ...(late ? onTopOf(this.file.app, patch) : patch) }) });
     return this.get();
   }
 
   getOAuth(): OAuthSettings {
+    this.tryAgain();
     const m = this.file.oauth.microsoft;
     const override = m.clientIdOverride.trim();
     return {
@@ -204,17 +315,15 @@ export class SettingsStore {
       if (!isValidTenant(tenant)) {
         throw new AppException('INVALID_INPUT', 'Use common, organizations, consumers, a tenant ID or a domain name.');
       }
-      this.file.oauth.microsoft = { clientIdOverride, tenant };
-      this.save();
+      this.ensureRead();
+      this.save({ ...this.file, oauth: { microsoft: { clientIdOverride, tenant } } });
     }
     return this.getOAuth();
   }
 
-  private save(): void {
-    if (this.setAside) this.keepUnreadable();
-    mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.file, null, 2));
-    renameSync(tmp, this.path);
+  /** A change that cannot be saved is not used either. */
+  private save(next: StoredFile): void {
+    replaceFile(this.path, JSON.stringify(next, null, 2));
+    this.file = next;
   }
 }

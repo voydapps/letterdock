@@ -7,6 +7,7 @@
 // fails, the stream fails too and the mark is never sent.
 import { Readable } from 'node:stream';
 import type { Transporter } from 'nodemailer';
+import { whileUploading } from '../uploads';
 
 export type SendOutcome =
   | { kind: 'accepted'; rejected: string[] }
@@ -60,7 +61,7 @@ export async function sendOnce(
     done();
   });
   try {
-    const info = (await transport.sendMail(mail)) as { rejected?: (string | { address: string })[] };
+    const info = (await whileUploading(mail.raw.length, () => transport.sendMail(mail))) as { rejected?: (string | { address: string })[] };
     // Cannot happen with the nodemailer we ship (smtpSend.test.ts checks it); without the mark the promise
     // "never sent twice" would be empty, so it must be noticed.
     if (!handedOver) throw new HandOverMissed();

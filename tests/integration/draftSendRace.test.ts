@@ -136,6 +136,25 @@ describe('sending a draft leaves no copy in the server Drafts folder', () => {
     expect(h.folderMessages(drafts.id)).toHaveLength(0);
   });
 
+  it('thrown away in another window while the message is being built: the copy goes', async () => {
+    const { h, acc } = await boot();
+    const req = await newReq(h, acc.id, 'Thrown away');
+    await call(h, 'compose.saveDraft', req);
+    await waitFor('uploaded', () => serverDrafts().length === 1);
+    await h.engine.compose.drain();
+    const hold = imap!.holdCommands(['UID SEARCH']); // the look for the copy, before it is deleted
+    const sending = call(h, 'compose.send', req);
+    await call(h, 'compose.discard', { draftId: req.draftId });
+    expect(tombstones(h)).toBe(1);
+    await sending;
+    await waitFor('mail sent', () => smtp!.mails.length === 1);
+    await waitFor('draft forgotten', () => h.engine.ctx.db.prepare('SELECT count(*) FROM draft_state').pluck().get() === 0);
+    hold.release();
+    await waitFor('outbox empty', async () => (await call<OutboxItem[]>(h, 'outbox.list')).length === 0);
+    await settle();
+    expect([serverDrafts().length, tombstones(h)]).toEqual([0, 0]);
+  });
+
   it('a copy that only shows up in a later sync is dropped too (never listed)', async () => {
     const { h, acc, drafts } = await boot();
     const hold = imap!.holdCommands(['APPEND'], isDraftsAppend);

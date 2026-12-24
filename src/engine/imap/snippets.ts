@@ -9,6 +9,7 @@ import { dropCutCode, fullerPreview, isPadded, isThinPreview, looksLikeMarkup, m
 import { isRefusal } from './badMail';
 import { pickSnippetPart, type FetchedLike, type SnippetPart } from './parse';
 import { toSequenceSet } from './syncDiff';
+import { stillConnected } from './syncFolder';
 
 const PEEK_BYTES = 3072;
 /**
@@ -87,6 +88,7 @@ async function peekGroup(
       { uid: true, bodyParts: [{ key, start: 0, maxLength }] },
       { uid: true },
     )) as unknown as { uid: number; bodyParts?: Map<string, Buffer> }[];
+    stillConnected(client);
     const again: number[] = [];
     for (const r of rows) {
       const buf = r.bodyParts?.get(key.toLowerCase()) ?? r.bodyParts?.get(key);
@@ -219,6 +221,7 @@ export async function backfillSnippetBatch(
     if (again && isRefusal(client, e)) ctx.messages.markSnippetChecked(ids);
     throw e;
   })) as unknown as FetchedLike[];
+  stillConnected(client);
   const stats = { failed: false, lost: false };
   const filled = await fillSnippets(ctx, client, rows, idByUid, stats);
   const tried = stats.failed && !(again && !stats.lost) ? filled : ids;

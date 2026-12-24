@@ -60,7 +60,7 @@ export class TokenManager {
         const err = e instanceof AppException ? e.appError : (e as { code: string });
         if (err.code === 'OAUTH_REAUTH_REQUIRED') {
           // The refresh token is dead: forget the access token so nothing keeps using it.
-          await this.store.set(accountId, { accessToken: '', accessExpiresAt: 0 });
+          await this.store.set(accountId, { accessToken: '', accessExpiresAt: 0 }, { keep: true });
           this.onReauthNeeded(accountId);
         } else if (
           rec?.accessToken &&
@@ -79,7 +79,7 @@ export class TokenManager {
       accessExpiresAt: tokens.expiresAt,
       // Microsoft rotates refresh tokens: always keep the newest one.
       refreshToken: tokens.refreshToken ?? refreshToken,
-    });
+    }, { keep: true });
     return { kind: 'oauth', accessToken: tokens.accessToken, expiresAt: tokens.expiresAt };
   }
 

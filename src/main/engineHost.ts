@@ -1,7 +1,7 @@
 // Forks and supervises the engine utility process (ARCHITECTURE section 2).
 import { utilityProcess, type UtilityProcess } from 'electron';
 import type { AppEvent } from '../shared/ipc';
-import { makeError, toAppError } from '../shared/errors';
+import { makeError, STILL_PREPARING, toAppError } from '../shared/errors';
 import type { DbProblem, DbRecovery, DbRepairSummary, EngineInit, EngineInitResult } from '../shared/internal';
 import { RpcPeer, type WireMessage } from '../shared/rpcPeer';
 import { JobWatch } from './jobWatch';
@@ -123,7 +123,7 @@ export class EngineHost {
       if (this.stopping) return;
       late = true;
       this.opts.log.warn('the engine needs long to start');
-      refuse(makeError('INTERNAL', 'Letterdock is still preparing your mail. Try again in a moment.', { retryable: true }));
+      refuse(makeError('INTERNAL', 'Letterdock is still preparing your mail. Try again in a moment.', { retryable: true, details: STILL_PREPARING }));
       this.opts.onSlowStart?.(done.signal);
     }, SLOW_START_MS);
     const over = (): void => {

@@ -4,6 +4,7 @@ import type { ImapFlow } from 'imapflow';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
 import { toSequenceSet } from './syncDiff';
+import { stillConnected } from './syncFolder';
 
 const BATCH = 300;
 
@@ -37,13 +38,15 @@ export async function backfillThreadIdsBatch(
   if (!serverHasThreadIds(client)) return null;
   const todo = ctx.messages.threads.gmailTodo(folder.id, BATCH, below.uid);
   if (todo.length === 0) return 0;
-  below.uid = Math.min(...todo.map((t) => t.uid));
   const byUid = new Map(todo.map((t) => [t.uid, t.id]));
   const rows = (await client.fetchAll(
     toSequenceSet([...byUid.keys()]),
     { uid: true, threadId: true },
     { uid: true },
   )) as unknown as { uid: number; threadId?: string }[];
+  // Only now: a job that broke off is done again with the same `below`.
+  stillConnected(client);
+  below.uid = Math.min(...todo.map((t) => t.uid));
   const items: { id: number; gmThrid: string }[] = [];
   for (const r of rows) {
     const id = byUid.get(r.uid);

@@ -183,6 +183,7 @@ export class AccountSession {
   /** The question to the main connection that waits for its answer. */
   private question: Question | null = null;
   private backfillRunning = false;
+  private backfillAgain = false;
   private backfilled = new Map<FolderId, number>();
   private readonly prefetcher: Prefetcher;
   private readonly gaps: GapRunner;
@@ -1294,13 +1295,18 @@ export class AccountSession {
 
   private threadIdsRunning = false;
   private threadIdsUnsupported = false;
+  private threadIdsAgain = false;
 
   /**
    * Gmail tells which messages belong to one conversation. Rows stored before we asked for that get
    * it now, folder by folder, on the lowest-priority lane. Once per folder (kv marker).
    */
   private async backfillThreadIds(): Promise<void> {
-    if (this.threadIdsRunning || this.stopped || this.threadIdsUnsupported) return;
+    if (this.stopped || this.threadIdsUnsupported) return;
+    if (this.threadIdsRunning) {
+      this.threadIdsAgain = true; // it may be ending right now, together with the old connection
+      return;
+    }
     this.threadIdsRunning = true;
     try {
       for (const f of this.syncableFolders()) {
@@ -1328,6 +1334,10 @@ export class AccountSession {
       this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'conversation id backfill stopped');
     } finally {
       this.threadIdsRunning = false;
+      if (this.threadIdsAgain) {
+        this.threadIdsAgain = false;
+        void this.backfillThreadIds();
+      }
     }
   }
 
@@ -1403,7 +1413,11 @@ export class AccountSession {
    * small batches, so user actions and sync always go first. Bounded per folder and per session.
    */
   private async backfillSnippets(): Promise<void> {
-    if (this.backfillRunning || this.stopped) return;
+    if (this.stopped) return;
+    if (this.backfillRunning) {
+      this.backfillAgain = true;
+      return;
+    }
     this.backfillRunning = true;
     try {
       for (const f of this.syncableFolders()) {
@@ -1429,6 +1443,10 @@ export class AccountSession {
       this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'snippet backfill failed');
     } finally {
       this.backfillRunning = false;
+      if (this.backfillAgain) {
+        this.backfillAgain = false;
+        void this.backfillSnippets();
+      }
     }
   }
 
@@ -1464,6 +1482,9 @@ export class AccountSession {
     });
   }
 
+  /** Folder -> what its first sync stored, until one gets to its end. */
+  private firstSyncs = new Map<FolderId, Set<number>>();
+
   /** Coalesces concurrent requests: one run in flight, at most one queued re-run. */
   private syncFolderRow(folder: FolderRow, priority: Priority): Promise<void> {
     // A folder that is created or renamed here but not on the server yet cannot be synced.
@@ -1485,14 +1506,17 @@ export class AccountSession {
           entry.rerun = false;
           const fresh = this.ctx.folders.row(folder.id);
           if (!fresh) return;
+          const stored = this.firstSyncs.get(fresh.id) ?? new Set<number>();
+          this.firstSyncs.set(fresh.id, stored);
           const res = await this.withFolderLock(folder.id, () =>
             priority === 'user'
-              ? this.read((c) => syncFolder(this.ctx, c, fresh, this.account.syncDays))
-              : this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays)),
+              ? this.read((c) => syncFolder(this.ctx, c, fresh, this.account.syncDays, stored))
+              : this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays, stored)),
           ).catch(async (e) => {
             await this.handOver(fresh.id);
             throw e;
           });
+          this.firstSyncs.delete(fresh.id);
           this.lastSyncAt = this.ctx.now();
           this.loggedSyncErrors.delete(fresh.path);
           this.gaps.synced(fresh.id);

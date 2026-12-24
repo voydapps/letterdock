@@ -156,6 +156,8 @@ export async function syncFolder(
   client: ImapFlow,
   folder: FolderRow,
   syncDays: number,
+  /** Ids of the mail that a first sync stored before it broke off. The one that gets to its end reports them too. */
+  stored: Set<number> = new Set(),
 ): Promise<SyncResult> {
   const mb = await openMailbox(client, folder.path);
   const uidValidity = Number(mb.uidValidity);
@@ -180,9 +182,9 @@ export async function syncFolder(
     const removed = ctx.messages.purgeFolder(folder.id, true); // initialSync checks the rest
     ctx.folders.resetSyncState(folder.id);
     ctx.hub.changed({ folderIds: [folder.id], removed });
-    result = await initialSync(ctx, client, folder, mb, syncDays);
+    result = await initialSync(ctx, client, folder, mb, syncDays, stored);
   } else if (decision === 'first' || state.uidnext === null) {
-    result = await initialSync(ctx, client, folder, mb, syncDays);
+    result = await initialSync(ctx, client, folder, mb, syncDays, stored);
   } else {
     const res = emptyResult('incremental');
     result = await incrementalSync(ctx, client, folder, mb, state, res).catch((e) => {
@@ -219,6 +221,7 @@ async function initialSync(
   folder: FolderRow,
   mb: Mailbox,
   syncDays: number,
+  stored: Set<number>,
 ): Promise<SyncResult> {
   const res = emptyResult('initial');
   const checked = await checkStoredRows(ctx, client, folder, mb);
@@ -252,7 +255,7 @@ async function initialSync(
       updated.push(...r.updated);
     }
     learnContacts(ctx, added);
-    res.added.push(...added);
+    added.forEach((id) => stored.add(id));
     res.updated.push(...updated);
     // Counts follow the rows at once, so the sidebar never lags behind the list.
     ctx.folders.recomputeCounts(folder.id);
@@ -269,7 +272,11 @@ async function initialSync(
       total: picks.length,
     });
   }
+  // The previews do not say when the connection was lost. This job may be done again then (WorkPool), and with the
+  // cursors in place the second run would find nothing to report. Nothing below waits.
+  stillConnected(client);
   res.removed.push(...joinTwins(ctx, folder.id));
+  res.added.push(...[...stored].filter((id) => ctx.messages.row(id)?.folder_id === folder.id));
   tries.clear();
   // Only now do we persist cursors, so an interrupted sync restarts cleanly.
   ctx.folders.saveSyncState(folder.id, {
@@ -563,10 +570,11 @@ export async function loadOlder(
   }
   emitIdle(ctx, folder);
   tries.clear();
-  const reachedStart = picks.length >= older.length;
+  // (While a change waits, `left` is null: it is not known what else is missing.)
+  const reachedStart = picks.length >= older.length && left !== null;
   if (reachedStart) uidLists.get(ctx)?.delete(folderId);
   ctx.folders.saveSyncState(folderId, {
-    oldestSyncedUid: picks.length > 0 ? Math.min(oldest, ...picks) : 1,
+    oldestSyncedUid: picks.length > 0 ? Math.min(oldest, ...picks) : reachedStart ? 1 : oldest,
     historyComplete: reachedStart,
   });
   ctx.folders.recomputeCounts(folderId);

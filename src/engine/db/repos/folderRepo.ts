@@ -1,6 +1,7 @@
 import type { Folder, FolderId, FolderRole } from '../../../shared/ipc';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
+import { Ids } from '../ids';
 import { dropOrphanNotes } from '../folderNotes';
 import { longTask } from '../../longTask';
 import { excludedFromUnified } from './accountRepo';
@@ -59,12 +60,17 @@ export interface SyncState {
 }
 
 export class FolderRepo {
-  /** How often the folder with this id was deleted since the start (SQLite uses the ids again). */
+  /** How often the folder with this id was deleted since the start (ids are not used again now, but older versions did). */
   private deletions = new Map<FolderId, number>();
   private stmtRow?: Statement;
   private stmtByRole?: Statement;
 
-  constructor(private readonly db: Db) {}
+  /** (A sync that runs while its folder goes must not write into the next one.) */
+  readonly ids: Ids;
+
+  constructor(private readonly db: Db) {
+    this.ids = new Ids(db, 'folder', 20);
+  }
 
   row(id: FolderId): FolderRow | null {
     this.stmtRow ??= this.db.prepare('SELECT * FROM folder WHERE id = ?');
@@ -124,10 +130,11 @@ export class FolderRepo {
         if (!cur) {
           this.db
             .prepare(
-              `INSERT INTO folder (account_id,path,delimiter,name,role,subscribed,selectable)
-               VALUES (?,?,?,?,?,?,?)`,
+              `INSERT INTO folder (id,account_id,path,delimiter,name,role,subscribed,selectable)
+               VALUES (?,?,?,?,?,?,?,?)`,
             )
             .run(
+              this.ids.next(),
               accountId,
               f.path,
               f.delimiter,
@@ -312,10 +319,10 @@ export class FolderRepo {
   ): FolderRow {
     const res = this.db
       .prepare(
-        `INSERT INTO folder (account_id,path,delimiter,name,role,subscribed,selectable)
-         VALUES (?,?,?,?,?,1,1)`,
+        `INSERT INTO folder (id,account_id,path,delimiter,name,role,subscribed,selectable)
+         VALUES (?,?,?,?,?,?,1,1)`,
       )
-      .run(accountId, f.path, f.delimiter, f.name, f.role);
+      .run(this.ids.next(), accountId, f.path, f.delimiter, f.name, f.role);
     return this.row(Number(res.lastInsertRowid))!;
   }
 

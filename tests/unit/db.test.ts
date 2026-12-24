@@ -3,6 +3,7 @@ import Database from 'better-sqlite3';
 import { migrate, openDatabase } from '../../src/engine/db/connection';
 import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
 import { MessageRepo } from '../../src/engine/db/repos/messageRepo';
+import { FolderRepo } from '../../src/engine/db/repos/folderRepo';
 import { header, makeAccount, makeCtx } from '../helpers';
 
 describe('migrations', () => {
@@ -503,5 +504,18 @@ describe('the id of a message', () => {
     ids.push(add(new MessageRepo(db), 5));
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
     expect(new Set(ids).size).toBe(5);
+  });
+
+  it('the same for a folder: whoever still works on the deleted one does not write into the next', () => {
+    const { ctx, db } = makeCtx();
+    ctx.accounts.insert(makeAccount(), 1);
+    const f = (path: string) => ({ path, name: path, delimiter: '/', role: null, subscribed: true, selectable: true });
+    const id = (path: string) => ctx.folders.rowByPath('acc-1', path)!.id;
+    ctx.folders.syncListed('acc-1', [f('A'), f('B')]);
+    const old = id('B');
+    ctx.folders.delete(old);
+    ctx.folders.syncListed('acc-1', [f('A'), f('B')]);
+    expect(id('B')).toBeGreaterThan(old);
+    expect(new FolderRepo(db).ids.next()).toBeGreaterThan(id('B'));
   });
 });

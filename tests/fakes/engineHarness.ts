@@ -57,9 +57,10 @@ export interface HarnessOptions {
 /** The real worker file; Node runs the TypeScript directly. */
 export const REAL_PARSE_WORKER = join(import.meta.dirname, '../../src/engine/messages/parseSource.ts');
 
-/** The next message row gets the lowest free id, as in older versions: a click, an undo or a waiting change can have an old id. */
+/** The next message row and the next folder get the lowest free id, as in older versions: a click, an undo or a waiting change can have an old id. */
 export function reuseIds(h: Pick<Harness, 'engine'>): void {
-  Object.assign(h.engine.ctx.messages, { lastId: 0, idLimit: Infinity });
+  h.engine.ctx.messages.ids.reuse();
+  h.engine.ctx.folders.ids.reuse();
 }
 
 export interface Harness {

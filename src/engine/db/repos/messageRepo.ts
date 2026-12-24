@@ -15,6 +15,7 @@ import { BROKEN_SNIPPET_LIKE, LEADING_URL_SQL, ftsText } from '../../messages/bo
 import { normalizeSubject } from '../../messages/threading';
 import type { Statement } from 'better-sqlite3';
 import type { Db } from '../connection';
+import { Ids } from '../ids';
 import { longTask } from '../../longTask';
 import { excludedFromUnified } from './accountRepo';
 import { ThreadRepo, type ThreadKey } from './threadRepo';
@@ -221,8 +222,6 @@ export interface BodyInput {
 
 /** After this many unfinished tries no background job reads the message again. */
 export const MAX_BODY_TRIES = 2;
-const LAST_ID_KEY = 'last_message_id';
-const ID_STEP = 1000;
 
 /** Gmail accounts, as SQL on the alias `a` (the same test as ActionService.isGmail). */
 export const GMAIL_SQL = "(a.provider = 'gmail' OR LOWER(a.imap_host) = 'imap.gmail.com')";
@@ -298,6 +297,7 @@ export function scopeFilter(
 }
 
 export class MessageRepo {
+  readonly ids: Ids;
   readonly threads: ThreadRepo;
   /** Set by the senders part. Both run inside the transaction that makes the change. */
   onStored?: (rows: { id: MessageId; h: HeaderInput }[]) => void;
@@ -313,29 +313,8 @@ export class MessageRepo {
 
   constructor(private readonly db: Db) {
     this.threads = new ThreadRepo(db);
+    this.ids = new Ids(db, 'message', 1000);
   }
-
-  /**
-   * SQLite gives the id of the newest row to the next one when it is deleted, and starts at 1 when the table is empty. A
-   * click or an undo that still has the old id would then be about another mail. So no id is given twice: `lastId` is the
-   * highest one, and the table kv holds a number above it that is also right after a restart (moved up in steps).
-   */
-  private nextId(): MessageId {
-    this.stmtMaxId ??= this.db.prepare('SELECT COALESCE(MAX(id), 0) FROM message').pluck();
-    if (this.lastId === null) {
-      this.idLimit = Number(this.db.prepare('SELECT v FROM kv WHERE k = ?').pluck().get(LAST_ID_KEY) ?? 0);
-      this.lastId = this.idLimit;
-    }
-    this.lastId = Math.max(this.lastId, this.stmtMaxId.get() as number) + 1;
-    if (this.lastId >= this.idLimit) {
-      this.idLimit = this.lastId + ID_STEP;
-      this.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(LAST_ID_KEY, String(this.idLimit));
-    }
-    return this.lastId;
-  }
-  private stmtMaxId?: Statement;
-  private lastId: MessageId | null = null;
-  private idLimit = 0;
 
   /** Remember that these conversations changed. */
   touchThreads(keys: ThreadKey[]): void {
@@ -449,7 +428,7 @@ export class MessageRepo {
           ...thread.merged.map((t) => ({ accountId: h.accountId, threadId: t })),
         ]);
         const res = insert.run({
-          id: this.nextId(),
+          id: this.ids.next(),
           threadId: thread.threadId,
           subjectNorm: thread.subjectNorm,
           accountId: h.accountId,
@@ -1079,7 +1058,7 @@ export class MessageRepo {
           )
           .run({
             ...cols,
-            id: this.nextId(),
+            id: this.ids.next(),
             threadId: thread.threadId,
             subjectNorm: thread.subjectNorm,
             accountId: d.accountId,

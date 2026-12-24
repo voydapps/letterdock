@@ -839,7 +839,7 @@ export class ComposeService implements DraftsApi {
     }
   }
 
-  /** Set the upload state of a draft (row, memory and UI). */
+  /** Set the upload state of a draft (row, memory and UI). Never a reason to stop the upload (full disk). */
   private setSync(d: DraftStateRow, state: DraftSyncState | null): void {
     this.trackSync(d.draft_id, d.account_id, state);
     const cur = this.repo.draft(d.draft_id);
@@ -847,7 +847,12 @@ export class ComposeService implements DraftsApi {
     if (!row) return;
     const want = state === 'saved' ? null : state;
     if (row.draft_sync === want) return;
-    this.ctx.messages.setDraftSync([row.id], want);
+    try {
+      this.ctx.messages.setDraftSync([row.id], want);
+    } catch (e) {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not store the upload state of a draft');
+      return;
+    }
     this.ctx.hub.changed({ folderIds: [row.folder_id], updated: [row.id] });
   }
 
@@ -869,7 +874,10 @@ export class ComposeService implements DraftsApi {
     const t = setTimeout(() => {
       this.pushTimers.delete(draftId);
       const p: Promise<void> = this.pushDraft(draftId)
-        .catch(() => undefined)
+        .catch((e) => {
+          this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the upload of a draft broke off; trying again');
+          this.schedulePush(draftId, Math.max(0, this.ctx.draftRetryMs ?? DRAFT_RETRY_MS));
+        })
         .finally(() => this.inflight.delete(p));
       this.inflight.add(p);
     }, delay);
@@ -888,9 +896,10 @@ export class ComposeService implements DraftsApi {
       const key = copyKey(d.account_id, d.message_id);
       if (!this.pushRuns.has(key)) {
         this.pushRuns.set(key, p);
-        void p.finally(() => {
+        const over = () => {
           if (this.pushRuns.get(key) === p) this.pushRuns.delete(key);
-        });
+        };
+        void p.then(over, over);
       }
     }
     return p;

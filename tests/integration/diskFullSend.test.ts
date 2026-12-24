@@ -170,3 +170,24 @@ describe('Send later', () => {
     expect(h.folderMessages(h.folderByRole(accountId, 'drafts').id)).toHaveLength(1);
   });
 });
+
+describe('the upload of a draft', () => {
+  it('stopped at any write: it is tried again when there is room, and the server has one copy of the newest text', async () => {
+    const mail = await newMail('Draft');
+    let steps = 0;
+    for (let from = 1; ; from++) {
+      h.engine.ctx.draftPushDelayMs = 40;
+      await call('compose.saveDraft', { ...mail, subject: `Draft ${from}` });
+      const seen = fullFrom(from);
+      await new Promise((r) => setTimeout(r, 250)); // (the first try, and some more)
+      const reached = seen.count >= from;
+      room();
+      const text = () => imap.mailbox('Drafts').messages.map((m) => /^Subject: (.*)$/m.exec(m.raw.toString())?.[1]?.trim());
+      await waitFor(`the copy after a stop at write ${from}`, () => text().length === 1 && text()[0] === `Draft ${from}`, 4000);
+      await waitFor('clean', () => h.engine.ctx.db.prepare('SELECT server_dirty FROM draft_state').pluck().get() === 0, 4000);
+      if (!reached) break;
+      steps++;
+    }
+    expect(steps).toBeGreaterThan(3);
+  });
+});

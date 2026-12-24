@@ -120,6 +120,16 @@ it('the app is closed before there was room: the next start does it', async () =
   expect(readThere()).toBe(false);
 });
 
+it('a note that cannot be read does not keep mail away', async () => {
+  for (const v of ['{}', 'null', 'x']) {
+    h.engine.ctx.db.prepare("INSERT OR REPLACE INTO kv (k, v) VALUES ('snooze.unread', ?)").run(v);
+    await snooze();
+    await h.engine.handle('snooze.clear', { messageIds: [id] });
+    expect({ v, seen: row().flag_seen, until: row().snoozed_until, note: note() }).toEqual({ v, seen: 0, until: null, note: undefined });
+    await readAgain();
+  }
+});
+
 it('its time has come and the disk is full: it is tried now and then, not all the time', async () => {
   await snooze(30);
   let tries = 0;

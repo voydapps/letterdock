@@ -314,7 +314,8 @@ export class SnoozeService {
     const r = this.ctx.db.prepare('SELECT v FROM kv WHERE k = ?').get(TO_UNREAD) as { v: string } | undefined;
     if (!r) return [];
     try {
-      return JSON.parse(r.v) as ToUnread[];
+      const items: unknown = JSON.parse(r.v);
+      return Array.isArray(items) ? (items as ToUnread[]) : [];
     } catch {
       return [];
     }

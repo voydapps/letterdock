@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { migrate, openDatabase } from '../../src/engine/db/connection';
 import { LATEST_VERSION, MIGRATIONS } from '../../src/engine/db/migrations';
+import { MessageRepo } from '../../src/engine/db/repos/messageRepo';
 import { header, makeAccount, makeCtx } from '../helpers';
 
 describe('migrations', () => {
@@ -483,5 +484,24 @@ describe('repos', () => {
     expect(ctx.accounts.get('acc-1')?.enabled).toBe(false);
     ctx.accounts.reorder(['acc-2', 'acc-1']);
     expect(ctx.accounts.list().map((a) => a.id)).toEqual(['acc-2', 'acc-1']);
+  });
+});
+
+describe('the id of a message', () => {
+  it('is never given to another one, also when the table was emptied, and after a restart', () => {
+    const { ctx, db } = makeCtx();
+    const acc = makeAccount();
+    ctx.accounts.insert(acc, 1);
+    const folderId = (db.prepare("INSERT INTO folder (account_id,path,name) VALUES (?,'X','X')").run(acc.id).lastInsertRowid as number);
+    const add = (repo: typeof ctx.messages, uid: number) => repo.upsertHeaders([header({ accountId: acc.id, folderId, uid })]).added[0]!;
+    const ids = [add(ctx.messages, 1), add(ctx.messages, 2)];
+    db.prepare('DELETE FROM message').run();
+    ids.push(add(ctx.messages, 3));
+    ctx.messages.deleteById(ids.at(-1)!);
+    ids.push(add(ctx.messages, 4));
+    db.prepare('DELETE FROM message').run();
+    ids.push(add(new MessageRepo(db), 5));
+    expect(ids).toEqual([...ids].sort((a, b) => a - b));
+    expect(new Set(ids).size).toBe(5);
   });
 });

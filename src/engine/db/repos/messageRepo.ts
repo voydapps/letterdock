@@ -221,6 +221,8 @@ export interface BodyInput {
 
 /** After this many unfinished tries no background job reads the message again. */
 export const MAX_BODY_TRIES = 2;
+const LAST_ID_KEY = 'last_message_id';
+const ID_STEP = 1000;
 
 /** Gmail accounts, as SQL on the alias `a` (the same test as ActionService.isGmail). */
 export const GMAIL_SQL = "(a.provider = 'gmail' OR LOWER(a.imap_host) = 'imap.gmail.com')";
@@ -313,6 +315,28 @@ export class MessageRepo {
     this.threads = new ThreadRepo(db);
   }
 
+  /**
+   * SQLite gives the id of the newest row to the next one when it is deleted, and starts at 1 when the table is empty. A
+   * click or an undo that still has the old id would then be about another mail. So no id is given twice: `lastId` is the
+   * highest one, and the table kv holds a number above it that is also right after a restart (moved up in steps).
+   */
+  private nextId(): MessageId {
+    this.stmtMaxId ??= this.db.prepare('SELECT COALESCE(MAX(id), 0) FROM message').pluck();
+    if (this.lastId === null) {
+      this.idLimit = Number(this.db.prepare('SELECT v FROM kv WHERE k = ?').pluck().get(LAST_ID_KEY) ?? 0);
+      this.lastId = this.idLimit;
+    }
+    this.lastId = Math.max(this.lastId, this.stmtMaxId.get() as number) + 1;
+    if (this.lastId >= this.idLimit) {
+      this.idLimit = this.lastId + ID_STEP;
+      this.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(LAST_ID_KEY, String(this.idLimit));
+    }
+    return this.lastId;
+  }
+  private stmtMaxId?: Statement;
+  private lastId: MessageId | null = null;
+  private idLimit = 0;
+
   /** Remember that these conversations changed. */
   touchThreads(keys: ThreadKey[]): void {
     for (const k of keys) {
@@ -371,11 +395,11 @@ export class MessageRepo {
     const updated: MessageId[] = [];
     const find = this.db.prepare('SELECT id FROM message WHERE folder_id = ? AND uid = ?');
     const insert = this.db.prepare(
-      `INSERT INTO message (account_id,folder_id,uid,message_id,in_reply_to,references_h,thread_key,subject,
+      `INSERT INTO message (id,account_id,folder_id,uid,message_id,in_reply_to,references_h,thread_key,subject,
          from_name,from_addr,to_json,cc_json,bcc_json,reply_to_json,date_ms,internal_ms,size,
          flag_seen,flag_flagged,flag_answered,flag_forwarded,flag_draft,flag_deleted,keywords_json,modseq,has_attachments,
          thread_id,subject_norm,has_list)
-       VALUES (@accountId,@folderId,@uid,@messageId,@inReplyTo,@references,@threadKey,@subject,
+       VALUES (@id,@accountId,@folderId,@uid,@messageId,@inReplyTo,@references,@threadKey,@subject,
          @fromName,@fromAddr,@to,@cc,@bcc,@replyTo,@dateMs,@internalMs,@size,
          @seen,@flagged,@answered,@forwarded,@draft,@deleted,@keywords,@modseq,@hasAttachments,
          @threadId,@subjectNorm,@hasList)`,
@@ -425,6 +449,7 @@ export class MessageRepo {
           ...thread.merged.map((t) => ({ accountId: h.accountId, threadId: t })),
         ]);
         const res = insert.run({
+          id: this.nextId(),
           threadId: thread.threadId,
           subjectNorm: thread.subjectNorm,
           accountId: h.accountId,
@@ -1045,17 +1070,16 @@ export class MessageRepo {
         ]);
         const res = this.db
           .prepare(
-            `INSERT INTO message (account_id,folder_id,uid,message_id,in_reply_to,references_h,thread_key,subject,
+            `INSERT INTO message (id,account_id,folder_id,uid,message_id,in_reply_to,references_h,thread_key,subject,
                from_name,from_addr,to_json,cc_json,bcc_json,date_ms,internal_ms,snippet,
                flag_seen,flag_draft,has_attachments,draft_sync,thread_id,subject_norm)
-             VALUES (@accountId,@folderId,
-               -(SELECT COALESCE(MAX(id),0)+1 FROM message),
-               @messageId,@inReplyTo,@references,@threadKey,@subject,
+             VALUES (@id,@accountId,@folderId,-@id,@messageId,@inReplyTo,@references,@threadKey,@subject,
                @fromName,@fromAddr,@to,@cc,@bcc,@dateMs,@dateMs,@snippet,1,1,@hasAttachments,@sync,
                @threadId,@subjectNorm)`,
           )
           .run({
             ...cols,
+            id: this.nextId(),
             threadId: thread.threadId,
             subjectNorm: thread.subjectNorm,
             accountId: d.accountId,
@@ -1068,7 +1092,6 @@ export class MessageRepo {
             }),
           });
         rowId = Number(res.lastInsertRowid);
-        this.db.prepare('UPDATE message SET uid = ? WHERE id = ?').run(-rowId, rowId);
         created = true;
       } else {
         this.db

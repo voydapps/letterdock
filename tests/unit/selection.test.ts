@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_PINS_PER_FOLDER, type JobProgress, type ListScope, type SelectionCut, type SelectionSnapshot, type UndoRes } from '../../src/shared/ipc';
 import { openDatabase } from '../../src/engine/db/connection';
 import { PART } from '../../src/engine/messages/actionService';
+import { reuseIds } from '../fakes/engineHarness';
 import { changedIds, FOLDERS, mulberry32, offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
 
 let box: OfflineMailbox | null = null;
@@ -279,6 +280,7 @@ describe('selection.apply', () => {
     const [x, y, z] = rows().map((r) => r.id);
     await box!.call('messages.apply', { messageIds: [x], action: { type: 'archive' } });
     box!.engine.ctx.messages.deleteById(z!);
+    reuseIds(box!);
     const other = box!.add('a', 'INBOX', { messageId: '<other@x>' });
     expect(other).toBe(z);
     expect(await apply(s, { type: 'delete' })).toMatchObject({ done: 1, total: 1, failed: 0, undoCount: 1 });

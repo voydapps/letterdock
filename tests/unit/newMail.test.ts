@@ -421,7 +421,7 @@ it('at random: refused, left out, broken off, read, deleted: every new mail is a
 
 it('the notes about a folder go with it: the next folder can get its number', async () => {
   const names = ['bad_mail:gap', 'bad_mail:older', 'new_mail', 'gap_check', 'rows_checked'];
-  const notes = () => s.db.prepare("SELECT k FROM kv WHERE k NOT LIKE 'notify%' ORDER BY k").pluck().all() as string[];
+  const notes = () => s.db.prepare("SELECT k FROM kv WHERE k LIKE '%:%' AND k NOT LIKE 'notify%' ORDER BY k").pluck().all() as string[];
   const put = (id: number) => names.forEach((n) => s.db.prepare('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)').run(`${n}:${id}`, '1'));
   const inbox = { path: 'INBOX', name: 'INBOX', delimiter: '/', role: 'inbox' as const, subscribed: true, selectable: true };
   const other = (path: string) => ({ ...inbox, path, name: path, role: null });

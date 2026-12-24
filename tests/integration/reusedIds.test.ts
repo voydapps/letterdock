@@ -1,9 +1,9 @@
-// SQLite gives the id of a deleted row to the next new row. Whoever still remembers the old id (a Windows
+// Older versions gave the id of a deleted row to the next new row, and what they stored can still have such an id. Whoever still remembers the old id (a Windows
 // notification, an undo, a change that waits for the server, a reply on its way) must not touch the new mail.
 import { afterEach, describe, expect, it } from 'vitest';
 import { rowKey } from '../../src/engine/messages/identity';
 import type { ApplyActionRes, ComposeDraft, RuleActivityItem, SendReq } from '../../src/shared/ipc';
-import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
+import { createHarness, reuseIds, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
 
@@ -49,6 +49,7 @@ async function replaceFirst(accountId: string, firstRowId: number, secondId: str
     if (row && h!.engine.sessions.statuses()[0]?.state !== 'online') h!.engine.ctx.messages.deleteById(firstRowId);
     return h!.engine.ctx.messages.row(firstRowId) === null;
   });
+  reuseIds(h!);
   imap!.deliver('INBOX', mail('Second', secondId));
   sync();
   const second = await waitFor('second arrived', () => h!.inboxMessages(accountId).find((m) => m.subject === 'Second'));
@@ -91,6 +92,7 @@ describe('an id that belongs to another mail now', () => {
     await waitFor('archived', () => (h!.engine.ctx.messages.row(first.id)?.uid ?? 0) > 0);
     await imap!.expunge('Archive', imap!.mailbox('Archive').messages[0]!.uid);
     h!.engine.ctx.messages.deleteById(first.id);
+    reuseIds(h!);
     imap!.deliver('Archive', mail('Second', '<second@x>'));
     await h!.engine.sessions.get(acc.id).syncFolderById(archive.id);
     const second = h!.folderMessages(archive.id).find((m) => m.subject === 'Second')!;
@@ -107,6 +109,7 @@ describe('an id that belongs to another mail now', () => {
     const uid = imap!.mailbox('INBOX').messages.find((m) => String(m.raw).includes('Subject: First'))!.uid;
     await imap!.expunge('INBOX', uid);
     h!.engine.ctx.messages.deleteById(first.id);
+    reuseIds(h!);
     imap!.deliver('INBOX', mail('Second', '<second@x>'));
     // The queue may not run before the new mail has the id.
     const flush = h!.engine.actions.flush.bind(h!.engine.actions);

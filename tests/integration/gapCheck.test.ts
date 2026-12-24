@@ -308,11 +308,12 @@ it('a busy day on a slow server: missing mail is found although the user clicks 
   await boot({ inbox: [seed('A', 20), seed('B', 15), seed('C')] });
   const search = imap!.raw.getCommandHandler('UID SEARCH');
   await restart(lose('B'), {
-    gapCheckDelayMs: real(15),
+    gapCheckDelayMs: OFF,
     connTimings: { openSilenceMs: real(5), readSilenceMs: real(20), backgroundLongMs: real(5) },
   });
   h.settings.maxWorkConnectionsPerAccount = 1;
   if (!search) throw new Error('no search');
+  await checkIn(real(15));
   let asked = 0;
   let askedAtAnswer = 0;
   imap!.raw.setCommandHandler('UID SEARCH', (c, parsed, data, callback) => {

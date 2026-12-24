@@ -59,6 +59,7 @@ import { noticeWhenSeen, SETTINGS_RESET_NOTICE } from './startNotice';
 import { SettingsStore } from './settings';
 import { settingsArrived } from './settingsArrived';
 import { guardContents } from './navigation';
+import { OpenDrafts } from './openDrafts';
 import { useSafeWorkingDirectory } from './systemPaths';
 import { createMainWindow } from './window';
 import { AppUpdater, type UpdaterLike } from './updater';
@@ -66,7 +67,7 @@ import { findMailtoArg, mayRegisterWithWindows } from './mailto';
 import { findEmlArgs } from './emlArg';
 import { EmlOpener } from './emlOpener';
 import { cleanPrintTemp } from './print/printWindow';
-import { ViewerWindows } from './viewerWindow';
+import { focusWindow, ViewerWindows } from './viewerWindow';
 import { BoundsStore, COMPOSE_RULES } from './windowBounds';
 
 useSafeWorkingDirectory();
@@ -456,8 +457,11 @@ async function boot(): Promise<void> {
   const preload = join(__dirname, '../preload/index.js');
   const composeBounds = new BoundsStore(join(dataDir, 'compose-window-state.json'), COMPOSE_RULES);
   const composeWindows = new Set<BrowserWindow>();
+  const openDrafts = new OpenDrafts<BrowserWindow>();
   const openCompose = (req: PrepareComposeReq) => {
     if (quitFlow.leaving) return; // the engine is closing: it could not be saved any more
+    const open = openDrafts.find(req);
+    if (open) return focusWindow(open);
     const w = createComposeWindow({
       store: composeBounds,
       remember: () => settings.get().rememberComposeBounds,
@@ -470,7 +474,9 @@ async function boot(): Promise<void> {
     });
     appWindows.add(w);
     composeWindows.add(w);
+    openDrafts.opened(w, req);
     w.on('closed', () => {
+      openDrafts.closed(w);
       appWindows.delete(w);
       composeWindows.delete(w);
     });
@@ -577,6 +583,14 @@ async function boot(): Promise<void> {
         }
       }
       return false;
+    },
+    onDraft: (sender, draftId) => {
+      const w = [...composeWindows].find((c) => !c.isDestroyed() && c.webContents === sender);
+      const other = w && openDrafts.prepared(w, draftId);
+      if (!other) return;
+      // Another window shows this draft already. (Nothing was typed in the new one: it never showed the text.)
+      w.destroy();
+      focusWindow(other);
     },
   });
 

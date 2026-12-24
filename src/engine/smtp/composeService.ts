@@ -406,7 +406,7 @@ export class ComposeService implements DraftsApi {
       // A draft we wrote ourselves opens from the saved text (full formatting, attachments).
       const own = this.repo.draftByRow(req.draftMessageId);
       if (own && parseContent(own.content_json)) return this.reopen(own.draft_id);
-      return this.fromServerDraft(req.draftMessageId);
+      return this.fromServerDraft(req.draftMessageId, own?.draft_id);
     }
 
     const mode = req.mode;
@@ -603,8 +603,11 @@ export class ComposeService implements DraftsApi {
     this.repo.setPausedSendAt(draftId, null);
   }
 
-  /** Edit a draft message from a Drafts folder. Formatting is reduced to text (safe by design). */
-  private async fromServerDraft(messageId: MessageId): Promise<ComposeDraft> {
+  /**
+   * Edit a draft message from a Drafts folder. Formatting is reduced to text (safe by design).
+   * `opened`: it was opened before and not saved since. It stays that draft, so a window that still shows it is found.
+   */
+  private async fromServerDraft(messageId: MessageId, opened?: string): Promise<ComposeDraft> {
     const row = this.ctx.messages.row(messageId);
     if (!row) throw new AppException('NOT_FOUND', 'The draft is no longer available.');
     const folder = this.ctx.folders.row(row.folder_id);
@@ -613,7 +616,10 @@ export class ComposeService implements DraftsApi {
     }
     const account = this.requireAccount(row.account_id);
     const src = await this.messages.get(row.id);
-    const draftId = randomUUID();
+    const attachments = await this.forwardAttachments(src);
+    const before = opened === undefined ? null : this.repo.draft(opened);
+    if (before && parseContent(before.content_json)) return this.reopen(before.draft_id); // saved meanwhile
+    const draftId = before?.draft_id ?? randomUUID();
     const draft = this.createDraft(
       draftId,
       account,
@@ -624,12 +630,12 @@ export class ComposeService implements DraftsApi {
         bcc: src.bcc,
         subject: src.header.subject,
         html: `<div>${textToHtml(quotableText(src))}</div>`,
-        attachments: await this.forwardAttachments(src),
+        attachments,
       },
       null,
       src.inReplyTo,
       src.references,
-      src.header.messageIdHeader ?? undefined,
+      before?.message_id ?? src.header.messageIdHeader ?? undefined,
     );
     // This session now owns the draft: older sessions with the same Message-ID are stale.
     const mine = this.repo.draft(draftId)!;

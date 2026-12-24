@@ -122,6 +122,25 @@ describe('a later order for the same draft', () => {
   });
 });
 
+describe('a draft of another program that is opened twice', () => {
+  it.each(['with', 'without'])('%s a Message-ID: both times it is the same draft, and it is sent once', async (id) => {
+    const raw = rawMessage({ subject: 'Elsewhere', text: 'Hello' }).toString();
+    imap.deliver('Drafts', { raw: id === 'with' ? raw : raw.replace(/^Message-ID:.*\r?\n/im, ''), flags: ['\\Draft'] });
+    const folder = h.folderByRole(accountId, 'drafts').id;
+    await h.engine.sessions.get(accountId).syncFolderById(folder, 'user');
+    const [row] = await waitFor('listed', () => (h.folderMessages(folder).length === 1 ? h.folderMessages(folder) : null));
+    const open = () => call<ComposeDraft>('compose.prepare', { mode: 'new', draftMessageId: row!.id });
+    const [first, second] = [await open(), await open()];
+    expect(second.draftId).toBe(first.draftId);
+    const mail: SendReq = { ...(await newMail('Elsewhere')), draftId: first.draftId, html: '<p>Mine</p>' };
+    await save(mail);
+    expect((await open()).html).toBe('<p>Mine</p>');
+    await waitFor('replaced', () => onServer() === 1);
+    expect(await Promise.all([answer(send(mail)), answer(send({ ...mail, html: '<p>x</p>' }))])).toEqual(['ok', BEING_SENT]);
+    expect(await allOut()).toBe(1);
+  });
+});
+
 describe('a save after "Send later"', () => {
   it('of the same text does nothing', async () => {
     const mail = await newMail('Same');

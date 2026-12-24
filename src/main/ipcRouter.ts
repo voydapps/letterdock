@@ -1,6 +1,6 @@
 // Renderer <-> main <-> engine routing. Validates channel + payload with zod, then dispatches.
 import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
-import type { AppError, IpcChannel } from '../shared/ipc';
+import type { AppError, ComposeDraft, IpcChannel } from '../shared/ipc';
 import { isMainChannel, type MainChannel } from '../shared/channels';
 import { AppException, makeError, toAppError } from '../shared/errors';
 import type { EngineHost } from './engineHost';
@@ -14,6 +14,8 @@ export interface RouterDeps {
   mainHandlers: Record<MainChannel, (req: never) => unknown>;
   /** Windows allowed to call the API (main window, later compose windows). */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
+  /** A compose window got its draft (`compose.prepare`). */
+  onDraft?: (sender: IpcMainInvokeEvent['sender'], draftId: string) => void;
   log: Logger;
 }
 
@@ -68,6 +70,11 @@ export function registerIpc(deps: RouterDeps): void {
     if (typeof channel === 'string' && SAVE_CHANNELS.has(channel)) {
       pendingSaves.add(p);
       void p.finally(() => pendingSaves.delete(p));
+    }
+    if (channel === 'compose.prepare') {
+      const sender = event.sender; // (`event` may be gone when the answer comes)
+      const r = await p;
+      if (r.ok) deps.onDraft?.(sender, (r.value as ComposeDraft).draftId);
     }
     return p;
   });

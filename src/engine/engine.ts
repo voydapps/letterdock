@@ -123,6 +123,8 @@ export interface Engine {
   shutdown(limitMs?: number): Promise<void>;
   /** Test hook: resolves when messages stored before conversations existed are threaded. */
   threadsReady(): Promise<void>;
+  /** Test hook: resolves when list snippets that showed code are rebuilt from stored bodies. */
+  snippetRepairReady(): Promise<void>;
 }
 
 export function createEngine(opts: EngineOptions): Engine {
@@ -484,6 +486,7 @@ export function createEngine(opts: EngineOptions): Engine {
       return cleanBodyCache();
     },
     threadsReady: () => threadBackfill.whenDone(),
+    snippetRepairReady: () => snippetRepair.whenDone(),
     async handle(channel, payload) {
       const h = (handlers as Record<string, (r: unknown) => unknown>)[channel];
       const i = (internal as Record<string, (r: unknown) => unknown>)[channel];

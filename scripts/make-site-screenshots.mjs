@@ -146,7 +146,10 @@ shot({ name: 'offline', size: [1000, 700], theme: 'light', state: async (page) =
   await sleep(1200);
 } });
 // A narrower list: the bakery mail is 600 px wide and shall show whole.
-shot({ name: 'email-dark', size: [1000, 700], theme: 'dark', ui: { listW: 260 }, state: (page) => openMessage(page, 'Pinewood Bakery', 1800) });
+shot({ name: 'email-dark', size: [1000, 700], theme: 'dark', ui: { listW: 280 }, state: async (page) => {
+  await scenario(page, 'demoUnsubscribe');
+  await openMessage(page, 'Pinewood Bakery', 1800);
+} });
 shot({ name: 'image-privacy', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Northfield Library', 1800) });
 shot({ name: 'search', size: [1000, 700], theme: 'light', state: async (page) => {
   const box = page.getByPlaceholder(/Search/).first();
@@ -221,7 +224,7 @@ shot({ name: 'snooze', size: [1100, 700], theme: 'light', ui: { sidebarCollapsed
   await page.mouse.move(5, 5);
 } });
 // A newsletter from a verified sender: the Unsubscribe button is in the header.
-shot({ name: 'unsubscribe', size: [1000, 700], theme: 'light', ui: { listW: 260 }, state: async (page) => {
+shot({ name: 'unsubscribe', size: [1000, 700], theme: 'light', ui: { listW: 280 }, state: async (page) => {
   await scenario(page, 'demoUnsubscribe');
   await openMessage(page, 'Pinewood Bakery', 1800);
 } });

@@ -197,7 +197,7 @@ addFixture(
 <tr><td bgcolor="#0a66c2" style="background-color:#0a66c2;padding:24px;color:#ffffff;font-size:26px;font-weight:bold">Hollow Books Weekly</td></tr>
 <tr><td style="padding:24px;color:#333333;font-size:15px"><h2 style="color:#7a2e0e;margin:0 0 8px">Autumn picks for you</h2>
 <p style="color:#555555">Cozy reads for the first cold evenings. <a href="https://ok.example/books" style="color:#0a66c2">Browse the list</a>.</p>
-<p style="color:#999999;font-size:13px">Light gray helper text that is hard to read on white.</p>
+<p style="color:#999999;font-size:13px">Free delivery for members all week.</p>
 <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSczMDAnIGhlaWdodD0nNjAnPjxyZWN0IHdpZHRoPSczMDAnIGhlaWdodD0nNjAnIGZpbGw9JyNmZmYnLz48dGV4dCB4PScxMCcgeT0nMzgnIGZpbGw9JyMwMDAnPkxvZ288L3RleHQ+PC9zdmc+" width="300" height="60" alt="Logo" style="display:block">
 <table cellpadding="0" cellspacing="0"><tr><td bgcolor="#e8590c" style="background-color:#e8590c;padding:10px 18px;border-radius:4px"><a href="https://ok.example/buy" style="color:#ffffff;text-decoration:none;font-weight:bold">Shop now</a></td></tr></table>
 </td></tr>

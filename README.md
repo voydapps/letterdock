@@ -26,9 +26,9 @@ Made by voyd.
 
 ## Screenshots
 
-<p align="center"><img src="site/screenshots/hero-dark.png" alt="Letterdock in dark mode showing one inbox with mail from two accounts, and a newsletter open on the right." width="100%"><br><em>One inbox for all your accounts, here in dark mode.</em></p>
+<p align="center"><img src="site/screenshots/hero-dark.png" alt="Letterdock in dark mode showing one inbox with mail from four accounts, and a newsletter open on the right." width="100%"><br><em>One inbox for all your accounts, here in dark mode.</em></p>
 
-<p align="center"><img src="site/screenshots/hero-light.png" alt="Letterdock in light mode showing one inbox with mail from two accounts, and a newsletter open on the right." width="100%"><br><em>The same window in light mode. Letterdock follows your Windows setting.</em></p>
+<p align="center"><img src="site/screenshots/hero-light.png" alt="Letterdock in light mode showing one inbox with mail from four accounts, and a newsletter open on the right." width="100%"><br><em>The same window in light mode. Letterdock follows your Windows setting.</em></p>
 
 | <img src="site/screenshots/conversations.png" alt="A thread of four replies grouped into one conversation." width="100%"> | <img src="site/screenshots/send-later.png" alt="The compose window with the Send later menu open, showing times to choose from." width="100%"> |
 |:---:|:---:|

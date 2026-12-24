@@ -31,7 +31,8 @@
 - Pins, snoozes and stars stay with their message when the server refuses a move or renumbers a folder, and after Undo.
 - Before a message is opened or deleted for good, Letterdock checks that it is the right one. A message without an ID no longer shows the text of another one, and mail you took out of Trash is safe from other mail programs.
 - Folders the server refuses to rename or delete keep all their mail, and a new folder that just got mail can be deleted right away.
-- Gmail: a clean-up also removes the label Archive. The first new mail of a new account is announced, and "Save as" works however long you take to choose the folder.
+- On Gmail, a clean-up also removes the label Archive.
+- The first new mail of a new account is announced, and "Save as" works however long you take to choose the folder.
 - Letterdock closes within about 10 seconds, also when something hangs, and a slow start after an update is no longer shown as an error.
 
 ## 0.8.0 - 2026-12-24

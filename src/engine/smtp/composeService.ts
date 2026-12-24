@@ -88,7 +88,7 @@ const SENT_CHECK_DELAYS_MS = [0, 15_000, 60_000, 5 * 60_000];
 const SENT_LOOK_RETRY_MS = [2000, 5000, 15_000];
 /** The follow-up work of a sent message failed for a passing reason: try again after this. */
 const BEING_SENT = 'This message is already being sent. You can find it in the Outbox.';
-const PLANNED = 'This message is already scheduled. To change it, cancel the scheduled message first.';
+const PLANNED = 'This message is already scheduled. To change it, choose Cancel send in Scheduled first.';
 const FOLLOW_UP_RETRY_MS = 60_000;
 type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
 /** No step of an Outbox row waits longer than this (the longest pause is 5 minutes). */

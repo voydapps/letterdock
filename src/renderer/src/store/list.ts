@@ -124,6 +124,9 @@ interface ListState {
   nextCursor: PageCursor | null;
   canLoadOlder: boolean;
   endReached: boolean;
+  /** The server had nothing to give yet, and the start is not reached: not asked again until the user wants it. */
+  olderPaused: boolean;
+  loadOlderAgain: () => Promise<void>;
   total: number | null;
   loading: boolean;
   loadingMore: boolean;
@@ -375,6 +378,11 @@ export const useList = create<ListState>((set, get) => ({
   nextCursor: null,
   canLoadOlder: false,
   endReached: false,
+  olderPaused: false,
+  loadOlderAgain: () => {
+    set({ olderPaused: false });
+    return get().loadMore();
+  },
   total: null,
   loading: false,
   loadingMore: false,
@@ -429,6 +437,7 @@ export const useList = create<ListState>((set, get) => ({
             nextCursor: null,
             canLoadOlder: false,
             endReached: false,
+            olderPaused: false,
             total: null,
             selectedIds: [],
             anchorId: null,
@@ -495,17 +504,20 @@ export const useList = create<ListState>((set, get) => ({
       }
       return;
     }
-    if (s.canLoadOlder && !s.endReached) {
+    if (s.canLoadOlder && !s.endReached && !s.olderPaused) {
       set({ loadingMore: true });
       try {
         let fetched = 0;
+        let reachedStart = true;
         for (const folderId of olderFolderIds(scope)) {
           const r = await call('sync.loadOlder', { folderId });
           fetched += r.fetched;
+          reachedStart &&= r.reachedStart;
         }
         if (mine !== seq) return;
         if (fetched === 0) {
-          set({ loadingMore: false, endReached: true });
+          // Nothing came: the end only when every folder says so.
+          set({ loadingMore: false, ...(reachedStart ? { endReached: true } : { olderPaused: true }) });
           return;
         }
         // Sender and Subject sorts page by a sort key the UI never builds, and oldest-first puts the

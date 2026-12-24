@@ -112,6 +112,7 @@ export function MessageList({ className }: { className?: string }) {
   const nextCursor = useList((s) => s.nextCursor);
   const canLoadOlder = useList((s) => s.canLoadOlder);
   const endReached = useList((s) => s.endReached);
+  const olderPaused = useList((s) => s.olderPaused);
   const selectedIds = useList((s) => s.selectedIds);
   const focusId = useList((s) => s.focusId);
   const selectMode = useList((s) => s.selectMode);
@@ -652,7 +653,11 @@ export function MessageList({ className }: { className?: string }) {
             })}
           </div>
           <div className="list-foot" role="status">
-            {loadingMore || (hasMore && !endReached) ? (
+            {!loadingMore && olderPaused && hasMore && !nextCursor ? (
+              <button type="button" className="link" onClick={() => void useList.getState().loadOlderAgain()}>
+                Load older messages
+              </button>
+            ) : loadingMore || (hasMore && !endReached) ? (
               <>
                 <i className="spin" />
                 Loading older messages...

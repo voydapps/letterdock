@@ -8,6 +8,7 @@ import { resolveAccountColor } from './colors';
 import { call } from './api';
 import { handleOutboxEvent, useOutbox } from '../store/outbox';
 import { toast, toastError, useToasts } from '../store/toasts';
+import { handleNoticeEvent } from '../store/notices';
 import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
 import { undoChanged, useUndo } from '../store/undo';
@@ -152,6 +153,8 @@ export function useAppEvents(): void {
         );
       } else if (e.type === 'app:closing') {
         showClosing(e.sending, e.finishing === true);
+      } else if (e.type === 'ui:notice' || e.type === 'ui:noticeGone') {
+        handleNoticeEvent(e);
       } else if (e.type === 'ui:emlNotice') {
         // A .eml file opened from outside (Open with, double-click) could not be opened, or only the first 5 were.
         if (e.tone === 'error') toastError(e.message);

@@ -39,6 +39,7 @@ import { createComposeWindow } from './composeWindow';
 import { EngineHost } from './engineHost';
 import { DbDialogs } from './dbDialogs';
 import { DiskFullNotice } from './diskNotice';
+import { statfs } from 'node:fs/promises';
 import { createEngineBridge } from './engineBridge';
 import { createMainHandlers } from './handlers';
 import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
@@ -397,7 +398,15 @@ async function boot(): Promise<void> {
     } else if (e.type === 'disk:full') {
       const w = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null;
       const message = diskNotice.next(w !== null);
-      if (message) w?.webContents.send('event', { type: 'ui:emlNotice', tone: 'error', message } satisfies AppEvent);
+      if (message) {
+        w?.webContents.send('event', { type: 'ui:notice', id: 'diskFull', message } satisfies AppEvent);
+        diskNotice.watch(
+          () => statfs(dataDir).then((s) => s.bavail * s.bsize),
+          () => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('event', { type: 'ui:noticeGone', id: 'diskFull' } satisfies AppEvent);
+          },
+        );
+      }
     } else if (e.type === 'engine:restarted') {
       emlRef?.forgetAll();
       readBadgeCounts();
@@ -686,7 +695,7 @@ async function boot(): Promise<void> {
   let firstLoaded = false;
   firstWindow.webContents.once('did-finish-load', () => (firstLoaded = true));
   settings.whenRead(() => {
-    if (settings.wasReset) noticeWhenSeen(firstWindow, SETTINGS_RESET_NOTICE, firstLoaded);
+    if (settings.wasReset) noticeWhenSeen(firstWindow, { type: 'ui:notice', id: 'settingsReset', message: SETTINGS_RESET_NOTICE }, firstLoaded);
     if (!settings.wasLate) return;
     log.info('the settings can be read now');
     void settingsArrived({

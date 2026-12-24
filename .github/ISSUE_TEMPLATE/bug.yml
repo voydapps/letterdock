@@ -16,7 +16,7 @@ body:
   - type: textarea
     id: steps
     attributes:
-      label: How can I make it happen?
+      label: How can I see it happen?
       placeholder: |
         1. Open ...
         2. Click ...
@@ -27,7 +27,7 @@ body:
     id: version
     attributes:
       label: Letterdock version
-      description: You find it in Settings, on the About page.
+      description: You can find it in Settings, on the About page.
     validations:
       required: true
   - type: input

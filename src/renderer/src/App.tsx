@@ -20,6 +20,7 @@ import { ContactPopoverHost } from './components/ContactPopover';
 import { useApp } from './store/app';
 import { useUi } from './store/ui';
 import { UpdateBanner } from './features/shell/UpdateBanner';
+import { Notices } from './features/shell/Notices';
 import { StatusBar, useStatusBarVisible } from './features/shell/StatusBar';
 import { useAppEvents, useLayoutModeEffect, useThemeEffect } from './lib/hooks';
 import { loadErrorNotice } from './lib/loadError';
@@ -78,6 +79,7 @@ export function App() {
       <div id="skip-slot" />
       <TitleBar />
       <UpdateBanner />
+      <Notices />
       {body}
       <UndoDock />
       {statusBar ? <StatusBar /> : null}

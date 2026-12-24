@@ -623,6 +623,3 @@ export function openInWindow(m: MessageHeader): void {
   call('message.openWindow', { messageId: m.id }).catch((e) => toastError(asAppError(e).message));
 }
 
-export function describeError(e: unknown): string {
-  return asAppError(e).message;
-}

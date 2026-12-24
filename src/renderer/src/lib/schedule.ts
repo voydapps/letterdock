@@ -115,15 +115,6 @@ export function defaultPick(now: number): number {
 
 // ---------- typed date and time ----------
 
-/** True when the system clock shows AM/PM. */
-export function uses12Hours(): boolean {
-  try {
-    return !!new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hour12;
-  } catch {
-    return false;
-  }
-}
-
 /** The text shown in the date field, e.g. "Fri, 10 Oct 2026". */
 export function dateFieldText(ms: number): string {
   return new Date(ms).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });

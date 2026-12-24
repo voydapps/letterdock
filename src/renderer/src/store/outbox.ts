@@ -80,7 +80,11 @@ export function handleOutboxEvent(e: AppEvent): void {
       toastError(`Message${name} was sent, but: ${e.error.message}`);
     } else if (e.maybeSent) {
       undoShown.delete(e.outboxId);
-      toastError(`Your message${name} may have been sent. The mail server did not confirm it.`, {
+      // `notLooked`: the user asked to send again, but the Sent folder could not be searched, so nothing left.
+      const said = e.notLooked
+        ? `Your message${name} was not sent this time, because your Sent folder could not be checked. Try again from the Outbox.`
+        : `Your message${name} may have been sent. The mail server did not confirm it.`;
+      toastError(said, {
         actionLabel: 'Open Outbox',
         onAction: () => useUi.getState().setView({ kind: 'outbox' }),
       });

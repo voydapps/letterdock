@@ -91,7 +91,7 @@ export function reportQueueFailure(e: Failed): void {
 export function reportDroppedChanges(e: Dropped): void {
   if (e.reason !== 'uidvalidity') return;
   toast(
-    `Some changes to ${accountName(e.accountId)} could not be sent, because the server rebuilt its mailbox.`,
+    `Some changes to ${accountName(e.accountId)} were not sent, because the server rebuilt its mailbox. Please make them again.`,
     { duration: 6000 },
   );
 }

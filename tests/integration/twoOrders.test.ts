@@ -44,7 +44,7 @@ const drafts = () => h.folderMessages(h.folderByRole(accountId, 'drafts').id).le
 const later = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
 const BEING_SENT = 'This message is already being sent. You can find it in the Outbox.';
-const PLANNED = 'This message is already scheduled. To change it, cancel the scheduled message first.';
+const PLANNED = 'This message is already scheduled. To change it, choose Cancel send in Scheduled first.';
 const answer = (p: Promise<unknown>) => p.then(() => 'ok', (e: { appError?: { message: string } }) => e.appError?.message ?? String(e));
 
 /** Everything that was ordered goes out, and nothing else stays anywhere. */

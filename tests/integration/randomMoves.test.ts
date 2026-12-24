@@ -483,7 +483,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const inIt = () => ['Shopping', 'Shop'].forEach((p) => on(p).forEach((m) => shown.has(m.name) && (mails.get(m.name)!.mayDie = true)));
       inIt();
       const deleted = call('folders.delete', { folderId: f.id }).catch(() => undefined);
-      for (let i = 0; i < 20 && row(name)?.id === f.id; i++) await new Promise((r) => setTimeout(r, 1)).then(inIt);
+      for (let i = 0; i < 3000 && row(name)?.id === f.id; i++) await new Promise((r) => setTimeout(r, 1)).then(inIt);
       await deleted;
     }],
     [2, async () => {

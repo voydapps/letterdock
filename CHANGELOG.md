@@ -22,7 +22,7 @@
 - Ctrl+Z also works on the Senders page and in History.
 
 ### Fixed
-- A full disk no longer closes Letterdock. Waiting changes go on by themselves when there is space again, and a star, "read" or snooze is never done only by half.
+- A full disk no longer closes Letterdock. Waiting changes go on by themselves when there is space again, snoozed mail that came back is marked as unread then, and a star, "read" or snooze is never done only by half.
 - With a full disk, sending is safe: no message stays stuck in the Outbox after a restart, a sent scheduled message does not come back as failed, and "Send later" and "Cancel send" never lose a message or send it twice.
 - A draft opens only once and is sent or scheduled only once. "Cancel send" keeps a newer draft of the same message, and no extra copy stays on the server.
 - Passwords and settings stay safe when their file is in use, the disk is full or the power goes out. A setting changed right after the start no longer resets others.

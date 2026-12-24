@@ -27,6 +27,7 @@ import { mapNetworkError } from '../imap/errors';
 import { forgetRowsChecked } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
+import { attachmentDir, usingFiles } from './attachmentFiles';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
 import { authClearlyFailed, authServerTrusted, evaluateAuth, readListHeaders, type ListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
@@ -487,7 +488,7 @@ export class MessageService {
     ctl.times.parseMs = performance.now() - at;
     at = performance.now();
     try {
-      const body = await this.store(row, ctl, source, parsed);
+      const body = await usingFiles(attachmentDir(this.ctx, row.account_id, row.id), () => this.store(row, ctl, source, parsed));
       ctl.times.saveMs = performance.now() - at;
       return body;
     } catch (e) {
@@ -548,7 +549,7 @@ export class MessageService {
         ? htmlToLines(parsed.html ?? '')
         : parsed.text;
 
-    const attDir = join(this.ctx.dataDir, 'attachments', row.account_id, String(row.id));
+    const attDir = attachmentDir(this.ctx, row.account_id, row.id);
     const atts: {
       partId: string;
       filename: string | null;
@@ -668,9 +669,24 @@ export class MessageService {
 
   // ---------- attachments ----------
 
-  async prepareAttachment(attachmentId: number): Promise<PreparedAttachment> {
+  /** The file of an attachment, downloaded if needed. `use` can read it before anything may delete it. */
+  async withAttachment<T>(attachmentId: number, use: (a: PreparedAttachment) => Promise<T>): Promise<T> {
     const att = this.ctx.messages.attachmentRow(attachmentId);
     if (!att) throw new AppException('NOT_FOUND', 'Attachment not found.');
+    const row = this.requireRow(att.message_pk);
+    // It counts as just opened: the space for downloads is made with older ones first.
+    this.ctx.messages.touchBody(row.id, this.ctx.now());
+    return usingFiles(attachmentDir(this.ctx, row.account_id, row.id), async () => use(await this.fileOf(att, row)));
+  }
+
+  prepareAttachment(attachmentId: number): Promise<PreparedAttachment> {
+    return this.withAttachment(attachmentId, (a) => Promise.resolve(a));
+  }
+
+  private async fileOf(
+    att: NonNullable<ReturnType<EngineContext['messages']['attachmentRow']>>,
+    row: MessageRow,
+  ): Promise<PreparedAttachment> {
     const filename = safeFileName(att.filename, `attachment-${att.id}`);
     if (att.cached_path) {
       try {
@@ -686,7 +702,6 @@ export class MessageService {
         /* cache file vanished: fetch again */
       }
     }
-    const row = this.requireRow(att.message_pk);
     const source = await this.fetchSource(row);
     const parsed = await this.reader.read(source).catch((e: Error) => {
       throw new AppException('INTERNAL', 'This attachment could not be read. Save the message as a file instead.', {
@@ -695,7 +710,7 @@ export class MessageService {
     });
     const found = parsed.attachments[Number(att.part_id)];
     if (!found) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
-    const dir = join(this.ctx.dataDir, 'attachments', row.account_id, String(row.id));
+    const dir = attachmentDir(this.ctx, row.account_id, row.id);
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);
     await writeFile(path, found.content);
@@ -715,10 +730,10 @@ export class MessageService {
   ): Promise<{ contentType: string; data: Uint8Array } | null> {
     const att = this.ctx.messages.attachmentByContentId(messageId, contentId);
     if (!att) return null;
-    const prepared = await this.prepareAttachment(att.id);
-    if (prepared.size > MAX_CID_BYTES) return null;
-    const data = await readFile(prepared.path);
-    return { contentType: prepared.contentType, data: new Uint8Array(data) };
+    return this.withAttachment(att.id, async (prepared) => {
+      if (prepared.size > MAX_CID_BYTES) return null;
+      return { contentType: prepared.contentType, data: new Uint8Array(await readFile(prepared.path)) };
+    });
   }
 
   // ---------- images, older mail ----------

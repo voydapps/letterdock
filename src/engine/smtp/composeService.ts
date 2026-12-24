@@ -365,8 +365,7 @@ export class ComposeService implements DraftsApi {
     for (const a of src.attachments) {
       if (a.inline) continue;
       try {
-        const prepared = await this.messages.prepareAttachment(a.id);
-        out.push(await this.registerFile(prepared.path, prepared.filename, prepared.contentType));
+        out.push(await this.messages.withAttachment(a.id, (f) => this.registerFile(f.path, f.filename, f.contentType)));
       } catch (e) {
         this.ctx.log.warn({ err: toAppError(e).code }, 'could not copy an attachment for forward');
       }

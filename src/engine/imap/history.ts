@@ -2,12 +2,11 @@
 //  - Narrowing removes older rows from this PC only. Nothing is ever deleted on the server.
 //  - Widening fetches the older headers down to the new window.
 // Contacts learned from the removed mail are kept on purpose.
-import { rm } from 'node:fs/promises';
 import type { ImapFlow } from 'imapflow';
 import type { FolderId } from '../../shared/ipc';
 import type { EngineContext } from '../context';
 import type { FolderRow } from '../db/repos/folderRepo';
-import { attachmentDir } from '../messages/bodyCache';
+import { deleteAttachmentFiles } from '../messages/attachmentFiles';
 import type { FetchedLike } from './parse';
 import { Tries } from './badMail';
 import { chunk, FETCH_BATCH } from './syncDiff';
@@ -64,9 +63,7 @@ export async function pruneToWindow(
   if (total > 0) {
     ctx.hub.touchCounts();
     for (const id of all) {
-      await rm(attachmentDir(ctx, accountId, id), { recursive: true, force: true }).catch(
-        () => undefined,
-      );
+      await deleteAttachmentFiles(ctx, accountId, id);
     }
     ctx.log.info({ accountId, removed: total, syncDays }, 'removed mail older than the window from this PC');
   }

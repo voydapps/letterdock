@@ -1,0 +1,206 @@
+// The jobs that delete files and rows never take something that is still in use: a download that is half done, a
+// draft, a message in the Outbox. Every file looks old here (the clock is two days ahead), which is the worst case.
+import type * as FsPromises from 'node:fs/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ComposeDraft, DraftAttachment, SendRes } from '../../src/shared/ipc';
+import { pruneToWindow } from '../../src/engine/imap/history';
+import { pruneThreadMids } from '../../src/engine/housekeeping';
+import { sweepAttachments } from '../../src/engine/messages/attachmentSweep';
+import { pruneBodyCache } from '../../src/engine/messages/bodyCache';
+import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
+import { PDF_TEXT, rawMessage, rawWithAttachments, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
+import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
+
+/** Runs inside the engine's own file calls, for files under attachments/. */
+const on = vi.hoisted(() => ({
+  written: null as null | ((path: string) => Promise<void>),
+  removing: null as null | ((path: string) => Promise<void>),
+  read: null as null | ((path: string) => Promise<void>),
+}));
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof FsPromises>();
+  const ours = (p: unknown) => /[\\/]attachments[\\/]/.test(String(p));
+  return {
+    ...real,
+    writeFile: async (...a: Parameters<typeof real.writeFile>) => {
+      await real.writeFile(...a);
+      if (ours(a[0])) await on.written?.(String(a[0]));
+    },
+    rm: async (...a: Parameters<typeof real.rm>) => {
+      if (ours(a[0])) await on.removing?.(String(a[0]));
+      await real.rm(...a);
+    },
+    copyFile: async (...a: Parameters<typeof real.copyFile>) => {
+      if (ours(a[0])) await on.read?.(String(a[0]));
+      await real.copyFile(...a);
+    },
+  };
+});
+
+let imap: FakeImapServer;
+let smtp: FakeSmtpServer;
+let h: Harness;
+let accountId: string;
+const realNow = Date.now;
+const call = <T = unknown>(ch: string, req?: unknown) => h.engine.handle(ch, req) as Promise<T>;
+
+beforeEach(async () => {
+  imap = await startFakeImap({
+    inbox: [1, 2, 3].map((n) => ({ raw: rawWithAttachments(`Report ${n}`).replace('attach-1@', `attach-${n}@`) })),
+  });
+  smtp = await startFakeSmtp();
+  h = await createHarness(imap, { smtp, sendRetryDelaysMs: [30] });
+  h.engine.ctx.draftPushDelayMs = 0;
+  accountId = (await h.addAccount({ smtp: { host: smtp.host, port: smtp.port, security: smtp.security } })).id;
+  await waitFor('inbox', () => h.inboxMessages(accountId).length === 3);
+  await waitFor('folders', () => h.engine.ctx.folders.rowByRole(accountId, 'sent'));
+  await h.engine.actions.drain();
+});
+afterEach(async () => {
+  Date.now = realNow;
+  on.written = on.removing = on.read = null;
+  await h.engine.compose.shutdown().catch(() => undefined);
+  await h.cleanup();
+  await imap.close();
+  await smtp.close();
+});
+
+const idOf = (subject: string) => h.inboxMessages(accountId).find((m) => m.subject === subject)!.id;
+const openMail = (id: number) => call<{ attachments: { id: number; inline: boolean }[] }>('messages.get', { messageId: id });
+const linked = () =>
+  (h.engine.ctx.db.prepare('SELECT cached_path AS p FROM attachment WHERE cached_path IS NOT NULL').all() as { p: string }[]).map((r) => r.p);
+const twoDaysOn = () => void (Date.now = () => realNow() + 48 * 3_600_000);
+const everyJob = async () => {
+  await sweepAttachments(h.engine.ctx);
+  await pruneThreadMids(h.engine.ctx.db);
+  await pruneBodyCache(h.engine.ctx);
+};
+const attach = (filename: string, text: string) =>
+  call<DraftAttachment>('compose.attachData', { filename, contentType: 'text/plain', data: new TextEncoder().encode(text) });
+const content = (d: ComposeDraft, over: object) => ({
+  draftId: d.draftId, accountId, to: [{ address: 'x@example.com' }], cc: [], bcc: [], subject: 'S', html: '<p>Hi</p>',
+  attachmentTokens: d.attachments.map((a) => a.tokenId), ...over,
+});
+
+it('a download, a draft and a queued mail with attachments, all while the jobs run', async () => {
+  const [one, two] = [idOf('Report 1'), idOf('Report 2')];
+  // A draft with a forwarded and an added file, saved.
+  const draft = await call<ComposeDraft>('compose.prepare', { mode: 'forward', sourceMessageId: two });
+  const note = await attach('note.txt', 'in the draft');
+  await call('compose.saveDraft', content(draft, { subject: 'Draft', attachmentTokens: [...draft.attachments.map((a) => a.tokenId), note.tokenId] }));
+  // A reply in the Outbox that the server does not take now.
+  smtp.failNextData(10);
+  const reply = await call<ComposeDraft>('compose.prepare', { mode: 'reply', sourceMessageId: one });
+  const file = await attach('queued.txt', 'in the outbox');
+  const sent = await call<SendRes>('compose.send', content(reply, { subject: 'Queued', attachmentTokens: [file.tokenId] }));
+  await waitFor('waits in the Outbox', async () => (await call<{ state: string }[]>('outbox.list'))[0]?.state === 'failed');
+  // The files of an earlier download are still there, but no longer linked. Now it is downloaded again.
+  const pdf = (await openMail(one)).attachments.find((a) => !a.inline)!;
+  await call('attachments.prepare', { attachmentId: pdf.id });
+  h.engine.ctx.messages.evictBodies([one]);
+
+  twoDaysOn();
+  const ran: string[] = [];
+  on.written = async (path) => {
+    on.written = null;
+    await everyJob();
+    expect(existsSync(path), 'while it is written').toBe(true);
+    ran.push('inline');
+  };
+  const again = (await openMail(one)).attachments.find((a) => !a.inline)!;
+  on.written = async () => {
+    on.written = null;
+    await everyJob();
+    ran.push('attachment');
+  };
+  const prepared = await call<{ path: string }>('attachments.prepare', { attachmentId: again.id });
+  await everyJob();
+
+  expect(ran).toEqual(['inline', 'attachment']);
+  expect(linked().filter((p) => !existsSync(p))).toEqual([]);
+  expect(readFileSync(prepared.path, 'utf8')).toBe(PDF_TEXT);
+  smtp.failNextData(0);
+  await call('outbox.retry', { outboxId: sent.outboxId });
+  await waitFor('sent', () => smtp.mails.length === 1);
+  expect(smtp.mails[0]!.parsed.attachments.map((a) => a.content.toString())).toEqual(['in the outbox']);
+  const back = await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId, draftId: draft.draftId });
+  await call('compose.send', content(back, { subject: 'Draft' }));
+  await waitFor('draft sent', () => smtp.mails.length === 2);
+  expect(smtp.mails[1]!.parsed.attachments.map((a) => a.content.toString()).sort()).toEqual([PDF_TEXT, 'in the draft'].sort());
+});
+
+describe('a message that is opened again while older downloads are removed', () => {
+  it('because the space for downloads is used up', async () => {
+    const ids = [idOf('Report 1'), idOf('Report 2'), idOf('Report 3')];
+    for (const id of ids) await openMail(id);
+    h.settings.maxBodyCacheMB = 0;
+    let opened = false;
+    on.removing = async (path) => {
+      on.removing = null;
+      const other = ids.filter((id) => !path.endsWith(`${id}`)).at(-1)!;
+      h.settings.maxBodyCacheMB = 100;
+      await openMail(other);
+      opened = true;
+    };
+    await pruneBodyCache(h.engine.ctx);
+    expect(opened).toBe(true);
+    expect(linked()).toHaveLength(1);
+    expect(linked().filter((p) => !existsSync(p))).toEqual([]);
+  });
+
+  it('because it is older than the user wants to keep (a new message can get its number)', async () => {
+    const { ctx } = h.engine;
+    const old = [idOf('Report 1'), idOf('Report 2'), idOf('Report 3')].sort((a, b) => a - b);
+    for (const id of old) await openMail(id);
+    ctx.db.prepare('UPDATE message SET internal_ms = ?, date_ms = ?').run(1, 1);
+    let got: number[] = [];
+    let opening: Promise<unknown>[] = [];
+    on.removing = async (path) => {
+      on.removing = null;
+      for (const n of [4, 5, 6]) imap.deliver('INBOX', { raw: rawWithAttachments(`Report ${n}`).replace('attach-1@', `attach-${n}@`) });
+      await call('sync.folder', { folderId: h.folderByRole(accountId, 'inbox').id });
+      await waitFor('new mail', () => h.inboxMessages(accountId).length === 3);
+      got = [idOf('Report 4'), idOf('Report 5'), idOf('Report 6')];
+      opening = got.map((id) => openMail(id));
+      // The one whose folder is being deleted right now has to wait for that.
+      await Promise.all(opening.filter((_p, i) => !path.endsWith(`${got[i]}`)));
+    };
+    expect(await pruneToWindow(ctx, accountId, 30)).toBe(3);
+    await Promise.all(opening);
+    expect(got.some((id) => old.includes(id))).toBe(true); // (else this test proves nothing)
+    expect(linked()).toHaveLength(3);
+    expect(linked().filter((p) => !existsSync(p))).toEqual([]);
+  });
+});
+
+it('a forward gets its attachment also when the download is removed at that moment', async () => {
+  const id = idOf('Report 1');
+  await openMail(id);
+  twoDaysOn();
+  on.read = async () => {
+    on.read = null;
+    h.settings.maxBodyCacheMB = 0;
+    await pruneBodyCache(h.engine.ctx);
+    await sweepAttachments(h.engine.ctx);
+  };
+  const d = await call<ComposeDraft>('compose.prepare', { mode: 'forward', sourceMessageId: id });
+  expect(d.attachments.map((a) => a.filename)).toEqual(['report.pdf']);
+  expect(existsSync(join(h.dataDir, 'compose'))).toBe(true);
+});
+
+it('the links of conversations that have mail stay, and a later reply joins its conversation', async () => {
+  const { ctx } = h.engine;
+  const mids = () => (ctx.db.prepare('SELECT COUNT(*) AS n FROM thread_mid').get() as { n: number }).n;
+  const before = mids();
+  expect(before).toBeGreaterThan(0);
+  await pruneThreadMids(ctx.db);
+  expect(mids()).toBe(before);
+  const mail = rawMessage({ subject: 'Re: Report 1', from: 'Bob <bob@example.com>', messageId: '<later@x>', text: 'x' });
+  imap.deliver('INBOX', { raw: mail.replace('MIME-Version', 'In-Reply-To: <attach-1@fake.test>\r\nMIME-Version') });
+  await call('sync.folder', { folderId: h.folderByRole(accountId, 'inbox').id });
+  await waitFor('reply', () => h.inboxMessages(accountId).length === 4);
+  const threads = ctx.db.prepare("SELECT DISTINCT thread_id FROM message WHERE subject LIKE '%Report 1'").all();
+  expect(threads).toHaveLength(1);
+});

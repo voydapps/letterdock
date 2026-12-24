@@ -604,6 +604,48 @@ describe('folder names that are used again while the changes wait', () => {
     expect(pending(h, acc.id)).toBe(0);
   });
 
+  it('the folder list is read between the delete of a folder with folders in it and the new one of that name: it can be opened', async () => {
+    const { h, server: srv, acc } = await start();
+    await srv.withClient((c) => c.mailboxCreate('P/t'));
+    await h.engine.sessions.get(acc.id).discoverFolders();
+    await goOffline(h, acc.id);
+    await deleteFolder(h, id(h, acc.id, 'P'));
+    const p = await createFolder(h, acc.id, 'P');
+    const hold = srv.holdCommands(['CREATE']);
+    await net(h, true);
+    await waitFor('the new folder is being made', () => hold.held() > 0);
+    // The server has P only as a name above P/t now.
+    await h.engine.sessions.get(acc.id).discoverFolders();
+    const during = row(h, acc.id, 'P');
+    hold.release();
+    expect(during).toMatchObject({ id: p.id, selectable: 1 });
+    await goOnline(h, acc.id);
+    expect(both(h, srv, acc.id, ['P', 'P/t'])).toEqual([['P', 'P/t'], ['P', 'P/t']]);
+    expect(row(h, acc.id, 'P')).toMatchObject({ id: p.id, selectable: 1 });
+  });
+
+  it('new folders are ready one after the other while the folder list is read: none of them goes away', async () => {
+    const { h, acc } = await start();
+    const session = h.engine.sessions.get(acc.id) as unknown as { run(...a: unknown[]): Promise<unknown>; discoverFolders(): Promise<void> };
+    const real = session.run.bind(session);
+    const names = ['N1', 'N2', 'N3'];
+    const left = [...names];
+    session.run = async (...a) => {
+      const got = await real(...a);
+      const isList = typeof got === 'object' && got !== null && 'entries' in got;
+      // The answer of the server is on its way, and the next new folder is finished before it is here.
+      const next = isList ? left.shift() : undefined;
+      if (next) {
+        await createFolder(h, acc.id, next);
+        await waitFor(`${next} is made`, () => h.engine.ctx.db.prepare("SELECT count(*) FROM pending_op WHERE kind = 'folderCreate'").pluck().get() === 0);
+      }
+      return got;
+    };
+    await session.discoverFolders();
+    expect(names.map((n) => row(h, acc.id, n)?.path)).toEqual(names);
+    expect(left).toEqual([]);
+  });
+
   it('a folder that was only on this PC and is deleted again is not made by the mail that was to go there', async () => {
     const { h, server: srv, acc } = await start();
     await goOffline(h, acc.id);

@@ -215,6 +215,17 @@ describe('opening a mail', () => {
     await isRight('Projects');
   });
 
+  it('without a Message-ID, from the same sender and of the same size', async () => {
+    const alike = (subject: string) => {
+      const m = mail(subject, { id: null, text: `${subject} text` });
+      return { ...m, raw: m.raw.replace(/^From:.*$/m, 'From: Shop <shop@x.example>') };
+    };
+    await boot({ folders: { Projects: [alike('One'), alike('Two')] } });
+    const id = mixUp('Projects', 'One', 'Two');
+    expect((await open(id)).text).toContain('One text');
+    await isRight('Projects');
+  });
+
   it('it is not on the server any more: the other mail is not shown under its name', async () => {
     await boot({ folders: { Projects: [mail('One'), mail('Two')] } });
     const id = mixUp('Projects', 'One', 'Two');

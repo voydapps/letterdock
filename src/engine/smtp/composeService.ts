@@ -450,7 +450,7 @@ export class ComposeService implements DraftsApi {
     if (!row) throw new AppException('NOT_FOUND', 'The original message is no longer available.');
     const account = this.requireAccount(row.account_id);
     const src = await this.messages.get(row.id);
-    const html = initialHtml({ mode, signature: account.signature, source: src });
+    const html = initialHtml({ mode, signature: account.signature, source: src, onFail: this.quoteFailed });
     if (mode === 'forward') {
       return this.createDraft(
         draftId,
@@ -506,7 +506,7 @@ export class ComposeService implements DraftsApi {
     const account = list.find((a) => a.enabled) ?? list[0];
     if (!account) throw new AppException('INVALID_INPUT', 'Add an account to reply.');
     const draftId = randomUUID();
-    const html = initialHtml({ mode, signature: account.signature, source: src });
+    const html = initialHtml({ mode, signature: account.signature, source: src, onFail: this.quoteFailed });
     let attachments: DraftAttachment[] = [];
     if (mode === 'forward') {
       for (const f of files) {
@@ -1215,6 +1215,14 @@ export class ComposeService implements DraftsApi {
       }
     }
   }
+
+  /** The quote has all text then, also what the sender hid. Only the kind of error and the place in our code are logged. */
+  private readonly quoteFailed = (e: unknown): void => {
+    // (The stack begins with the message.)
+    const stack = e instanceof Error && e.stack ? e.stack.slice(e.stack.indexOf(e.message) + e.message.length) : '';
+    const at = /[\w.-]+:\d+:\d+/.exec(stack)?.[0];
+    this.ctx.log.warn({ err: e instanceof Error ? e.name : typeof e, at }, 'could not leave the hidden text out of a quote');
+  };
 
   /** The draft that `prepare` opens for this row, when it is one that was opened or saved before. */
   draftIdOfRow(messageId: MessageId): string | null {

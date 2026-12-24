@@ -6,6 +6,7 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { convert } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { isValidEmail } from '../accounts/autodiscover';
+import { letters, withoutPreview } from './hiddenText';
 
 // ---------- small text helpers ----------
 
@@ -55,13 +56,40 @@ const MAX_QUOTE_HTML_CHARS = 1024 * 1024;
  * Text of a message for quoting. The HTML is converted by us when there is any, because the parser
  * makes its own text from the HTML when a mail has no text part, and that text lists picture
  * addresses and uppercases headings. Else the text part. Capped.
+ * `shownOnly`: without the hidden preview line at the top (for a reply or forward; a draft is opened with all its
+ * text). When looking for that line fails, all text is used, and `onFail` hears why.
  */
-export function quotableText(body: Pick<MessageBody, 'text' | 'html'>): string {
-  const html = body.html?.slice(0, MAX_QUOTE_HTML_CHARS);
-  let fromHtml = html?.trim() ? htmlToPlain(html).trim() : '';
-  if (fromHtml && html!.length < body.html!.length) fromHtml += '\n[...]';
+export function quotableText(body: Pick<MessageBody, 'text' | 'html'>, o: { shownOnly?: boolean; onFail?: QuoteFail } = {}): string {
+  const all = body.html ?? '';
+  const shown = o.shownOnly ? shownHtml(all, o.onFail) : all;
+  let fromHtml = plainStart(shown);
+  // Nothing to read is left: better the hidden text than an empty quote.
+  if (shown !== all && !letters(fromHtml)) fromHtml = plainStart(all);
   const t = fromHtml || (body.text?.trim() ? body.text : '');
   return t.length > MAX_QUOTE_CHARS ? `${t.slice(0, MAX_QUOTE_CHARS)}\n[...]` : t;
+}
+
+/** The text of the HTML, or of its first part when it is very long. */
+function plainStart(all: string): string {
+  const html = all.slice(0, MAX_QUOTE_HTML_CHARS);
+  const t = html.trim() ? htmlToPlain(html).trim() : '';
+  return t && html.length < all.length ? `${t}\n[...]` : t;
+}
+
+/** Hears why the preview line could not be left out of a quote. The error can hold text of the mail: do not log its message. */
+export type QuoteFail = (e: unknown) => void;
+
+function shownHtml(html: string, onFail?: QuoteFail): string {
+  try {
+    return withoutPreview(html);
+  } catch (e) {
+    try {
+      onFail?.(e);
+    } catch {
+      /* (not even a log that cannot write stops the reply) */
+    }
+    return html;
+  }
 }
 
 // ---------- subjects ----------
@@ -159,15 +187,15 @@ export function signatureHtml(signature: string | null | undefined): string {
 }
 
 /** Safe quoted block: the original rendered as escaped text inside a blockquote. */
-export function quoteHtml(src: MessageBody): string {
+export function quoteHtml(src: MessageBody, onFail?: QuoteFail): string {
   const intro = `On ${formatDate(src.header.date)}, ${escapeHtml(whoLine(src.header.from))} wrote:`;
   return (
     `<div class="letterdock-quote-intro">${intro}</div>` +
-    `<blockquote class="letterdock-quote" type="cite" style="${QUOTE_STYLE}">${textToHtml(quotableText(src))}</blockquote>`
+    `<blockquote class="letterdock-quote" type="cite" style="${QUOTE_STYLE}">${textToHtml(quotableText(src, { shownOnly: true, onFail }))}</blockquote>`
   );
 }
 
-export function forwardHtml(src: MessageBody): string {
+export function forwardHtml(src: MessageBody, onFail?: QuoteFail): string {
   const lines = [
     '---------- Forwarded message ----------',
     `From: ${whoLine(src.header.from)}`,
@@ -178,7 +206,7 @@ export function forwardHtml(src: MessageBody): string {
   ];
   return (
     `<div class="letterdock-forward-header">${lines.map(escapeHtml).join('<br>')}</div><br>` +
-    `<div class="letterdock-forward">${textToHtml(quotableText(src))}</div>`
+    `<div class="letterdock-forward">${textToHtml(quotableText(src, { shownOnly: true, onFail }))}</div>`
   );
 }
 
@@ -186,6 +214,7 @@ export interface ComposeHtmlParts {
   mode: ComposeMode;
   signature: string | null | undefined;
   source?: MessageBody;
+  onFail?: QuoteFail;
 }
 
 /** Initial editor content: empty line, signature, then the quote or forwarded text. */
@@ -193,7 +222,7 @@ export function initialHtml(p: ComposeHtmlParts): string {
   const sig = signatureHtml(p.signature);
   const head = '<p><br></p>';
   if (p.mode === 'new' || !p.source) return head + sig;
-  const tail = p.mode === 'forward' ? forwardHtml(p.source) : quoteHtml(p.source);
+  const tail = p.mode === 'forward' ? forwardHtml(p.source, p.onFail) : quoteHtml(p.source, p.onFail);
   return head + sig + (sig ? '<br>' : '') + tail;
 }
 

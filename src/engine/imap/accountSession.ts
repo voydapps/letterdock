@@ -1216,7 +1216,10 @@ export class AccountSession {
    */
   private syncFailed(folder: string, e: unknown): void {
     const { code, message } = mapNetworkError(e);
-    if (message === DISK_FULL_TEXT) this.ctx.hub.emit({ type: 'disk:full' });
+    if (message === DISK_FULL_TEXT) {
+      this.ctx.diskFull = true;
+      this.ctx.hub.emit({ type: 'disk:full' });
+    }
     const line = { accountId: this.account.id, folder, code, err: errText(e) };
     if (!this.isReady() || this.loggedSyncErrors.get(folder) === code) {
       this.ctx.log.debug(line, 'folder sync failed');
@@ -1548,6 +1551,11 @@ export class AccountSession {
           // A first sync reads previews only for mail that is new to it, not for what an earlier try has stored.
           if (brokeOff) void this.backfillSnippets();
           this.lastSyncAt = this.ctx.now();
+          // (Without new mail: the try before may have saved all of it and then failed.)
+          if (this.ctx.diskFull !== false && (res.added.length > 0 || this.loggedSyncErrors.get(fresh.path) === 'DB_ERROR')) {
+            this.ctx.diskFull = false;
+            this.ctx.hub.emit({ type: 'disk:room' });
+          }
           this.loggedSyncErrors.delete(fresh.path);
           this.gaps.synced(fresh.id);
           if (fresh.role === 'inbox') {

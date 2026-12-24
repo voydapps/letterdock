@@ -365,6 +365,8 @@ export interface EngineContext {
   gapCheckDelayMs?: number;
   /** Pause between two steps of that check. Default 300. */
   gapPauseMs?: number;
+  /** True: `disk:full` was told, and no new mail was saved since then. Undefined: not known (the engine is new). */
+  diskFull?: boolean;
   /** An account is about to be removed (written down first: older backups still hold its data). */
   onAccountRemoving?: (accountId: string) => void;
   /** ... and that did not happen (a full disk). */

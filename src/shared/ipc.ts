@@ -1953,6 +1953,8 @@ export type AppEvent =
   | { type: 'mail:found'; count: number }
   /** A folder could not be synced because the disk is full (each time it is tried). Main tells the user now and then. */
   | { type: 'disk:full' }
+  /** New mail was saved: the first time after `disk:full`, and after a start (the notice may be from before). */
+  | { type: 'disk:room' }
   /** A notice in the main window that stays until the user closes it (`id`: one of each at a time). */
   | { type: 'ui:notice'; id: 'diskFull' | 'settingsReset'; message: string }
   /** The reason for a notice is over: take it away. */

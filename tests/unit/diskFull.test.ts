@@ -37,4 +37,25 @@ describe('a full disk', () => {
     expect(n.next(true)).toBe(DISK_FULL_NOTICE);
     vi.useRealTimers();
   });
+
+  it('goes away when new mail was saved again, also with little space', async () => {
+    vi.useFakeTimers();
+    const n = new DiskFullNotice(() => 0);
+    const gone = vi.fn();
+    n.saved(); // nothing was told: nothing happens
+    expect(n.next(true)).toBe(DISK_FULL_NOTICE);
+    n.watch(async () => 1024, gone);
+    n.saved();
+    n.saved();
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(n.next(true)).toBe(DISK_FULL_NOTICE); // full once more: told at once
+    let free = 1024;
+    n.watch(async () => free, gone);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(gone).toHaveBeenCalledTimes(1);
+    free = 1024 ** 3;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(gone).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
 });

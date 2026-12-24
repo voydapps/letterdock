@@ -407,7 +407,8 @@ async function boot(): Promise<void> {
           },
         );
       }
-    } else if (e.type === 'engine:restarted') {
+    } else if (e.type === 'disk:room') diskNotice.saved();
+    else if (e.type === 'engine:restarted') {
       emlRef?.forgetAll();
       readBadgeCounts();
     }

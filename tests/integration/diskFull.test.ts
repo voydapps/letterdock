@@ -45,8 +45,10 @@ it('new mail cannot be saved: the user is told, mail that is here still opens, a
   await waitFor('told', () => h.eventsOfType('disk:full').length > 0, 5000);
   const one = h.inboxMessages(acc.id)[0]!;
   expect(await h.engine.handle('messages.get', { messageId: one.id })).toMatchObject({ text: expect.stringContaining('Hello') });
+  const before = h.eventsOfType('disk:room').length;
   room();
   await waitFor('all here', () => h.inboxMessages(acc.id).length === 4, 10_000);
+  await waitFor('the notice can go', () => h.eventsOfType('disk:room').length === before + 1);
   await waitFor('announced', () => h.eventsOfType('notify:newMail').length > 0);
 });
 

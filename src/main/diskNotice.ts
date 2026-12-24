@@ -1,5 +1,5 @@
 // New mail cannot be saved because the disk is full: a notice in the main window, now and then. It goes away
-// by itself when there is space again.
+// by itself when there is space again, or when new mail could be saved again.
 
 const AGAIN_MS = 60 * 60_000;
 const LOOK_MS = 30_000;
@@ -10,7 +10,7 @@ export const DISK_FULL_NOTICE = 'Your disk is full, so new mail cannot be saved.
 
 export class DiskFullNotice {
   private toldAt = -Infinity;
-  private looking: ReturnType<typeof setInterval> | null = null;
+  private looking: { timer: ReturnType<typeof setInterval>; gone: () => void } | null = null;
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
@@ -27,16 +27,22 @@ export class DiskFullNotice {
     const timer = setInterval(() => {
       void freeBytes().then(
         (free) => {
-          if (free < ENOUGH_BYTES || this.looking !== timer) return;
-          clearInterval(timer);
-          this.looking = null;
-          this.toldAt = -Infinity;
-          gone();
+          if (free >= ENOUGH_BYTES && this.looking?.timer === timer) this.saved();
         },
         () => undefined,
       );
     }, LOOK_MS);
     timer.unref?.();
-    this.looking = timer;
+    this.looking = { timer, gone };
+  }
+
+  /** New mail was saved after a sync that could not. */
+  saved(): void {
+    if (!this.looking) return;
+    const { timer, gone } = this.looking;
+    clearInterval(timer);
+    this.looking = null;
+    this.toldAt = -Infinity;
+    gone();
   }
 }

@@ -590,7 +590,7 @@ async function boot(): Promise<void> {
       const other = w && openDrafts.prepared(w, draftId);
       if (!other) return;
       // Another window shows this draft already. (Nothing was typed in the new one: it never showed the text.)
-      w.destroy();
+      setImmediate(() => !w.isDestroyed() && w.destroy()); // (after its answer has left)
       focusWindow(other);
     },
   });

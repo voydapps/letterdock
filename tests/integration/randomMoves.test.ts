@@ -148,6 +148,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
   let jobs = 0;
   /** In some runs the server refuses moves for good: then it is not known where the mail must be, only that it lives. */
   const refuses = rnd() < 0.3;
+  /** Marked as deleted when their folder was rebuilt (that breaks the line): an Empty was cut off in the middle. */
+  const cutOff = new Set<string>();
   const net = async (on_: boolean) => {
     online = on_;
     await call('system.networkChanged', { online: on_ });
@@ -377,6 +379,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const p = pick(paths().filter((x) => x !== all));
       say(`${p} is rebuilt`);
       const now = on(p).map((m) => ({ ...rawOf.get(m.name)!, flags: [...m.flags].filter((f) => f !== '\\Recent') }));
+      for (const m of on(p)) if (m.flags.includes('\\Deleted')) cutOff.add(m.name);
       srv.resetMailbox(p, now.reverse());
       srv.dropConnections(); // a server can not do this under an open connection
     }],
@@ -445,8 +448,8 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       await engine.actions.flush(acc);
       return engine.actions.count(acc) === 0;
     });
-    // (The line broke in the middle of an Empty: the server has it marked as deleted, and then nobody shows it.)
-    const half = (m: { name: string; flags: Iterable<string> }) => mails.get(m.name)!.mayDie && [...m.flags].includes('\\Deleted');
+    // (See cutOff: the server has it marked as deleted, and then nobody shows it.)
+    const half = (m: { name: string; flags: Iterable<string> }) => cutOff.has(m.name) && mails.get(m.name)!.mayDie && [...m.flags].includes('\\Deleted');
     const live = (path: string) => on(path).filter((m) => !half(m));
     // Nothing waits any more, so nothing else is hidden (a sync would not always notice).
     const hidden = engine.ctx.db.prepare('SELECT subject FROM message WHERE flag_deleted = 1').pluck().all() as string[];

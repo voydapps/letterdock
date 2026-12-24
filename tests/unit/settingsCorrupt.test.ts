@@ -57,3 +57,17 @@ describe('unreadable settings.json', () => {
     expect(readdirSync(dir)).toEqual([]);
   });
 });
+
+it('of many damaged files the two newest are kept, and nothing of another file goes', async () => {
+  const { dir, path } = folder();
+  writeFileSync(join(dir, 'secrets.bin.corrupt'), 'other');
+  writeFileSync(join(dir, 'settings.json.old.corrupt.txt'), 'mine');
+  for (let i = 1; i <= 5; i++) {
+    writeFileSync(path, `{ damaged ${i}`);
+    expect(new SettingsStore(path).wasReset).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const kept = readdirSync(dir).filter((f) => /^settings\.json(\.\d+(-\d+)?)?\.corrupt$/.test(f)).map((f) => readFileSync(join(dir, f), 'utf8'));
+  expect(kept.sort()).toEqual(['{ damaged 4', '{ damaged 5']);
+  expect(readdirSync(dir)).toEqual(expect.arrayContaining(['secrets.bin.corrupt', 'settings.json.old.corrupt.txt']));
+});

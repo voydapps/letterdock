@@ -1,6 +1,6 @@
 // The small files that must not get lost (settings.json, secrets.bin): read, replace and put aside.
 import fs from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException | null)?.code ?? '';
 
@@ -42,7 +42,24 @@ export function replaceFile(path: string, content: string | Buffer): void {
   }
 }
 
-/** Keep a file that cannot be read as <name>.corrupt. An older one is not overwritten. */
+/** So many damaged copies of one file are kept. */
+const KEEP_DAMAGED = 2;
+
+/** The older ones go: each can hold what the user typed, and nobody looks at the tenth. */
+function dropOldDamaged(path: string): void {
+  const name = basename(path);
+  const ours = (f: string) => f.startsWith(name) && /^(\.\d+(-\d+)?)?\.corrupt$/.test(f.slice(name.length));
+  const found = fs
+    .readdirSync(dirname(path))
+    .filter(ours)
+    .map((f) => join(dirname(path), f))
+    // (The time of the renaming. The first one has no time in its name.)
+    .map((file) => ({ file, at: fs.statSync(file).ctimeMs }))
+    .sort((a, b) => b.at - a.at);
+  for (const { file } of found.slice(KEEP_DAMAGED)) fs.rmSync(file, { force: true });
+}
+
+/** Keep a file that cannot be read as <name>.corrupt. The one before it is kept too. */
 export function putAside(path: string): void {
   let to = `${path}.corrupt`;
   for (let i = 0; fs.existsSync(to); i++) {
@@ -52,5 +69,11 @@ export function putAside(path: string): void {
     patiently(() => fs.renameSync(path, to));
   } catch (e) {
     if (!isMissing(e)) throw e;
+    return;
+  }
+  try {
+    dropOldDamaged(path);
+  } catch {
+    /* next time */
   }
 }

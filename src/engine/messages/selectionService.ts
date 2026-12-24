@@ -158,7 +158,19 @@ export class SelectionService {
   }
 
   apply(req: SelectionApplyReq): { started: true } {
-    void this.jobs.start(req.jobId, (ctl) => this.run(req, ctl));
+    // (Its place is that of the click, also when other jobs go first.)
+    const turn = this.actions.turns.take(this.kept.get(req.selectionId)?.items.map((i) => i.accountId) ?? null);
+    try {
+      void this.jobs
+        .start(req.jobId, async (ctl) => {
+          if (req.action.type === 'delete' || req.action.type === 'deletePermanent') await this.actions.turns.before(turn);
+          return this.run(req, ctl);
+        })
+        .finally(() => turn.end());
+    } catch (e) {
+      turn.end();
+      throw e;
+    }
     return { started: true };
   }
 

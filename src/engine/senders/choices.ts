@@ -313,7 +313,7 @@ export class SenderChoices {
       const size = new PartSize();
       for (const part of inParts(items, size)) {
         if (this.stopped) break;
-        const r = await this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
+        const r = await this.actions.turns.during([accountId], () => this.actions.applyPart(part.map((i) => i.id), { type: 'move', destFolderId: trash.id }, {
           by: 'app',
           logId,
           accept: (row) => {
@@ -331,7 +331,7 @@ export class SenderChoices {
             this.exempt(moved.map((m) => this.ctx.messages.row(m.id)!), false);
             this.ctx.db.prepare('UPDATE sender_choice SET moved = moved + ? WHERE address = ?').run(moved.length, c.address);
           },
-        });
+        }));
         size.took(r.ms, part.length);
         n += r.moved.length;
         await breathe();

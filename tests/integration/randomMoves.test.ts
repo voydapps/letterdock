@@ -19,8 +19,8 @@ const STEPS = 14;
 let server: FakeImapServer | null = null;
 let h: Harness | null = null;
 let phone: ReturnType<typeof setInterval> | null = null;
-/** How often the two rare things really happened. */
-const ran = { rescued: 0, waited: 0 };
+/** How often the rare things really happened. */
+const ran = { rescued: 0, waited: 0, clicks: 0, undone: 0, viaFolder: 0 };
 afterEach(async () => {
   if (phone) clearInterval(phone);
   phone = null;
@@ -31,7 +31,7 @@ afterEach(async () => {
 
 afterAll(() => {
   if (process.env['RANDOM_COUNT']) process.stderr.write(`random moves: ${JSON.stringify(ran)}\n`);
-  if (SEEDS >= 24) expect(Math.min(ran.rescued, ran.waited)).toBeGreaterThan(0);
+  if (SEEDS >= 24) expect(Math.min(...Object.values(ran))).toBeGreaterThan(0);
 });
 
 interface Mail {
@@ -229,6 +229,73 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       await moveTo(some(visible(), 0.2), p);
       await done;
     }],
+    [5, async () => {
+      // The user clicks on without waiting: the server is slow with "read", or the line breaks then. What he wants is
+      // what he clicked, in that order: mail that he took out before he pressed Empty is not emptied.
+      if (!online) await net(true);
+      const p = rubbish();
+      const item = (path: string) => (m: { id: number; subject: string }) => ({ id: m.id, name: m.subject, path });
+      const back = rnd() < 0.4;
+      const put = back ? some(visible().filter((m) => m.path !== 'Shopping'), 0.4) : [];
+      const from = new Map(put.map((m) => [m.name, m.path]));
+      let token: string | undefined;
+      if (back) {
+        await moveTo(put, p);
+        if (steps.at(-1)?.from.has(put[0]?.id ?? -1)) token = steps.pop()!.token;
+      } else if (rows(p).length < 2) await moveTo(some(visible(), 0.4), p);
+      if (rnd() < 0.8) await engine.actions.flush(acc);
+      const there = rows(p).map(item(p)).filter((m) => !token || from.has(m.name));
+      const opened = pick(there);
+      if (!opened) return;
+      const hold = srv.holdCommands(['UID STORE']);
+      const doing: Promise<unknown>[] = [
+        call('messages.apply', { messageIds: [opened.id], action: { type: 'markRead', read: engine.ctx.messages.row(opened.id)!.flag_seen === 0 } }),
+      ];
+      for (let i = 0; i < 40 && hold.held() === 0; i++) await new Promise((x) => setTimeout(x, 1));
+      const slow = hold.held() > 0;
+      const click = (list: typeof there, dest: string) => {
+        say(`click: ${list.map((m) => m.name.slice(5)).join(',')} to ${dest}`);
+        moved(list, dest);
+        doing.push(
+          call<ApplyActionRes>('messages.apply', { messageIds: list.map((m) => m.id), action: { type: 'move', destFolderId: row(dest)!.id } }).then((x) => {
+            for (const f of x.failed) mails.get(list.find((m) => m.id === f.id)!.name)!.at = null;
+          }),
+        );
+      };
+      say(`open ${opened.name}${slow ? ', and the server is slow' : ''}`);
+      const via = !token && row('Shopping') !== null && rnd() < 0.4;
+      // (What he sees now: the folder may have been read anew since then. An undo is about what its token holds.)
+      const now = new Map(rows(p).map((m) => [m.subject, m.id]));
+      const inToken = new Set(token ? (engine.actions as unknown as { undoStore: Map<string, { entries: { subject: string }[] }> }).undoStore.get(token)?.entries.map((e) => e.subject) : []);
+      const out = (token ? there.filter((m) => inToken.has(m.name)) : [opened, ...some(there.filter((m) => m !== opened), 0.4)])
+        .filter((m) => now.has(m.name))
+        .map((m) => ({ ...m, id: now.get(m.name)! }));
+      if (token) {
+        say(`click: undo ${out.map((m) => m.name.slice(5)).join(',')}`);
+        doing.push(call('messages.undo', { undoToken: token }).catch(() => undefined));
+      } else if (out.length > 0) click(out, via ? 'Shopping' : pick(['INBOX', 'Projects']));
+      const wanted = new Map(out.map((m) => [m.name, token || via ? null : mails.get(m.name)!.at]));
+      if (via) {
+        say('click: delete Shopping');
+        for (const m of [...rows('Shopping').map((x) => x.subject), ...on('Shopping').map((x) => x.name)]) Object.assign(mails.get(m)!, { chosen: true, mayDie: true, at: null });
+        doing.push(call('folders.delete', { folderId: row('Shopping')!.id }).catch(() => undefined));
+      }
+      doing.push(empty(p).done);
+      for (const [name, at] of wanted) Object.assign(mails.get(name)!, { chosen: true, mayDie: false, at });
+      if (rnd() < 0.4) {
+        const late = some(visible().filter((m) => !wanted.has(m.name) && m.path !== 'Shopping' && !mails.get(m.name)!.mayDie), 0.3);
+        if (late.length > 0) click(late, p);
+      }
+      if (rnd() < 0.5) await new Promise((x) => setTimeout(x, Math.floor(rnd() * 8)));
+      hold.release();
+      if (rnd() < 0.3) srv.dropConnections();
+      if (slow) {
+        ran.clicks++;
+        if (token) ran.undone++;
+        if (via) ran.viaFolder++;
+      }
+      await Promise.all(doing);
+    }],
     [2, clean],
     [1, async () => {
       const list = rows('INBOX').map((m) => ({ id: m.id, name: m.subject, path: 'INBOX' }));
@@ -378,11 +445,15 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       await engine.actions.flush(acc);
       return engine.actions.count(acc) === 0;
     });
-    // Nothing waits any more, so nothing is hidden (a sync would not always notice).
-    expect(engine.ctx.db.prepare('SELECT subject FROM message WHERE flag_deleted = 1').pluck().all()).toEqual([]);
+    // (The line broke in the middle of an Empty: the server has it marked as deleted, and then nobody shows it.)
+    const half = (m: { name: string; flags: Iterable<string> }) => mails.get(m.name)!.mayDie && [...m.flags].includes('\\Deleted');
+    const live = (path: string) => on(path).filter((m) => !half(m));
+    // Nothing waits any more, so nothing else is hidden (a sync would not always notice).
+    const hidden = engine.ctx.db.prepare('SELECT subject FROM message WHERE flag_deleted = 1').pluck().all() as string[];
+    expect(hidden.filter((name) => !paths().some((x) => on(x).some((m) => m.name === name && half(m))))).toEqual([]);
     const same = () =>
       (!all || !on(TRASH).some((m) => whereOnServer(m.name).length > 1)) &&
-      paths().filter((p) => p !== all).every((p) => JSON.stringify(rows(p).map((m) => m.subject).sort()) === JSON.stringify(on(p).map((m) => m.name).sort()));
+      paths().filter((p) => p !== all).every((p) => JSON.stringify(rows(p).map((m) => m.subject).sort()) === JSON.stringify(live(p).map((m) => m.name).sort()));
     await waitFor('this PC and the server show the same', async () => {
       if (engine.sessions.statuses()[0]?.state !== 'online') return false;
       gmailRules();
@@ -390,7 +461,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       return same();
     }, 15_000).catch(() => {
       const show = (f: (p: string) => string[]) => Object.fromEntries(paths().map((p) => [p, f(p).sort()]));
-      expect(show((p) => rows(p).map((m) => m.subject))).toEqual(show((p) => on(p).map((m) => m.name)));
+      expect(show((p) => rows(p).map((m) => m.subject))).toEqual(show((p) => live(p).map((m) => m.name)));
     });
 
     // Nothing is missing here, and the check for missing mail brings no second copy.
@@ -399,7 +470,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const work = newGapWork();
       await waitFor(`${p} checked`, async () => (await gap(p, work).catch(() => 'later')) === 'done');
       expect([p, 'missing', work.found]).toEqual([p, 'missing', 0]);
-      expect([p, rows(p).map((m) => m.subject).sort()]).toEqual([p, on(p).map((m) => m.name).sort()]);
+      expect([p, rows(p).map((m) => m.subject).sort()]).toEqual([p, live(p).map((m) => m.name).sort()]);
     }
 
     for (const [name, m] of mails) {

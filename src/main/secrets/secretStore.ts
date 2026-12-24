@@ -97,6 +97,7 @@ export class SecretStore {
   }
 
   async delete(key: string): Promise<void> {
+    if (this.unread) this.requireEncryption(); // (`read` does nothing without it: the password may be in the file)
     this.read();
     if (!(key in this.data)) return;
     const { [key]: _gone, ...next } = this.data;

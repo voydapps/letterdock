@@ -554,6 +554,11 @@ export function createEngine(opts: EngineOptions): Engine {
           ctx.log.warn({ err: String(e?.message ?? e) }, 'contacts backfill failed'),
         );
       });
+      phase('leftSecrets', () => {
+        void accounts.forgetLeftSecrets().catch((e) =>
+          ctx.log.warn({ err: String(e?.message ?? e) }, 'could not look for passwords that are still to be deleted'),
+        );
+      });
       phase('housekeeping', () => housekeeping.start());
       if ('repaired' in opened && opened.repaired) repairToldTo(db);
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;

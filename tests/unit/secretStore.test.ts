@@ -199,3 +199,14 @@ it.each(['EBUSY', 'EIO', 'EMFILE', 'UNKNOWN'])('a file that cannot be read (%s) 
   expect(new SettingsStore(settingsFile).get()).toMatchObject({ undoSendDelayMs: 20_000, theme: 'dark' });
   expect(readdirSync(dir).filter((f) => f.endsWith('.corrupt'))).toEqual([]);
 });
+
+it('a password that cannot be deleted because Windows cannot encrypt is not reported as deleted', async () => {
+  await new SecretStore(file, safe).set('a', { password: 'one' } as never);
+  encryption = false;
+  const store = new SecretStore(file, safe);
+  await store.load();
+  await expect(store.delete('a')).rejects.toThrow(/secure storage/);
+  encryption = true;
+  await store.delete('a');
+  expect(new SecretStore(file, safe).get('a')).toBeUndefined();
+});

@@ -147,6 +147,8 @@ describe('after the update', () => {
     await synced();
     await checkIn(300);
     imap!.dropOnCommands(['UID SEARCH']);
+    const logins = imap!.loginCount();
+    await waitFor('the check lost its connection', () => imap!.loginCount() > logins);
     await quiet(800);
     expect(checks().filter((l) => l.role === 'inbox')).toEqual([]);
     expect(subjects()).toEqual(['B', 'C']);

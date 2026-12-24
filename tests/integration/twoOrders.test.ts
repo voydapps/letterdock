@@ -45,6 +45,8 @@ const later = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
 const BEING_SENT = 'This message is already being sent. You can find it in the Outbox.';
 const PLANNED = 'This message is already scheduled. To change it, cancel the scheduled message first.';
+/** Not planned yet: that can still fail. */
+const PLANNING = 'This message is being scheduled right now. Try again in a moment.';
 const answer = (p: Promise<unknown>) => p.then(() => 'ok', (e: { appError?: { message: string } }) => e.appError?.message ?? String(e));
 
 /** Everything that was ordered goes out, and nothing else stays anywhere. */
@@ -61,7 +63,7 @@ describe('two orders for one draft at the same moment', () => {
     ['Send', 'Send', ['ok', 'ok']],
     ['Send later', 'Send later', ['ok', 'ok']],
     ['Send', 'Send later', ['ok', BEING_SENT]],
-    ['Send later', 'Send', ['ok', PLANNED]],
+    ['Send later', 'Send', ['ok', PLANNING]],
   ])('%s and %s: one mail', async (a, b, answers) => {
     const mail = await newMail('At once');
     await save(mail);
@@ -164,7 +166,7 @@ describe('a save after "Send later"', () => {
   it('of another text is refused, so its window keeps the text', async () => {
     const mail = await newMail('Other');
     const other = { ...mail, html: '<p>More</p>' };
-    expect(await Promise.all([answer(plan(mail)), answer(save(other))])).toEqual(['ok', PLANNED]);
+    expect(await Promise.all([answer(plan(mail)), answer(plan(other)), answer(save(other))])).toEqual(['ok', PLANNING, PLANNING]);
     expect(await answer(save(other))).toBe(PLANNED);
     await later();
     expect([drafts(), onServer(), (await planned()).length]).toEqual([0, 0, 1]);

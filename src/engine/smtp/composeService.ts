@@ -93,6 +93,7 @@ const FOLLOW_UP_RETRY_MS = 60_000;
 type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
 /** No step of an Outbox row waits longer than this (the longest pause is 5 minutes). */
 const MAX_STEP_WAIT_MS = 10 * 60_000;
+const PLANNING = 'This message is being scheduled right now. Try again in a moment.';
 /** The copy in Sent: give up when an account that is online refuses to take it for this long. */
 const COPY_GIVE_UP_MS = 7 * 24 * 3600 * 1000;
 /** Draft data that no list shows is looked at when it is older than this. (A window may still use a newer one.) */
@@ -741,7 +742,7 @@ export class ComposeService implements DraftsApi {
       const planned = this.ctx.scheduler?.planOf(req.draftId);
       const plan = planned === undefined && order?.kind === 'plan' ? order.req : planned;
       if (plan !== undefined) {
-        if (!sameContent(cleaned(req), plan && cleaned(plan))) throw new AppException('INVALID_INPUT', PLANNED);
+        if (!sameContent(cleaned(req), plan && cleaned(plan))) throw new AppException('INVALID_INPUT', planned === undefined ? PLANNING : PLANNED);
         // (Not scheduled yet: that can still fail, so it is saved. When it works, the draft goes.)
         if (planned !== undefined) return Promise.resolve({ savedAt: this.ctx.now() });
       }
@@ -1593,7 +1594,8 @@ export class ComposeService implements DraftsApi {
     const now = this.orders.get(req.draftId);
     if (now?.kind === kind && now.sendAt === sendAt && sameContent(now.req, req)) return now.run as Promise<T>;
     if (now?.kind === 'send' || this.leaving(req.draftId)) throw new AppException('INVALID_INPUT', BEING_SENT);
-    if (now || this.ctx.scheduler?.planOf(req.draftId) !== undefined) throw new AppException('INVALID_INPUT', PLANNED);
+    if (this.ctx.scheduler?.planOf(req.draftId) !== undefined) throw new AppException('INVALID_INPUT', PLANNED);
+    if (now) throw new AppException('INVALID_INPUT', PLANNING);
     const order = { kind, req, sendAt, run: run() };
     this.orders.set(req.draftId, order);
     try {

@@ -83,6 +83,12 @@ async function restart(sql: string, over: HarnessOptions = { gapCheckDelayMs: 50
   h.engine.start();
   await synced();
 }
+/** The check comes `ms` after this. It was off until now (`OFF`), so what the caller does next is certainly before it. */
+async function checkIn(ms: number): Promise<void> {
+  h.engine.ctx.gapCheckDelayMs = ms;
+  await h.engine.sessions.get(acc).syncFolderById(inbox());
+}
+const OFF = 3_600_000;
 const lose = (...s: string[]) => `DELETE FROM message WHERE subject IN (${s.map((x) => `'${x}'`).join(',')})`;
 
 describe('after the update', () => {
@@ -136,9 +142,10 @@ describe('after the update', () => {
     const d = new Database(opts.dbFile!);
     d.exec(lose('A'));
     d.close();
-    await start({ gapCheckDelayMs: 300 });
+    await start({ gapCheckDelayMs: OFF });
     h.engine.start();
     await synced();
+    await checkIn(300);
     imap!.dropOnCommands(['UID SEARCH']);
     await quiet(800);
     expect(checks().filter((l) => l.role === 'inbox')).toEqual([]);
@@ -152,12 +159,13 @@ describe('after the update', () => {
   it('nothing is compared while a move waits: the moved mail does not come back, and the missing one does later', async () => {
     await boot({ inbox: [seed('A', 5), seed('B', 3), seed('C')], folders: { Projects: [] } });
     const held = imap!.holdCommands(['UID MOVE', 'UID COPY']);
-    await restart(lose('C'), { gapCheckDelayMs: 1500 });
+    await restart(lose('C'), { gapCheckDelayMs: OFF });
     const to = h.folderByPath(acc, 'Projects').id;
-    await call('messages.apply', { messageIds: [row('A')!.id], action: { type: 'move', destFolderId: to } });
+    const id = row('A')!.id;
+    await checkIn(500);
+    await call('messages.apply', { messageIds: [id], action: { type: 'move', destFolderId: to } });
     await waitFor('waits at the server', () => held.held() > 0);
-    expect(checks()).toEqual([]); // the check is still to come
-    await quiet(2500);
+    await quiet(1500);
     expect(subjects()).toEqual(['B']);
     expect(checks()).toEqual([]);
     held.release();

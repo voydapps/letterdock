@@ -145,8 +145,11 @@ export const useApp = create<AppState>((set, get) => ({
   async updateSettings(patch) {
     const prev = get().settings;
     if (prev) set({ settings: { ...prev, ...patch } });
+    // (A group or a list goes as a whole. Right after the start this window may not have the real ones yet.)
+    const whole = (Object.keys(patch) as (keyof AppSettings)[]).filter((k) => typeof patch[k] === 'object');
+    const shown = prev && whole.length > 0 ? { shown: Object.fromEntries(whole.map((k) => [k, prev[k]])) } : {};
     try {
-      set({ settings: await call('settings.set', patch) });
+      set({ settings: await call('settings.set', { ...patch, ...shown }) });
     } catch (e) {
       if (prev) set({ settings: prev });
       throw e;

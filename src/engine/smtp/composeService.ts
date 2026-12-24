@@ -93,6 +93,7 @@ const FOLLOW_UP_RETRY_MS = 60_000;
 type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
 /** No step of an Outbox row waits longer than this (the longest pause is 5 minutes). */
 const MAX_STEP_WAIT_MS = 10 * 60_000;
+const PLANNING = 'This message is being scheduled right now. Try again in a moment.';
 /** The copy in Sent: give up when an account that is online refuses to take it for this long. */
 const COPY_GIVE_UP_MS = 7 * 24 * 3600 * 1000;
 /** Draft data that no list shows is looked at when it is older than this. (A window may still use a newer one.) */
@@ -741,7 +742,7 @@ export class ComposeService implements DraftsApi {
       const planned = this.ctx.scheduler?.planOf(req.draftId);
       const plan = planned === undefined && order?.kind === 'plan' ? order.req : planned;
       if (plan !== undefined) {
-        if (!sameContent(cleaned(req), plan && cleaned(plan))) throw new AppException('INVALID_INPUT', PLANNED);
+        if (!sameContent(cleaned(req), plan && cleaned(plan))) throw new AppException('INVALID_INPUT', planned === undefined ? PLANNING : PLANNED);
         // (Not scheduled yet: that can still fail, so it is saved. When it works, the draft goes.)
         if (planned !== undefined) return Promise.resolve({ savedAt: this.ctx.now() });
       }
@@ -1502,9 +1503,12 @@ export class ComposeService implements DraftsApi {
     }
   }
 
+  /** (Two drafts can have the same file: what another draft or message still needs stays.) */
   private async dropFiles(tokens: string[]): Promise<void> {
+    if (tokens.length === 0) return;
+    const keep = this.repo.referencedTokens();
     for (const t of tokens) {
-      const f = this.repo.file(t);
+      const f = keep.has(t) ? null : this.repo.file(t);
       if (!f) continue;
       this.repo.deleteFile(t);
       await rm(dirname(f.path), { recursive: true, force: true }).catch(() => undefined);
@@ -1593,7 +1597,8 @@ export class ComposeService implements DraftsApi {
     const now = this.orders.get(req.draftId);
     if (now?.kind === kind && now.sendAt === sendAt && sameContent(now.req, req)) return now.run as Promise<T>;
     if (now?.kind === 'send' || this.leaving(req.draftId)) throw new AppException('INVALID_INPUT', BEING_SENT);
-    if (now || this.ctx.scheduler?.planOf(req.draftId) !== undefined) throw new AppException('INVALID_INPUT', PLANNED);
+    if (this.ctx.scheduler?.planOf(req.draftId) !== undefined) throw new AppException('INVALID_INPUT', PLANNED);
+    if (now) throw new AppException('INVALID_INPUT', PLANNING);
     const order = { kind, req, sendAt, run: run() };
     this.orders.set(req.draftId, order);
     try {
@@ -1672,9 +1677,23 @@ export class ComposeService implements DraftsApi {
     return d ? this.forgetInDb(d) : () => undefined;
   }
 
-  /** A cancelled schedule is a normal draft again: shown in Drafts and uploaded in the background. */
+  /**
+   * A cancelled schedule is a normal draft again: shown in Drafts and uploaded in the background. Returns its id: a
+   * new one when there is a draft with another text already (versions before 0.9 could leave one). That one stays.
+   */
   reattachDraft(meta: OutboxMeta, pausedSendAt: number | null = null): string {
-    const req = meta.req;
+    const there = this.repo.draft(meta.req.draftId);
+    const text = parseContent(there?.content_json ?? null);
+    const other = text !== null && !sameContent(text, cleaned(meta.req));
+    const req = other ? { ...meta.req, draftId: randomUUID() } : meta.req;
+    if (there && text && !other) {
+      // (A late save did not know that it was a reply.)
+      const { mode, sourceMessageId, sourceKey, inReplyTo, references } = meta;
+      this.repo.upsertDraft({ ...there, mode, source_message_pk: sourceMessageId, source_key: sourceKey ?? null, in_reply_to: inReplyTo, references_h: references });
+      this.repo.setPausedSendAt(req.draftId, pausedSendAt);
+      this.saveDraftNow(req);
+      return req.draftId;
+    }
     this.repo.upsertDraft({
       draft_id: req.draftId,
       account_id: req.accountId,
@@ -1682,7 +1701,7 @@ export class ComposeService implements DraftsApi {
       source_message_pk: meta.sourceMessageId,
       in_reply_to: meta.inReplyTo,
       references_h: meta.references,
-      message_id: meta.messageId,
+      message_id: other ? generateMessageId(this.requireAccount(req.accountId).email) : meta.messageId,
       content_json: JSON.stringify(req),
       server_folder_id: null,
       updated_at: this.ctx.now(),
@@ -1761,12 +1780,12 @@ export class ComposeService implements DraftsApi {
   }
 
   /** `work` takes a message out of the Outbox or the schedule and makes it a draft again: all of it, or nothing. */
-  toDraft<T>(meta: OutboxMeta | null, work: () => T): T {
+  toDraft<T>(work: () => T): T {
     try {
       return this.ctx.db.transaction(work)();
     } catch (e) {
-      const id = meta?.req.draftId;
-      if (id !== undefined && !this.repo.draft(id)) this.trackSync(id, meta!.req.accountId, null);
+      // (The state of an upload is not in the database.)
+      for (const [id, s] of [...this.syncState]) if (!this.repo.draft(id)) this.trackSync(id, s.accountId, null);
       throw e;
     }
   }
@@ -1825,7 +1844,7 @@ export class ComposeService implements DraftsApi {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
     const meta = parseColumn(outboxMeta, row.meta_json);
-    const res = this.toDraft(meta, () => ({ dropped: this.dropRow(row), ...this.draftOf(row, meta) }));
+    const res = this.toDraft(() => ({ dropped: this.dropRow(row), ...this.draftOf(row, meta) }));
     res.dropped();
     res.after();
     this.checks.delete(id);
@@ -1842,8 +1861,9 @@ export class ComposeService implements DraftsApi {
     let draftId = plan?.draftId ?? null;
     if (!draftId && meta) {
       // A scheduled message that failed has no draft any more: make one, or its text would be lost.
+      // (Or there is a draft next to it: see reattachDraft.)
       const d = this.repo.draft(meta.req.draftId);
-      if (!d) {
+      if (!d || scheduledId !== undefined) {
         draftId = this.reattachDraft(meta);
       } else {
         draftId = d.draft_id;
@@ -1854,7 +1874,7 @@ export class ComposeService implements DraftsApi {
       }
     }
     // It may have been sent: what the user writes now is another message.
-    const again = draftId === null || row.maybe_sent !== 1 ? null : this.repo.draft(draftId);
+    const again = meta && row.maybe_sent === 1 ? this.repo.draft(meta.req.draftId) : null;
     const own = again && again.message_id === meta?.messageId ? this.rekeyInDb(again) : undefined;
     return {
       draftId,

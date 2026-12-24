@@ -276,8 +276,8 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
 
     'notifications.test': () => d.showTestNotification(),
     'settings.get': () => d.settings.get(),
-    'settings.set': async (patch) => {
-      const next = d.settings.set(patch);
+    'settings.set': async ({ shown, ...patch }) => {
+      const next = d.settings.set({ ...patch, shown });
       // Keeps the native caption buttons and window colors in step with the Theme setting.
       if (patch.theme !== undefined) nativeTheme.themeSource = next.theme;
       if (patch.imageCacheMaxMb !== undefined || patch.imageCacheMaxAgeDays !== undefined) {

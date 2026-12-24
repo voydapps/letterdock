@@ -30,6 +30,8 @@ afterEach(async () => {
 });
 
 const HOUR = 3_600_000;
+/** Not planned yet: that can still fail. */
+const PLANNING = 'This message is being scheduled right now. Try again in a moment.';
 async function newMail(subject: string): Promise<SendReq> {
   const d = await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId });
   return { draftId: d.draftId, accountId, to: [{ address: 'x@example.com' }], cc: [], bcc: [], subject, html: '<p>Hi</p>', attachmentTokens: [] };
@@ -61,7 +63,7 @@ describe('two orders for one draft at the same moment', () => {
     ['Send', 'Send', ['ok', 'ok']],
     ['Send later', 'Send later', ['ok', 'ok']],
     ['Send', 'Send later', ['ok', BEING_SENT]],
-    ['Send later', 'Send', ['ok', PLANNED]],
+    ['Send later', 'Send', ['ok', PLANNING]],
   ])('%s and %s: one mail', async (a, b, answers) => {
     const mail = await newMail('At once');
     await save(mail);
@@ -141,6 +143,90 @@ describe('a draft of another program that is opened twice', () => {
   });
 });
 
+describe('a newer draft next to a message that waits (versions before 0.9 could leave one)', () => {
+  const texts = () => h.engine.ctx.db.prepare("SELECT draft_id AS id, json_extract(content_json, '$.html') AS html FROM draft_state ORDER BY html").all();
+  const shown = () => h.folderMessages(h.folderByRole(accountId, 'drafts').id).map((m) => m.snippet).sort();
+  const files = () => h.engine.ctx.db.prepare('SELECT count(*) FROM compose_file').pluck().get();
+
+  it.each(['scheduled', 'in the Outbox'])('"Cancel send" of the one %s: both texts are drafts of their own, with their files', async (where) => {
+    const { tokenId } = await call<{ tokenId: string }>('compose.attachData', { filename: 'a.txt', contentType: 'text/plain', data: Buffer.from('A') });
+    const old = { ...(await newMail('Twice')), html: '<p>1 planned</p>', attachmentTokens: [tokenId] };
+    const newer = { ...old, html: '<p>2 newer</p>' };
+    const { id } = await plan(old);
+    (h.engine.compose as unknown as { saveDraftNow(r: SendReq): void }).saveDraftNow(newer);
+    await waitFor('uploaded', () => onServer() === 1);
+    await h.engine.compose.drain();
+    let draftId: string;
+    if (where === 'scheduled') {
+      ({ draftId } = await call<{ draftId: string }>('scheduled.cancel', { id }));
+    } else {
+      smtp.failNextData(1, 451);
+      h.engine.ctx.sendRetryDelaysMs = [60_000];
+      await call('scheduled.sendNow', { id });
+      await waitFor('waits', async () => (await outbox())[0]?.lastError);
+      await h.engine.compose.drain();
+      ({ draftId } = await call<{ draftId: string }>('outbox.cancel', { outboxId: (await outbox())[0]!.id }));
+    }
+    expect(draftId).not.toBe(old.draftId);
+    expect(texts()).toEqual([{ id: draftId, html: old.html }, { id: old.draftId, html: newer.html }]);
+    expect(shown()).toEqual(['1 planned', '2 newer']);
+    const again = await call<ComposeDraft>('compose.prepare', { mode: 'new', draftId });
+    expect([again.html, again.attachments.length]).toEqual([old.html, 1]);
+    await waitFor('both on the server', () => onServer() === 2);
+    await h.engine.compose.drain();
+
+    // "Undo" of the cancel: scheduled again, and the newer one stays as it is.
+    const p = await call<ScheduledItem>('scheduled.create', { draftId, sendAt: Date.now() + HOUR });
+    expect(texts()).toEqual([{ id: old.draftId, html: newer.html }]);
+    await call('scheduled.sendNow', { id: p.id });
+    await waitFor('out', async () => (await planned()).length === 0 && (await outbox()).length === 0);
+    await h.engine.compose.drain();
+    expect(files()).toBe(1); // (the newer one still needs it)
+    expect(await answer(send(newer))).toBe('ok');
+    expect(await allOut()).toBe(2);
+    expect(smtp.mails.map((m) => [m.parsed.text?.trim(), m.parsed.attachments.length])).toEqual([['1 planned', 1], ['2 newer', 1]]);
+    expect(files()).toBe(0);
+  });
+
+  it.each(['refused', 'perhaps sent'])('that came from the schedule and was %s: both texts stay, and each is a message of its own', async (how) => {
+    const old = { ...(await newMail('Twice')), html: '<p>1 planned</p>' };
+    const newer = { ...old, html: '<p>2 newer</p>' };
+    await save(old);
+    const mid = () => h.engine.ctx.db.prepare('SELECT message_id FROM draft_state WHERE draft_id = ?').pluck().get(old.draftId);
+    const first = mid();
+    const { id } = await plan(old);
+    // (An old version that stopped between the two steps: the draft still has the Message-ID of the plan.)
+    (h.engine.compose as unknown as { saveDraftNow(r: SendReq): void }).saveDraftNow(newer);
+    h.engine.ctx.db.prepare('UPDATE draft_state SET message_id = ? WHERE draft_id = ?').run(first, old.draftId);
+    if (how === 'refused') smtp.failNextData(1, 550);
+    else smtp.nextData('acceptThenDrop');
+    await call('scheduled.sendNow', { id });
+    await waitFor('failed', async () => (await outbox())[0]?.state === 'failed');
+    await h.engine.compose.drain();
+    const { draftId } = await call<{ draftId: string }>('outbox.cancel', { outboxId: (await outbox())[0]!.id });
+    expect(texts()).toEqual([{ id: draftId, html: old.html }, { id: old.draftId, html: newer.html }]);
+    expect(draftId).not.toBe(old.draftId);
+    if (how === 'perhaps sent') expect(mid()).not.toBe(first); // (servers drop a second mail with the same one)
+    const before = smtp.mails.length;
+    expect(await answer(send({ ...old, draftId }))).toBe('ok');
+    expect(await answer(send(newer))).toBe('ok');
+    await waitFor('both sent', () => smtp.mails.length === before + 2);
+    expect(new Set(smtp.mails.map((m) => m.parsed.messageId)).size).toBe(smtp.mails.length);
+  });
+
+  it('with the same text: it stays one draft with one copy', async () => {
+    const mail = await newMail('Same');
+    const { id } = await plan(mail);
+    (h.engine.compose as unknown as { saveDraftNow(r: SendReq): void }).saveDraftNow(mail);
+    await waitFor('uploaded', () => onServer() === 1);
+    await h.engine.compose.drain();
+    expect(await call('scheduled.cancel', { id })).toMatchObject({ draftId: mail.draftId });
+    await h.engine.compose.drain();
+    await later();
+    expect([drafts(), onServer()]).toEqual([1, 1]);
+  });
+});
+
 describe('a save after "Send later"', () => {
   it('of the same text does nothing', async () => {
     const mail = await newMail('Same');
@@ -164,7 +250,7 @@ describe('a save after "Send later"', () => {
   it('of another text is refused, so its window keeps the text', async () => {
     const mail = await newMail('Other');
     const other = { ...mail, html: '<p>More</p>' };
-    expect(await Promise.all([answer(plan(mail)), answer(save(other))])).toEqual(['ok', PLANNED]);
+    expect(await Promise.all([answer(plan(mail)), answer(plan(other)), answer(save(other))])).toEqual(['ok', PLANNING, PLANNING]);
     expect(await answer(save(other))).toBe(PLANNED);
     await later();
     expect([drafts(), onServer(), (await planned()).length]).toEqual([0, 0, 1]);

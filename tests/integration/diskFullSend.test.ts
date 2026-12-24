@@ -337,6 +337,62 @@ describe('removing an account', () => {
     await call('accounts.remove', { accountId });
     expect([...(await all()), (await planned()).length]).toEqual([0, 0, 0, 0]);
   });
+
+  it('that is refused: the account goes on by itself, and its planned message leaves', async () => {
+    let going = 0;
+    h.engine.ctx.onAccountRemoved = () => void going++; // (the backups are made new: the note that it goes is wrong)
+    const item = await plan(await newMail('Still here'));
+    commitFails();
+    await expect(call('accounts.remove', { accountId })).rejects.toMatchObject({ appError: { message: DISK_FULL_TEXT } });
+    room();
+    expect(going).toBe(1);
+    await waitFor('online again', () => h.engine.sessions.statuses()[0]?.state === 'online', 4000);
+    await call('scheduled.sendNow', { id: item.id });
+    await waitFor('sent', () => smtp.mails.length === 1);
+    await waitFor('done', async () => (await call<OutboxItem[]>('outbox.list')).length === 0);
+  });
+
+  it('stopped at any write: it is refused and nothing is gone, or it is gone and nobody is told of a full disk', async () => {
+    const dir = join(h.dataDir, 'picked');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'a.txt'), 'A');
+    const { db } = h.engine.ctx;
+    const left = () => db.prepare("SELECT (SELECT count(*) FROM message WHERE account_id = ?) + (SELECT count(*) FROM message_fts)").pluck().get(accountId) as number;
+    let gone = 0;
+    let refused = 0;
+    for (let from = 1; from < 40; from++) {
+      if (!h.engine.ctx.accounts.get(accountId)) {
+        accountId = (await h.addAccount({ smtp: { host: smtp.host, port: smtp.port, security: smtp.security } })).id;
+        await waitForInboxCursors(h, [accountId]);
+        await waitFor('drafts', () => h.engine.ctx.folders.rowByRole(accountId, 'drafts'));
+        await h.engine.actions.drain();
+      }
+      const [file] = await call<{ tokenId: string }[]>('attachments.register', { files: [{ path: join(dir, 'a.txt'), filename: 'a.txt', contentType: '' }] });
+      if ((await planned()).length === 0) await plan({ ...(await newMail('Planned')), attachmentTokens: [file!.tokenId] });
+      const mails = left();
+      expect(mails).toBeGreaterThan(0);
+      h.events.length = 0;
+      const seen = fullFrom(from);
+      const res = await call('accounts.remove', { accountId }).then(() => 'gone', (e: { appError?: { message: string } }) => e.appError?.message ?? String(e));
+      room();
+      const there = h.engine.ctx.accounts.get(accountId) !== null;
+      expect({ from, res, plans: (await planned()).length, told: h.eventsOfType('accounts:changed').length }).toEqual(
+        there ? { from, res: DISK_FULL_TEXT, plans: 1, told: 0 } : { from, res: 'gone', plans: 0, told: 1 },
+      );
+      expect((await files('scheduled')).length).toBe(there ? 1 : 0);
+      if (there) {
+        refused++;
+        await waitFor('online again', () => h.engine.sessions.statuses()[0]?.state === 'online', 4000);
+        expect(left()).toBeGreaterThanOrEqual(mails);
+      } else {
+        gone++;
+        expect(left()).toBe(0);
+        if (seen.count < from) break;
+      }
+    }
+    expect(refused).toBeGreaterThan(2);
+    expect(gone).toBeGreaterThan(1);
+  }, 60_000);
 });
 
 describe('the upload of a draft', () => {

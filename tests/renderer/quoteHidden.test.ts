@@ -134,6 +134,9 @@ describe('the hidden preview line of a newsletter in the quote', () => {
     ['in a comment, a whole tag', `<!-- <style> -->${SHEET}`],
     ['in an attribute', `<p title="<style>/*">w3</p>${SHEET}`],
     ['in a script', `<script>var a="<style>/*"</script>${SHEET}`],
+    ['a title with >', '<style title="a>/*">.phone{display:block!important}</style>'],
+    ['a title with an end tag', '<style title="</style>/*">.phone{display:block!important}</style>'],
+    ['a title with an address', `<style title='a>url("'>.phone{display:block!important}.q{a:f(") .z{color:red}</style>`],
     ['at the top of a real sheet', `<style>/*<style>*/</style>${SHEET}`],
     ['an end with a hard space', '<style>.a{color:red}/*</style\u00a0>*/.phone{display:block!important}</style>'],
     ['an end with a vertical tab', '<style>.a{color:red}/*</style\u000b>*/.phone{display:block!important}</style>'],
@@ -231,6 +234,8 @@ describe('compared with the reading view', () => {
   const SHOWS_NOT = ['.s{color:red}', '.s{display:none!important}td{padding:0}', '@media screen{.x,.s p{display:block!important}}', 'a{b:c'];
   /** Not a sheet, but it can look like the start of one. */
   const FALSE_STARTS = ['<!-- <style>/* old -->', '<!-- <style> -->', '<!--<style>.a{}</style>-->', '<img alt="<style>/*">', "<b title='<style>'></b>", '<style>.a{color:red}/*</style\u00a0>*/</style>'];
+  /** Start tags of real sheets, with a title that looks like the end of the tag or of the sheet. */
+  const ODD_TAGS = ['<style title="a>/*">', '<style title="</style>/*">', '<style title="a>">', '<style type="text/css" media=screen>'];
   /** The words that show in the reading view: the HTML read by a real HTML parser. `clean`: cleaned as there (slow). */
   function shown(html: string, sheetShows: boolean, clean: boolean): Set<string> {
     const body = document.implementation.createHTMLDocument('').body;
@@ -274,7 +279,7 @@ describe('compared with the reading view', () => {
       let word = 0;
       let html = '';
       const start = (tag: string, styled: number, from = styles) =>
-        `<${tag}${chance(0.2) ? ` class="${pick(['s', 'x'])}"` : ''}${chance(styled) ? ` style="${pick(from)}"` : ''}>`;
+        `<${tag}${chance(sheetShows ? 0.7 : 0.2) ? ` class="${pick(['s', 's', 'x'])}"` : ''}${chance(styled) ? ` style="${pick(from)}"` : ''}>`;
       /** A hidden line as it should be, or with a mistake. Also in the middle of a mail. */
       const line = () => {
         if (chance(0.2)) html += `<div style="display:none">w${++word} <${pick(['div', 'span'])}>w${++word} </${pick(['div', 'div', 'span'])}>${chance(0.9) ? '</div>' : ''}`;
@@ -298,8 +303,8 @@ describe('compared with the reading view', () => {
       }
       // (In front, or at the end where nothing after it can be taken for a part of it.)
       if (sheet) {
-        const odd = chance(0.4) ? pick(FALSE_STARTS) : '';
-        const whole = `${odd}<style>${chance(0.2) ? '@import url(a.css);' : ''}${sheet}</style>`;
+        const odd = chance(0.3) ? pick(FALSE_STARTS) : '';
+        const whole = `${odd}${chance(0.4) ? pick(ODD_TAGS) : '<style>'}${chance(0.2) ? '@import url(a.css);' : ''}${sheet}</style>`;
         html = chance(0.5) ? whole + html : html + whole;
       }
       const all = words(quotableText({ html, text: null }));

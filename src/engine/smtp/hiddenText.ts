@@ -12,6 +12,8 @@ const TOP = new RegExp(
     `<(/?)(html|head|body|meta|link|img|center|div|span|table|tbody|tr|td)((?:${ATTR})*)${W}*/?>|([^<]{1,20000})`,
   'iy',
 );
+/** The start tag of a sheet, without a > in an attribute: that would not be its end. */
+const SHEET = new RegExp(`^<style(?:${ATTR})*${W}*/?>`, 'i');
 /** The rest of a preview line: only text, line breaks, and simple parts of text (often with the invisible characters). */
 const LINE = new RegExp(`([^<]*(?:(?:<br${W}*/?>|<div>[^<]*</div>|<span>[^<]*</span>)[^<]*)*)</(div|span)${W}*>`, 'iy');
 const READABLE = /[\p{L}\p{N}\p{P}\p{S}]/gu;
@@ -72,7 +74,10 @@ export function withoutPreview(html: string): string {
     cuts.push({ from, to: at, tag: tag!, names });
   }
   if (!cuts.length) return html;
-  for (const m of html.slice(at).matchAll(/<style(?=[ \t\n\r\f/>])[^>]*(?:>([^]*?)(?:<\/style[ \t\n\r\f/>]|$)|$)/gi)) sheets.push(m[1] ?? '');
+  for (const m of html.slice(at).matchAll(/<style(?=[ \t\n\r\f/>])[^>]*(?:>([^]*?)(?:<\/style[ \t\n\r\f/>]|$)|$)/gi)) {
+    if (!SHEET.test(m[0])) return html;
+    sheets.push(m[1]!);
+  }
   // A comment or an attribute can look like the start of a sheet: what follows is then read wrongly.
   if (sheets.join('').length > MAX_SHEETS || sheets.some((s) => /<style/i.test(s))) return html;
   const shows = sheets.map(selectorsThatShow);

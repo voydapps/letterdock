@@ -114,6 +114,8 @@ export class SettingsStore {
   readonly loadError: string | null = null;
   /** The file was damaged, so the defaults are used from now on. (A file that only cannot be read right now is read again.) */
   wasReset = false;
+  /** It could not be read at the start: parts of the app may have begun with defaults. */
+  readonly wasLate: boolean = false;
 
   /** The file is there but was not read: read it before a new one is written. */
   private unread = true;
@@ -130,6 +132,7 @@ export class SettingsStore {
       // (The error of JSON.parse quotes the file.)
       this.loadError = e instanceof SyntaxError ? 'The file is damaged: no JSON with settings in it.' : String((e as Error)?.message ?? e);
       this.waiting = isUnreadable(e);
+      this.wasLate = this.waiting;
       this.wasReset = !this.waiting;
       // Damaged content will not get better, and it may hold what the user typed (quick replies!): keep it.
       if (e instanceof SyntaxError) {

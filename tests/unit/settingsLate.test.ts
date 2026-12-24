@@ -62,6 +62,16 @@ it('get() reads it again, and does not make the app wait for a file that stays l
   expect(s.get()).toMatchObject(mine);
 });
 
+it('read again by get() before anybody waits for it: the parts that began with defaults are told all the same', () => {
+  const unlock = lock();
+  const s = new SettingsStore(path);
+  unlock();
+  vi.advanceTimersByTime(1000);
+  s.get();
+  expect([s.known, s.wasLate]).toEqual([true, true]);
+  expect(new SettingsStore(path).wasLate).toBe(false);
+});
+
 it('until then no job deletes, downloads or updates because of a default', () => {
   const unlock = lock();
   const s = new SettingsStore(path);

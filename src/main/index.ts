@@ -649,7 +649,6 @@ async function boot(): Promise<void> {
       log.warn({ err: String(e) }, 'could not set the start-at-sign-in option');
     }
   }
-  const knownAtStart = settings.known;
   settings.whenRead(applyLoginItem); // (a default must not turn off what the user chose)
 
   const firstWindow = ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
@@ -657,7 +656,7 @@ async function boot(): Promise<void> {
   firstWindow.webContents.once('did-finish-load', () => (firstLoaded = true));
   settings.whenRead(() => {
     if (settings.wasReset) noticeWhenSeen(firstWindow, SETTINGS_RESET_NOTICE, firstLoaded);
-    if (knownAtStart) return;
+    if (!settings.wasLate) return;
     log.info('the settings can be read now');
     void settingsArrived({
       settings,

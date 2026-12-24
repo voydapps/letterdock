@@ -222,11 +222,12 @@ async function initialSync(
   syncDays: number,
 ): Promise<SyncResult> {
   const res = emptyResult('initial');
-  const checked = await checkStoredRows(ctx, client, folder, mb);
+  const checked = await checkStoredRows(ctx, client, folder, mb, () => {
+    // After a UIDVALIDITY change: the rows that stayed have their new UIDs now.
+    if (folder.uidvalidity !== null) ctx.folders.saveSyncState(folder.id, { uidvalidity: Number(mb.uidValidity) });
+  });
   res.updated.push(...checked.updated);
   res.removed.push(...checked.removed);
-  // After a UIDVALIDITY change: the rows that stayed have their new UIDs now.
-  if (folder.uidvalidity !== null) ctx.folders.saveSyncState(folder.id, { uidvalidity: Number(mb.uidValidity) });
   const since = new Date(ctx.now() - syncDays * 86_400_000);
   // (Else all mail older than the window looks new to the next sync.)
   const top = mb.exists > 0 && !mb.uidNext ? await highestUid(client) : 0;

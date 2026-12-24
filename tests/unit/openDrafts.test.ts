@@ -68,6 +68,20 @@ it('a window that got no draft does not keep its row number: another draft can h
   expect(open.find(byId('x'))).toBe(a);
 });
 
+it('a window that shows an error keeps no draft: the next try opens a new one', () => {
+  const open = new OpenDrafts<ReturnType<typeof win>>();
+  const [a, b] = [win(), win()];
+  open.opened(a, byId('x'));
+  open.failed(a);
+  expect(open.find(byId('x'))).toBeNull();
+  open.opened(b, byId('x'));
+  expect(open.prepared(b, 'x')).toBeNull();
+  // Still one window for the draft: the first page loaded again, and a later error of a window that shows the draft.
+  expect(open.prepared(a, 'x')).toBe(b);
+  open.failed(b);
+  expect(open.find(byId('x'))).toBe(b);
+});
+
 describe('opening a draft while other message windows are open', () => {
   afterEach(() => void vi.useRealTimers());
 
@@ -79,15 +93,20 @@ describe('opening a draft while other message windows are open', () => {
     const s = {
       open, made, front, rows,
       leaving: false,
+      broken: false,
       ask: vi.fn(async (row: number): Promise<string | null> => rows[row] ?? null),
       click: (req: PrepareComposeReq) =>
         open.open(req, {
           create: (r) => {
+            if (s.broken) throw new Error('no window');
             const w = win();
             made.push({ w, req: r });
             open.opened(w, r);
           },
-          focus: (w) => void front.push(w),
+          focus: (w) => {
+            if (s.broken) throw new Error('no window');
+            front.push(w);
+          },
           draftOfRow: s.ask,
           leaving: () => s.leaving,
         }),
@@ -195,6 +214,19 @@ describe('opening a draft while other message windows are open', () => {
     expect(a.open.prepared(a.made[1]!.w, 'x')).toBe(a.made[0]!.w);
   });
 
+  it('a window that cannot be opened or shown is an error for the caller, also after the question', async () => {
+    const a = app({ 5: 'x' });
+    a.click(byRow(5));
+    a.open.prepared(a.made[0]!.w, 'x');
+    a.broken = true;
+    await expect(a.click(byRow(5))).rejects.toThrow('no window');
+    await expect(a.click(byRow(6))).rejects.toThrow('no window');
+    expect(() => a.click(byId('x'))).toThrow('no window');
+    a.broken = false;
+    await a.click(byRow(6));
+    expect(a.made).toHaveLength(2);
+  });
+
   it('no answer within the limit: the window opens once, and the late answer changes nothing', async () => {
     vi.useFakeTimers();
     const a = app();
@@ -247,4 +279,15 @@ it('the app hears which draft a window got, or that it got none', async () => {
   expect(await rpc({ sender: 'w2' }, 'compose.prepare', byRow(5))).toMatchObject({ ok: false });
   expect(got).toEqual([['w1', 'x']]);
   expect(failed).toEqual(['w2']);
+  // What the window asks before that: it shows the error then, and never asks for its draft.
+  for (const channel of ['accounts.list', 'accounts.statuses', 'settings.get']) {
+    works = false;
+    expect(await rpc({ sender: channel }, channel)).toMatchObject({ ok: false });
+    works = true;
+    if (channel !== 'settings.get') expect(await rpc({ sender: channel }, channel)).toMatchObject({ ok: true });
+  }
+  works = false;
+  await rpc({ sender: 'w3' }, 'folders.list', {});
+  expect(got).toHaveLength(1);
+  expect(failed).toEqual(['w2', 'accounts.list', 'accounts.statuses', 'settings.get']);
 });

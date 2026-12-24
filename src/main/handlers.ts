@@ -52,7 +52,7 @@ export interface HandlerDeps {
   getWindow: () => BrowserWindow | null;
   oauth: OAuthService;
   /** Opens a compose window for the request. */
-  openCompose: (req: PrepareComposeReq) => void;
+  openCompose: (req: PrepareComposeReq) => void | Promise<void>;
   /** Opens (or focuses) the message window. */
   openViewer: (messageId: number) => void;
   /** Opens .eml files in message windows (DESIGN-SPEC 3.14). */

@@ -4,6 +4,8 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+vi.mock('electron', () => ({ ipcMain: { handle: () => undefined } }));
+import { OPEN_CHANNELS } from '../../src/main/ipcRouter';
 import { DEFAULT_SETTINGS } from '../../src/main/settings';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -193,4 +195,10 @@ describe('closing the compose window', () => {
     expect(unload()).toBe(false);
     expect(saves()).toBe(0);
   });
+});
+
+it('the main process knows every request that the window makes before it has its draft', () => {
+  // (When one fails, the window shows the error and must not keep the draft from opening again: see openDrafts.ts.)
+  const first = calls.slice(0, calls.indexOf('compose.prepare') + 1);
+  expect(new Set(first)).toEqual(OPEN_CHANNELS);
 });

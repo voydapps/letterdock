@@ -21,20 +21,22 @@ export interface DraftWindowActions<W> {
 }
 
 export class OpenDrafts<W extends DraftWindow> {
-  private readonly windows = new Map<W, { draftId?: string; rowId?: number }>();
+  /** `shown`: the window has the text of its draft. */
+  private readonly windows = new Map<W, { draftId?: string; rowId?: number; shown?: boolean }>();
 
   /**
    * Opens the draft, or brings the window that shows it to the front.
    * A row number says nothing about the windows whose draft is known (it may belong to another draft by now), so
    * with another window open the engine is asked first, and no window is made that has to go again at once.
    * Without an answer the window opens as always: `prepared` still finds a draft that is open twice.
+   * The promise (only when the engine is asked) fails when no window could be opened: the caller must handle that.
    */
-  open(req: PrepareComposeReq, d: DraftWindowActions<W>, limitMs = ASK_LIMIT_MS): void {
+  open(req: PrepareComposeReq, d: DraftWindowActions<W>, limitMs = ASK_LIMIT_MS): void | Promise<void> {
     if (d.leaving()) return;
     const known = this.find(req);
     if (known) return d.focus(known);
     if (req.draftId !== undefined || req.draftMessageId === undefined || !this.anyDraft()) return d.create(req);
-    void within(d.draftOfRow(req.draftMessageId), limitMs).then((draftId) => {
+    return within(d.draftOfRow(req.draftMessageId), limitMs).then((draftId) => {
       if (d.leaving()) return;
       // (Look again: the same row can have been clicked twice, and windows close meanwhile.)
       const w = this.find(req) ?? (draftId === null ? null : this.find({ mode: 'new', draftId }));
@@ -71,13 +73,15 @@ export class OpenDrafts<W extends DraftWindow> {
     if (!this.windows.has(w)) return null;
     this.windows.delete(w);
     const other = this.find({ mode: 'new', draftId });
-    if (!other) this.windows.set(w, { draftId });
+    if (!other) this.windows.set(w, { draftId, shown: true });
     return other;
   }
 
-  /** This window got no draft and shows why. Its row number must not keep a draft from opening. */
+  /** This window got no draft and shows an error. It must not keep a draft from opening: the next try gets a new window. */
   failed(w: W): void {
-    if (this.windows.has(w)) this.windows.set(w, {});
+    // (A window that has its draft keeps it, whatever it asks later.)
+    const d = this.windows.get(w);
+    if (d && !d.shown) this.windows.set(w, {});
   }
 }
 

@@ -16,7 +16,7 @@ export interface RouterDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   /** A compose window got its draft (`compose.prepare`). */
   onDraft?: (sender: IpcMainInvokeEvent['sender'], draftId: string) => void;
-  /** A compose window asked for its draft and got an error. */
+  /** A request that a compose window makes before it shows its draft failed. (Other windows make these too.) */
   onNoDraft?: (sender: IpcMainInvokeEvent['sender']) => void;
   log: Logger;
 }
@@ -50,6 +50,9 @@ export async function dispatch(
   }
 }
 
+/** ComposeApp asks for all of these when it opens. When one fails it shows the error, and never gets a draft. */
+export const OPEN_CHANNELS = new Set<string>(['accounts.list', 'accounts.statuses', 'settings.get', 'compose.prepare']);
+
 /** Requests that save the user's text. The app waits for these before it quits. */
 const SAVE_CHANNELS = new Set(['compose.saveDraft', 'compose.discard', 'compose.send', 'scheduled.create']);
 const pendingSaves = new Set<Promise<unknown>>();
@@ -73,11 +76,11 @@ export function registerIpc(deps: RouterDeps): void {
       pendingSaves.add(p);
       void p.finally(() => pendingSaves.delete(p));
     }
-    if (channel === 'compose.prepare') {
+    if (typeof channel === 'string' && OPEN_CHANNELS.has(channel)) {
       const sender = event.sender; // (`event` may be gone when the answer comes)
       const r = await p;
-      if (r.ok) deps.onDraft?.(sender, (r.value as ComposeDraft).draftId);
-      else deps.onNoDraft?.(sender);
+      if (!r.ok) deps.onNoDraft?.(sender);
+      else if (channel === 'compose.prepare') deps.onDraft?.(sender, (r.value as ComposeDraft).draftId);
     }
     return p;
   });

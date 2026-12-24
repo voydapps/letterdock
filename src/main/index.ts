@@ -36,6 +36,7 @@ import { APP_NAME, readEnv, resolveAppUserModelId } from './buildConfig';
 import { createComposeWindow } from './composeWindow';
 import { EngineHost } from './engineHost';
 import { DbDialogs } from './dbDialogs';
+import { DiskFullNotice } from './diskNotice';
 import { createEngineBridge } from './engineBridge';
 import { createMainHandlers } from './handlers';
 import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
@@ -364,6 +365,7 @@ async function boot(): Promise<void> {
       );
     });
   }
+  const diskNotice = new DiskFullNotice();
   const onEngineEvent = (e: AppEvent) => {
     send(e);
     if (e.type === 'notify:newMail') notifier.newMail(e.accountId, e.messages, e.archiveAvailable === true);
@@ -374,6 +376,10 @@ async function boot(): Promise<void> {
     else if (e.type === 'counts:changed') {
       tray.setUnread(e.unifiedInboxUnread);
       badge.onCounts(e.unifiedInboxUnread);
+    } else if (e.type === 'disk:full') {
+      const w = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null;
+      const message = diskNotice.next(w !== null);
+      if (message) w?.webContents.send('event', { type: 'ui:emlNotice', tone: 'error', message } satisfies AppEvent);
     } else if (e.type === 'engine:restarted') {
       emlRef?.forgetAll();
       readBadgeCounts();

@@ -9,7 +9,7 @@ import type {
   FolderId,
   LoadOlderRes,
 } from '../../shared/ipc';
-import { AppException, makeError } from '../../shared/errors';
+import { AppException, DISK_FULL_TEXT, makeError } from '../../shared/errors';
 import { findProviderByHost } from '../../shared/providers';
 import { pendingStatus, type EngineContext } from '../context';
 import type { FolderRow, ListedFolder } from '../db/repos/folderRepo';
@@ -1213,7 +1213,8 @@ export class AccountSession {
    * connection is up: a sync that fails because we are offline is no news.
    */
   private syncFailed(folder: string, e: unknown): void {
-    const code = mapNetworkError(e).code;
+    const { code, message } = mapNetworkError(e);
+    if (message === DISK_FULL_TEXT) this.ctx.hub.emit({ type: 'disk:full' });
     const line = { accountId: this.account.id, folder, code, err: errText(e) };
     if (!this.isReady() || this.loggedSyncErrors.get(folder) === code) {
       this.ctx.log.debug(line, 'folder sync failed');

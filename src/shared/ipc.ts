@@ -1913,6 +1913,8 @@ export type AppEvent =
    * counted once, all accounts together). Show one quiet line; this mail raises no notification.
    */
   | { type: 'mail:found'; count: number }
+  /** A folder could not be synced because the disk is full (each time it is tried). Main tells the user now and then. */
+  | { type: 'disk:full' }
   /**
    * An undo (of the toast or of the History) said that mail was restored, and the server did not have it any more when
    * the change was sent: `notBack` messages are not back. Show one quiet line.

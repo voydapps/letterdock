@@ -345,6 +345,8 @@ export interface EngineContext {
   slowOpenMs?: number;
   /** Wait before an Outbox step that broke off (a full disk) is looked at again. Default 60000. */
   outboxRetryMs?: number;
+  /** Wait before snoozed mail that could not come back (a full disk) is tried again. Default 60000. */
+  snoozeRetryMs?: number;
   /** Test-only: called at the named points of a send, so a test can stop the process exactly there. */
   sendCheckpoint?: (point: SendPoint) => Promise<void> | void;
   /** Test-only: extra CA certificate trusted for SMTP TLS. Never set in production. */

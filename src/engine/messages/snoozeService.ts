@@ -16,7 +16,7 @@ import type {
   SnoozeSetReq,
   SnoozeSetRes,
 } from '../../shared/ipc';
-import { AppException, toAppError } from '../../shared/errors';
+import { AppException, DISK_FULL_TEXT, isDiskFull, toAppError } from '../../shared/errors';
 import type { EngineContext } from '../context';
 import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
 import type { ActionService } from './actionService';
@@ -29,6 +29,17 @@ const MAX_TIMER_MS = 24 * 3600_000;
 /** Snooze works in the Inbox and in the user's own folders. */
 export const SNOOZE_ROLES = new Set<string | null>([null, 'inbox']);
 const NOTIFY_MAX = 50;
+/** Wait before mail that could not come back (a full disk) is tried again. */
+const RETRY_MS = 60_000;
+/** Note in the kv table: mail that came back and is not marked as unread yet. */
+const TO_UNREAD = 'snooze.unread';
+/** `at`: when it came back (`snooze_returned_at`). */
+interface ToUnread {
+  id: MessageId;
+  key: string;
+  at: number;
+}
+const nameOf = (i: ToUnread) => `${i.id} ${i.at}`;
 
 export class SnoozeService {
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -36,6 +47,11 @@ export class SnoozeService {
   /** How many messages are snoozed (kept in memory; the new-mail step reads it for free). */
   private count = 0;
   private waking = false;
+  /** The last wake failed: the next one is not at once. */
+  private wakeFailed = false;
+  private unreadTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Items of the note that are being marked right now. */
+  private marking = new Set<string>();
 
   constructor(
     private readonly ctx: EngineContext,
@@ -45,6 +61,7 @@ export class SnoozeService {
 
   /** App start: count what is snoozed, wake what is overdue, arm the timer. */
   start(): void {
+    if (this.toUnread().length > 0) this.unreadLater(0);
     this.refreshCount();
     if (this.count === 0) return;
     void this.wakeDue();
@@ -53,6 +70,8 @@ export class SnoozeService {
 
   stop(): void {
     this.stopped = true;
+    if (this.unreadTimer) clearTimeout(this.unreadTimer);
+    this.unreadTimer = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
   }
@@ -90,7 +109,8 @@ export class SnoozeService {
       }
     ).t;
     if (next === null) return;
-    const delay = Math.min(Math.max(next - this.ctx.now(), 0) + 25, MAX_TIMER_MS);
+    const least = this.wakeFailed ? this.retryMs() : 0;
+    const delay = Math.min(Math.max(next - this.ctx.now(), least) + 25, MAX_TIMER_MS);
     this.timer = setTimeout(() => {
       this.timer = null;
       void this.wakeDue().finally(() => this.arm());
@@ -188,7 +208,9 @@ export class SnoozeService {
         .prepare('SELECT * FROM message WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?')
         .all(this.ctx.now()) as MessageRow[];
       if (rows.length > 0) await this.wake(rows, true);
+      this.wakeFailed = false;
     } catch (e) {
+      this.wakeFailed = true;
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snooze wake failed');
     } finally {
       this.waking = false;
@@ -208,7 +230,8 @@ export class SnoozeService {
 
   /**
    * Show these messages again: clear `snoozed_until`, remember the return time (the list puts them
-   * on top; the chip shows), make them unread (here and on the server through the action queue).
+   * on top; the chip shows), make them unread (here and on the server through the action queue: it may have to
+   * wait for moves, so it is a step of its own, and a note says that it is still to do).
    */
   private async wake(rows: MessageRow[], notify: boolean): Promise<void> {
     const now = this.ctx.now();
@@ -216,18 +239,15 @@ export class SnoozeService {
       'UPDATE message SET snoozed_until = NULL, snooze_returned_at = ? WHERE id = ? AND snoozed_until IS NOT NULL',
     );
     const folderIds = foldersOf(rows);
+    const unread = rows.filter((r) => r.flag_seen === 1).map((r) => ({ id: r.id, key: rowKey(r), at: now }));
     this.ctx.db.transaction(() => {
       for (const r of rows) upd.run(now, r.id);
+      if (unread.length > 0) this.noteToUnread([...this.toUnread(), ...unread]);
       this.actions.marksChanged(rows.map((r) => r.id), 'snoozedUntil');
       for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     })();
     this.refreshCount();
-    const unread = rows.filter((r) => r.flag_seen === 1).map((r) => r.id);
-    if (unread.length > 0) {
-      await this.actions.applyQuiet(unread, { type: 'markRead', read: false }).catch((e) =>
-        this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snooze: could not mark unread'),
-      );
-    }
+    if (unread.length > 0) await this.markUnread(unread);
     this.ctx.hub.changed({ folderIds, added: rows.map((r) => r.id) });
     for (const a of accountsOf(rows)) {
       this.ctx.hub.emit({ type: 'snooze:changed', accountId: a });
@@ -238,6 +258,71 @@ export class SnoozeService {
       if (messages.length > 0) this.ctx.hub.emit({ type: 'snooze:returned', accountId: a, messages });
     }
     this.arm();
+  }
+
+  // ---------- "unread" on return ----------
+
+  private retryMs(): number {
+    return this.ctx.snoozeRetryMs ?? RETRY_MS;
+  }
+
+  private async markUnread(items: ToUnread[]): Promise<void> {
+    const ids = items.map((i) => i.id);
+    for (const i of items) this.marking.add(nameOf(i));
+    let full = new Set<MessageId>();
+    try {
+      const { failed } = await this.actions.applyQuiet(ids, { type: 'markRead', read: false });
+      full = new Set(failed.filter((f) => f.error.message === DISK_FULL_TEXT).map((f) => f.id));
+    } catch (e) {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snooze: could not mark unread');
+      if (isDiskFull(e)) full = new Set(ids);
+    }
+    for (const i of items) this.marking.delete(nameOf(i));
+    const done = new Set(items.filter((i) => !full.has(i.id)).map(nameOf));
+    try {
+      if (done.size > 0) this.noteToUnread(this.toUnread().filter((i) => !done.has(nameOf(i))));
+    } catch {
+      full = new Set(ids); // (only the note is left: the next try sees that there is nothing to do)
+    }
+    if (full.size > 0) this.unreadLater(this.retryMs());
+  }
+
+  private unreadLater(ms: number): void {
+    if (this.stopped || this.unreadTimer) return;
+    this.unreadTimer = setTimeout(() => {
+      this.unreadTimer = null;
+      const noted = this.toUnread();
+      const open = noted.filter((i) => this.marking.has(nameOf(i)) || this.isToUnread(i));
+      try {
+        if (open.length < noted.length) this.noteToUnread(open);
+      } catch {
+        return this.unreadLater(this.retryMs());
+      }
+      const now = open.filter((i) => !this.marking.has(nameOf(i)));
+      if (now.length > 0) void this.markUnread(now);
+    }, ms);
+    this.unreadTimer.unref?.();
+  }
+
+  /** Not when it was snoozed again or marked by the user since it came back. */
+  private isToUnread(i: ToUnread): boolean {
+    const [row] = stillSame(this.ctx, [i]);
+    return row !== undefined && row.flag_seen === 1 && row.snoozed_until === null && row.snooze_returned_at === i.at;
+  }
+
+  private toUnread(): ToUnread[] {
+    const r = this.ctx.db.prepare('SELECT v FROM kv WHERE k = ?').get(TO_UNREAD) as { v: string } | undefined;
+    if (!r) return [];
+    try {
+      return JSON.parse(r.v) as ToUnread[];
+    } catch {
+      return [];
+    }
+  }
+
+  private noteToUnread(items: ToUnread[]): void {
+    if (items.length === 0) this.ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(TO_UNREAD);
+    else this.ctx.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(TO_UNREAD, JSON.stringify(items));
   }
 
   // ---------- reads ----------

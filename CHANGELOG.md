@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.9.0 - 2026-12-26
+<!-- hero: A clearer list, text in messages as big as you like, and fewer waits. -->
+### New
+- You can make the text in messages bigger or smaller, in Settings, Reading.
+- You can search in Settings, and it is sorted into more pages: Reading, Writing, Privacy and Storage.
+- You can use your Windows accent color (Settings, Appearance). Letterdock makes it darker or lighter where needed, so it stays easy to read.
+- Press Shift+F10 or the Menu key to open the menu of a message.
+- You can delete or archive a conversation that you opened from a search result.
+- If Letterdock is closed during a "Select all", it says at the next start how many messages were moved and how many stayed.
+
+### Changed
+- The message list is easier to read, with the sender's initials in a circle.
+- Sent and Drafts show who the message is for when conversations are on, and no longer look unread.
+- A right-click on a message no longer opens it or marks it as read. While messages are ticked, a right-click on another one acts on that one only.
+- Opening a message is faster, also after a short break, and no longer waits for work in the background.
+- The buttons above a message line up with it, the new message window fits small sizes, and the focus outline shows only when you use the keyboard.
+- In dark mode you can switch a simple message back to its original colors.
+- "Select all" shows one number, the messages that are really moved. No clean-up offer comes after it or another big delete.
+- A full disk and a damaged settings file are told in a notice that stays until you close it. The one about the disk goes away as soon as new mail can be saved.
+- Ctrl+Z also works on the Senders page and in History.
+
+### Fixed
+- A full disk no longer closes Letterdock. Waiting changes go on by themselves when there is space again, and a star, "read" or snooze is never done only by half.
+- With a full disk, sending is safe: no message stays stuck in the Outbox after a restart, a sent scheduled message does not come back as failed, and "Send later" and "Cancel send" never lose a message or send it twice.
+- A draft opens only once and is sent or scheduled only once. "Cancel send" keeps a newer draft of the same message, and no extra copy stays on the server.
+- Passwords and settings stay safe when their file is in use, the disk is full or the power goes out. A setting changed right after the start no longer resets others.
+- A lost connection no longer keeps you waiting for 90 seconds: opening, search and sync go on much sooner. "Send again" tells you when the Sent folder could not be checked.
+- "Load older messages" no longer stops too early, also finds mail that was copied into the folder later, and needs much less data. Large drafts are saved on slow connections too.
+- Pins, snoozes and stars stay with their message when the server refuses a move or renumbers a folder, and after Undo.
+- Before a message is opened or deleted for good, Letterdock checks that it is the right one. A message without an ID no longer shows the text of another one, and mail you took out of Trash is safe from other mail programs.
+- Folders the server refuses to rename or delete keep all their mail, and a new folder that just got mail can be deleted right away.
+- Gmail: a clean-up also removes the label Archive. The first new mail of a new account is announced, and "Save as" works however long you take to choose the folder.
+- Letterdock closes within about 10 seconds, also when something hangs, and a slow start after an update is no longer shown as an error.
+
 ## 0.8.0 - 2026-12-24
 <!-- hero: Clean up a sender in one go, select a whole folder, and undo what you did. -->
 ### New

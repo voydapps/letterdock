@@ -1,0 +1,16 @@
+name: Idea
+description: Suggest something that would make Letterdock better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: Tell me what you want to get done, and what is missing or takes too long today.
+    validations:
+      required: true
+  - type: textarea
+    id: how
+    attributes:
+      label: How could it work?
+      description: Optional.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 - 2026-12-24
+### Fixed
+- The hidden preview line of many newsletters no longer shows up in the text when you reply or forward.
+
 ## 0.9.0 - 2026-12-24
 <!-- hero: A clearer list, text in messages as big as you like, and fewer waits. -->
 ### New

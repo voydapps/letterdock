@@ -227,6 +227,12 @@ function engineReport(engine: Engine): string {
   ].join('\n');
 }
 
+/**
+ * `WAIT_LATE_MS=300 npx vitest ...`: every `waitFor` answers that much later, as on a very slow PC. A test that looks at
+ * a state that has passed by then goes red: it must note that state when it happens.
+ */
+const WAIT_LATE_MS = Number(process.env['WAIT_LATE_MS'] ?? 0);
+
 /** Poll until `fn` returns a truthy value (or throw with `what` after the timeout). */
 export async function waitFor<T>(
   what: string,
@@ -240,7 +246,10 @@ export async function waitFor<T>(
     for (;;) {
       try {
         const v = await fn();
-        if (v) return v as NonNullable<T>;
+        if (v) {
+          if (WAIT_LATE_MS > 0) await new Promise((r) => setTimeout(r, WAIT_LATE_MS));
+          return v as NonNullable<T>;
+        }
       } catch (e) {
         lastErr = e;
         s.last = String(e);

@@ -54,12 +54,16 @@ async function boot(o: FakeImapOptions): Promise<void> {
   await waitForInboxCursors(h, [acc]);
 }
 
-/** The line drops when the mail is marked, before it is taken away. After that the server refuses `next` for good. */
-function breakOff(next: () => void): () => boolean {
-  let broke = false;
+/**
+ * The line drops when the mail is marked, before it is taken away. After that the server refuses the delete for good, and
+ * `next` runs. The answer: what was in Trash at that moment, and what of it was marked. (The next try comes a few
+ * milliseconds later and takes the marks off, so a test that looks itself can be too late.)
+ */
+function breakOff(next: () => void): () => { there: string[]; marked: string[] } | null {
+  let broke: { there: string[]; marked: string[] } | null = null;
   server.rejectNext(['UID EXPUNGE'], {
     before: () => {
-      broke = true;
+      broke = { there: on('Trash'), marked: marked('Trash') };
       server.dropConnections();
       server.rejectNext(['UID EXPUNGE'], { code: 'NOPERM', times: 1e6 });
       next();
@@ -76,8 +80,7 @@ describe('the line drops between the mark and the delete, and then the server re
     await boot({ folders: { Trash: [mail('One'), mail('Two')] } });
     const broke = breakOff(() => undefined);
     void run();
-    await waitFor('it broke', broke);
-    expect(marked('Trash')).toEqual(['One', 'Two']);
+    expect(await waitFor('it broke', broke)).toEqual({ there: ['One', 'Two'], marked: ['One', 'Two'] });
     await sent();
     expect([on('Trash'), marked('Trash')]).toEqual([['One', 'Two'], []]);
     await sync('Trash');
@@ -186,8 +189,12 @@ describe('a server without MOVE: copy, then delete', () => {
       await h.engine.actions.flush(acc);
       return refused > 1;
     });
-    await h.engine.actions.barrier(acc);
-    expect([on('INBOX'), marked('INBOX'), count()]).toEqual([['One', 'Two'], ['Two'], 2]);
+    // (The tries go on, and each one marks both for a moment: so this is one single look, between two tries.)
+    const rest = await waitFor('our mark is gone', () => {
+      const is = { there: on('INBOX'), marked: marked('INBOX'), waiting: count() };
+      return is.marked.includes('One') ? null : is;
+    });
+    expect(rest).toEqual({ there: ['One', 'Two'], marked: ['Two'], waiting: 2 });
     server.allowCommands();
     await sent();
     expect([on('INBOX'), on('Archive'), marked('Archive')]).toEqual([[], ['One', 'Two'], []]);

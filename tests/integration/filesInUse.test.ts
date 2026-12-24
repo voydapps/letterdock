@@ -1,10 +1,11 @@
 // The jobs that delete files and rows never take something that is still in use: a download that is half done, a
 // draft, a message in the Outbox, a scheduled one. Every file looks old here (the clock is 20 days ahead): the worst case.
 import type * as FsPromises from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ComposeDraft, DraftAttachment, SendRes } from '../../src/shared/ipc';
+import { ComposeRepo } from '../../src/engine/db/repos/composeRepo';
 import { pruneToWindow } from '../../src/engine/imap/history';
 import { pruneThreadMids } from '../../src/engine/housekeeping';
 import { sweepAttachments } from '../../src/engine/messages/attachmentSweep';
@@ -20,6 +21,8 @@ const on = vi.hoisted(() => ({
   read: null as null | ((path: string) => Promise<void>),
   /** Before a finished message is written (outbox/, scheduled/). */
   message: null as null | (() => void),
+  /** After a file of the compose window or a finished message is written, before its row. */
+  stored: null as null | ((path: string) => Promise<void>),
 }));
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof FsPromises>();
@@ -30,6 +33,7 @@ vi.mock('node:fs/promises', async (original) => {
       if (/[\\/](outbox|scheduled)[\\/]/.test(String(a[0]))) on.message?.();
       await real.writeFile(...a);
       if (ours(a[0])) await on.written?.(String(a[0]));
+      if (/[\\/](compose|outbox|scheduled)[\\/]/.test(String(a[0]))) await on.stored?.(String(a[0]));
     },
     rm: async (...a: Parameters<typeof real.rm>) => {
       if (ours(a[0])) await on.removing?.(String(a[0]));
@@ -63,7 +67,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   Date.now = realNow;
-  on.written = on.removing = on.read = on.message = null;
+  on.written = on.removing = on.read = on.message = on.stored = null;
   await h.engine.compose.shutdown().catch(() => undefined);
   await h.cleanup();
   await imap.close();
@@ -254,4 +258,62 @@ it.each(['outbox', 'scheduled'])('a message that does not fit on the disk (%s): 
   expect(await call('scheduled.list')).toEqual([]);
   on.message = null;
   await send();
+});
+
+describe('files without a row', () => {
+  const later = (days: number) => void (Date.now = () => realNow() + days * 24 * 3_600_000);
+
+  it('from a crash go at a later start, and those with a row stay', async () => {
+    const kept = await attach('kept.txt', 'kept');
+    const d = await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId });
+    await call('compose.saveDraft', content(d, { attachmentTokens: [kept.tokenId] }));
+    const mail = content(await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId }), { subject: 'Later' });
+    const planned = await call<{ id: number }>('scheduled.create', { draftId: mail.draftId, sendAt: realNow() + 100 * 24 * 3_600_000, draft: mail });
+    const lost = [join('compose', 'aaaaaaaa-0000-4000-8000-000000000000', 'half.pdf'), join('scheduled', '17.eml'), join('outbox', 'x.eml')].map((f) => join(h.dataDir, f));
+    for (const f of lost) {
+      mkdirSync(dirname(f), { recursive: true });
+      writeFileSync(f, 'left behind');
+    }
+    await everyJob();
+    expect(lost.map((f) => existsSync(f))).toEqual([true, true, true]); // (too young)
+    later(2);
+    h.engine.ctx.db.prepare("INSERT INTO kv (k, v) VALUES ('repair.loose', '1')").run();
+    await everyJob();
+    expect(lost.map((f) => existsSync(f))).toEqual([true, true, true]); // (they may be the only copy)
+    h.engine.ctx.db.prepare("DELETE FROM kv WHERE k = 'repair.loose'").run();
+    await everyJob();
+    expect(lost.map((f) => existsSync(f))).toEqual([false, false, false]);
+    expect(existsSync(dirname(lost[0]!))).toBe(false);
+    const row = (sql: string, id: unknown) => existsSync(h.engine.ctx.db.prepare(sql).pluck().get(id) as string);
+    expect(row('SELECT path FROM compose_file WHERE token = ?', kept.tokenId)).toBe(true);
+    expect(row('SELECT raw_path FROM scheduled_send WHERE id = ?', planned.id)).toBe(true);
+  });
+
+  it('that are being written right now stay, however old they look', async () => {
+    later(20);
+    const seen: string[] = [];
+    on.stored = async (path) => {
+      await everyJob();
+      expect(existsSync(path), path).toBe(true);
+      seen.push(path.replace(h.dataDir, '').split(/[\\/]/)[1]!);
+    };
+    await attach('now.txt', 'x');
+    const mail = content(await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId }), { subject: 'Later' });
+    await call('scheduled.create', { draftId: mail.draftId, sendAt: Date.now() + 3_600_000, draft: mail });
+    smtp.failNextData(10);
+    await call('compose.send', content(await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId }), { subject: 'Now' }));
+    expect(seen).toEqual(['compose', 'scheduled', 'outbox']);
+  });
+
+  it('a file that could not be stored completely is taken away at once', async () => {
+    const from = join(h.dataDir, 'picked.txt');
+    writeFileSync(from, 'x');
+    const insert = vi.spyOn(ComposeRepo.prototype, 'insertFile').mockImplementation(() => {
+      throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+    });
+    await expect(attach('one.txt', 'x')).rejects.toThrow();
+    await expect(call('attachments.register', { files: [{ path: from, filename: 'two.txt', contentType: 'text/plain' }] })).rejects.toThrow();
+    insert.mockRestore();
+    expect(readdirSync(join(h.dataDir, 'compose'))).toEqual([]);
+  });
 });

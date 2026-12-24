@@ -4,7 +4,7 @@
 // real SMTP send after the undo-send delay. outbox.cancel inside that window is "Undo send".
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type {
   Account,
   Address,
@@ -36,6 +36,7 @@ import type { FetchedLike } from '../imap/parse';
 import { answered, upsertFetched } from '../imap/syncFolder';
 import type { SessionManager } from '../imap/sessionManager';
 import { toSequenceSet } from '../imap/syncDiff';
+import { deletingFiles, usingFiles } from '../messages/attachmentFiles';
 import { makeSnippet, safeFileName } from '../messages/bodyUtils';
 import type { ActionService } from '../messages/actionService';
 import { rowKey } from '../messages/identity';
@@ -282,14 +283,17 @@ export class ComposeService implements DraftsApi {
     // After a repair of the database files without a row can be the only copy of a message: they are moved
     // aside by db/open.ts. As long as that did not work, delete nothing.
     if (this.ctx.db.prepare('SELECT 1 FROM kv WHERE k = ?').get(REPAIR_LOOSE_KEY)) return;
-    const used = new Set(this.repo.listOutbox().map((r) => basename(r.raw_path)));
-    // The file of a message is written before its row: a crash in between leaves a file without a row.
-    const dir = join(this.ctx.dataDir, 'outbox');
-    for (const name of await readdir(dir).catch(() => [] as string[])) {
-      if (used.has(name)) continue;
-      const file = join(dir, name);
-      const st = await stat(file).catch(() => null);
-      if (st && Date.now() - st.mtimeMs > ORPHAN_FILE_MS) await rm(file, { force: true }).catch(() => undefined);
+    // A file is written before its row: a crash in between leaves a file (for the compose window: a folder) without one.
+    for (const folder of ['outbox', 'scheduled', 'compose'] as const) {
+      const dir = join(this.ctx.dataDir, folder);
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        const path = join(dir, name);
+        const st = await stat(path).catch(() => null);
+        if (!st || Date.now() - st.mtimeMs <= ORPHAN_FILE_MS) continue;
+        await deletingFiles(path, async () => {
+          if (!this.repo.ownedFiles(folder).has(name)) await rm(path, { recursive: true, force: true });
+        });
+      }
     }
   }
 
@@ -311,11 +315,7 @@ export class ComposeService implements DraftsApi {
     if (st.size > MAX_ATTACHMENT_BYTES) {
       throw new AppException('INVALID_INPUT', `"${name}" is larger than 25 MB.`);
     }
-    const dir = join(this.ctx.dataDir, 'compose', randomUUID());
-    await mkdir(dir, { recursive: true });
-    const dest = join(dir, safeFileName(name, 'attachment'));
-    await copyFile(path, dest);
-    return this.insertFile(dest, name, st.size, contentType);
+    return this.storeFile(name, st.size, contentType, (dest) => copyFile(path, dest));
   }
 
   async attachData(req: AttachDataReq): Promise<DraftAttachment> {
@@ -323,11 +323,23 @@ export class ComposeService implements DraftsApi {
       throw new AppException('INVALID_INPUT', `"${req.filename}" is larger than 25 MB.`);
     }
     const name = this.cleanName(req.filename);
+    return this.storeFile(name, req.data.byteLength, req.contentType, (dest) => writeFile(dest, req.data));
+  }
+
+  /** The file in its own folder, then its row. Both or nothing. */
+  private storeFile(name: string, size: number, contentType: string, write: (dest: string) => Promise<void>): Promise<DraftAttachment> {
     const dir = join(this.ctx.dataDir, 'compose', randomUUID());
-    await mkdir(dir, { recursive: true });
-    const dest = join(dir, safeFileName(name, 'attachment'));
-    await writeFile(dest, req.data);
-    return this.insertFile(dest, name, req.data.byteLength, req.contentType);
+    return usingFiles(dir, async () => {
+      try {
+        await mkdir(dir, { recursive: true });
+        const dest = join(dir, safeFileName(name, 'attachment'));
+        await write(dest);
+        return this.insertFile(dest, name, size, contentType);
+      } catch (e) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        throw e;
+      }
+    });
   }
 
   private insertFile(
@@ -1521,8 +1533,12 @@ export class ComposeService implements DraftsApi {
   }
 
   /** Write the finished message, then its row (`insert` runs in one transaction). */
-  async addRow<T>(raw: Buffer, insert: (rawPath: string) => T, folder: 'outbox' | 'scheduled' = 'outbox'): Promise<T> {
+  addRow<T>(raw: Buffer, insert: (rawPath: string) => T, folder: 'outbox' | 'scheduled' = 'outbox'): Promise<T> {
     const rawPath = join(this.ctx.dataDir, folder, `${randomUUID()}.eml`);
+    return usingFiles(rawPath, () => this.writeRow(rawPath, raw, insert, folder));
+  }
+
+  private async writeRow<T>(rawPath: string, raw: Buffer, insert: (rawPath: string) => T, folder: 'outbox' | 'scheduled'): Promise<T> {
     try {
       await mkdir(dirname(rawPath), { recursive: true });
       await writeFile(rawPath, raw, { flush: true });

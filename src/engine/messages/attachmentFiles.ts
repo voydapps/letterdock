@@ -1,10 +1,11 @@
-// Who works with the downloaded files of a message (<data>/attachments/<account>/<message>/) right now. A download
-// writes its files before the database knows them, and a job that deletes files must not come in between.
+// Who works with files in the data folder right now: the downloads of a message (<data>/attachments/<account>/<message>/),
+// files of the compose window, finished messages. They are written before the database knows them, and a job that
+// deletes files must not come in between.
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EngineContext } from '../context';
 
-/** Folder -> how many are writing or reading there. */
+/** Folder (or one file) -> how many are writing or reading there. */
 const inUse = new Map<string, number>();
 /** Folder -> a job deletes there now. */
 const deleting = new Map<string, Promise<unknown>>();

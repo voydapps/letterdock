@@ -7,8 +7,7 @@
 // Not sending twice: the row becomes 'sending' in the same transaction that makes the Outbox row. From
 // there on the Outbox decides, with the same rules as for any other message (see composeService.ts, "send &
 // outbox"), also after a crash.
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
 import type {
   Address,
   AppError,
@@ -20,7 +19,7 @@ import type {
   ScheduleSendReq,
 } from '../../shared/ipc';
 import { MAX_SCHEDULED } from '../../shared/ipc';
-import { isDiskFull, AppException, toAppError } from '../../shared/errors';
+import { AppException, isDiskFull, toAppError } from '../../shared/errors';
 import type { EngineContext, SchedulerApi } from '../context';
 import { addressList, outboxMeta, parseColumn } from '../db/json';
 import { ScheduledRepo, type ScheduledRow } from '../db/repos/scheduledRepo';
@@ -91,9 +90,9 @@ export class ScheduledService implements SchedulerApi {
       } else if (never && now - r.send_at > HOLD_AFTER_MS) {
         // It never left and is a day late by now: back to the schedule, where it is held for the user.
         this.ctx.db.transaction(() => {
-          this.compose.dropRow(out);
           this.repo.update(r.id, { status: 'scheduled', outbox_id: null, sending_since: null });
-        })();
+          return this.compose.dropRow(out);
+        })()();
       } else {
         this.active.add(r.id);
         this.repo.update(r.id, { outbox_id: out.id });
@@ -153,6 +152,7 @@ export class ScheduledService implements SchedulerApi {
       const meta = metaOf(r);
       if (meta) draftId = this.compose.reattachDraft(meta, r.send_at);
     } catch (e) {
+      if (isDiskFull(e)) throw e; // nothing is cancelled then
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not restore a cancelled scheduled message');
     }
     this.finish(r.id);
@@ -327,7 +327,7 @@ export class ScheduledService implements SchedulerApi {
     // Same checks as Send; builds the finished mail now (From, signature, quote, attachments).
     const { raw, meta } = await this.compose.buildForSchedule(content);
     const now = this.ctx.now();
-    const id = this.repo.insert({
+    const row = {
       accountId: content.accountId,
       draftId: content.draftId,
       subject: content.subject,
@@ -339,19 +339,14 @@ export class ScheduledService implements SchedulerApi {
       createdAt: now,
       metaJson: JSON.stringify(meta),
       messageId: meta.messageId,
-    });
-    const path = join(this.ctx.dataDir, 'scheduled', `${id}.eml`);
-    try {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, raw, { flush: true }); // (as in the Outbox: a power cut must not empty it)
-    } catch (e) {
-      this.repo.delete(id);
-      if (isDiskFull(e)) throw e; // has its own text
-      throw new AppException('INTERNAL', 'Could not keep the message for later.', { details: String(e) });
-    }
-    this.repo.setRawPath(id, path);
-    // It is not a draft any more (and is never uploaded to the server Drafts folder).
-    this.compose.detachDraft(content.draftId);
+    };
+    // All or nothing. It is not a draft any more (and is never uploaded to the server Drafts folder).
+    const { id, after } = await this.compose.addRow(
+      raw,
+      (rawPath) => ({ id: this.repo.insert({ ...row, rawPath }), after: this.compose.detachDraft(content.draftId) }),
+      'scheduled',
+    );
+    after();
     this.changed();
     return this.toItem(this.require(id));
   }
@@ -384,8 +379,10 @@ export class ScheduledService implements SchedulerApi {
     }
     const meta = metaOf(r);
     if (!meta) throw new AppException('INTERNAL', DAMAGED);
-    const draftId = this.compose.reattachDraft(meta, r.send_at);
-    this.repo.delete(id);
+    const draftId = this.compose.toDraft(meta, () => {
+      this.repo.delete(id);
+      return this.compose.reattachDraft(meta, r.send_at);
+    });
     void rm(r.raw_path, { force: true }).catch(() => undefined);
     this.changed();
     return { draftId, sendAt: r.send_at };

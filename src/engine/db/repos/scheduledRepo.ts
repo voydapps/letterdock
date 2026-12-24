@@ -38,6 +38,7 @@ export interface NewScheduled {
   createdAt: number;
   metaJson: string;
   messageId: string;
+  rawPath: string;
 }
 
 export class ScheduledRepo {
@@ -47,8 +48,8 @@ export class ScheduledRepo {
     const r = this.db
       .prepare(
         `INSERT INTO scheduled_send (account_id, draft_id, subject, to_json, cc_json, snippet, has_attachments,
-           send_at, created_at, meta_json, message_id)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+           send_at, created_at, meta_json, message_id, raw_path)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         n.accountId,
@@ -62,6 +63,7 @@ export class ScheduledRepo {
         n.createdAt,
         n.metaJson,
         n.messageId,
+        n.rawPath,
       );
     return Number(r.lastInsertRowid);
   }
@@ -91,10 +93,6 @@ export class ScheduledRepo {
 
   count(): number {
     return (this.db.prepare('SELECT COUNT(*) AS n FROM scheduled_send').get() as { n: number }).n;
-  }
-
-  setRawPath(id: number, path: string): void {
-    this.db.prepare('UPDATE scheduled_send SET raw_path = ? WHERE id = ?').run(path, id);
   }
 
   update(

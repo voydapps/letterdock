@@ -1346,27 +1346,32 @@ export class ComposeService implements DraftsApi {
 
   /** Delete the draft state and its row in the local Drafts folder. */
   private forgetLocal(d: DraftStateRow): void {
-    const t = this.pushTimers.get(d.draft_id);
-    if (t) clearTimeout(t);
-    this.pushTimers.delete(d.draft_id);
+    this.ctx.db.transaction(() => this.forgetInDb(d))()();
+  }
+
+  /** The database part of `forgetLocal`. The caller runs what it returns when that is committed (not before). */
+  private forgetInDb(d: DraftStateRow): () => void {
     // The server may hold a copy (also one that is still being uploaded or not linked yet): write
     // down that it must go, together with forgetting the draft, so a crash cannot separate them.
     // (Restored from a backup and not looked for yet: a copy there is from an earlier repair, and may be newer.)
     const mayHaveCopy = !d.check_mid && (d.server_folder_id !== null || d.rev > 0);
     const known = this.knownCopies(d);
-    this.ctx.db.transaction(() => {
-      this.repo.deleteDraft(d.draft_id);
-      if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
-      this.repo.releaseOldCopy(d.account_id, d.message_id);
-    })();
-    if (mayHaveCopy) void this.purgeServerDrafts(d.account_id);
-    this.trackSync(d.draft_id, d.account_id, null);
     const row = this.localRow(d);
+    this.repo.deleteDraft(d.draft_id);
+    if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
+    this.repo.releaseOldCopy(d.account_id, d.message_id);
     if (row) {
       this.ctx.messages.deleteById(row.id);
       this.ctx.folders.recomputeCounts(row.folder_id);
-      this.ctx.hub.changed({ folderIds: [row.folder_id], removed: [row.id] });
     }
+    return () => {
+      const t = this.pushTimers.get(d.draft_id);
+      if (t) clearTimeout(t);
+      this.pushTimers.delete(d.draft_id);
+      if (mayHaveCopy) void this.purgeServerDrafts(d.account_id);
+      this.trackSync(d.draft_id, d.account_id, null);
+      if (row) this.ctx.hub.changed({ folderIds: [row.folder_id], removed: [row.id] });
+    };
   }
 
   /**
@@ -1507,15 +1512,16 @@ export class ComposeService implements DraftsApi {
   }
 
   /** Write the finished message, then its row (`insert` runs in one transaction). */
-  private async addRow(raw: Buffer, insert: (rawPath: string) => number): Promise<number> {
-    const rawPath = join(this.ctx.dataDir, 'outbox', `${randomUUID()}.eml`);
+  async addRow<T>(raw: Buffer, insert: (rawPath: string) => T, folder: 'outbox' | 'scheduled' = 'outbox'): Promise<T> {
+    const rawPath = join(this.ctx.dataDir, folder, `${randomUUID()}.eml`);
     try {
       await mkdir(dirname(rawPath), { recursive: true });
       await writeFile(rawPath, raw, { flush: true });
     } catch (e) {
       await rm(rawPath, { force: true }).catch(() => undefined);
       if (isDiskFull(e)) throw e; // has its own text
-      throw new AppException('INTERNAL', 'Could not queue the message.', { details: String(e) });
+      const text = folder === 'outbox' ? 'Could not queue the message.' : 'Could not keep the message for later.';
+      throw new AppException('INTERNAL', text, { details: String(e) });
     }
     try {
       return this.ctx.db.transaction(() => insert(rawPath))();
@@ -1575,12 +1581,12 @@ export class ComposeService implements DraftsApi {
 
   /**
    * Scheduling takes the message out of Drafts (local row and server copy). The picked files stay:
-   * the schedule uses them for Edit / Cancel.
+   * the schedule uses them for Edit / Cancel. Call it in the transaction that adds the schedule, and what it
+   * returns after that: a message that is planned and still a draft would be sent twice.
    */
-  detachDraft(draftId: string): void {
+  detachDraft(draftId: string): () => void {
     const d = this.repo.draft(draftId);
-    if (!d) return;
-    this.forgetLocal(d);
+    return d ? this.forgetInDb(d) : () => undefined;
   }
 
   /** A cancelled schedule is a normal draft again: shown in Drafts and uploaded in the background. */
@@ -1659,13 +1665,26 @@ export class ComposeService implements DraftsApi {
     return out;
   }
 
-  /** Take a row out of the Outbox that the server certainly does not have. */
-  dropRow(row: OutboxRow): void {
-    const t = this.timers.get(row.id);
-    if (t) clearTimeout(t);
-    this.timers.delete(row.id);
+  /** Take a row out of the Outbox that the server certainly does not have. Run what it returns after the commit. */
+  dropRow(row: OutboxRow): () => void {
     this.repo.deleteOutbox(row.id);
-    void rm(row.raw_path, { force: true }).catch(() => undefined);
+    return () => {
+      const t = this.timers.get(row.id);
+      if (t) clearTimeout(t);
+      this.timers.delete(row.id);
+      void rm(row.raw_path, { force: true }).catch(() => undefined);
+    };
+  }
+
+  /** `work` takes a message out of the Outbox or the schedule and makes it a draft again: all of it, or nothing. */
+  toDraft<T>(meta: OutboxMeta | null, work: () => T): T {
+    try {
+      return this.ctx.db.transaction(work)();
+    } catch (e) {
+      const id = meta?.req.draftId;
+      if (id !== undefined && !this.repo.draft(id)) this.trackSync(id, meta!.req.accountId, null);
+      throw e;
+    }
   }
 
   /** Forget picked files (their schedule is gone). */
@@ -1721,11 +1740,17 @@ export class ComposeService implements DraftsApi {
     if (row.state === 'sending' || (row.state === 'queued' && this.running.has(id))) {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
+    const meta = parseColumn(outboxMeta, row.meta_json);
+    const res = this.toDraft(meta, () => ({ after: this.dropRow(row), draftId: this.draftOf(row, meta) }));
+    res.after();
     this.checks.delete(id);
     this.sendAnyway.delete(id);
-    this.dropRow(row);
     this.ctx.hub.emit({ type: 'outbox:changed' });
-    const meta = parseColumn(outboxMeta, row.meta_json);
+    return { draftId: res.draftId };
+  }
+
+  /** The draft of a message that is taken out of the Outbox. */
+  private draftOf(row: OutboxRow, meta: OutboxMeta | null): string | null {
     const scheduledId = meta?.scheduledId ?? parseColumn(outboxLink, row.meta_json)?.scheduledId;
     // A scheduled message that was cancelled on its way: the schedule is over, it is a draft again.
     let draftId = scheduledId === undefined ? null : (this.ctx.scheduler?.onOutboxCancelled(scheduledId) ?? null);
@@ -1745,7 +1770,7 @@ export class ComposeService implements DraftsApi {
     // It may have been sent: what the user writes now is another message.
     const again = draftId === null || row.maybe_sent !== 1 ? null : this.repo.draft(draftId);
     if (again && again.message_id === meta?.messageId) this.rekeyDraft(again);
-    return { draftId };
+    return draftId;
   }
 
   private requireOutbox(id: number): OutboxRow {
@@ -1978,7 +2003,7 @@ export class ComposeService implements DraftsApi {
     if (!meta) {
       // It was sent, and nothing is left that could be done with it.
       this.ctx.scheduler?.onOutboxFinished(row.id, parseColumn(outboxLink, row.meta_json)?.scheduledId, 'sent');
-      this.dropRow(row);
+      this.dropRow(row)();
       return;
     }
     // The app stopped before it could say that some addresses were refused: say it now.

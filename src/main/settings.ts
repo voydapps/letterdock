@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { AppSettings, OAuthSettings, OAuthSettingsUpdate, QuickReply } from '../shared/ipc';
 import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REPLY_TEXT_MAX } from '../shared/ipc';
 import { AppException } from '../shared/errors';
@@ -98,6 +99,33 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
   for (const k of ['morning', 'evening', 'weekendMorning'] as const) {
     if (typeof out.snoozeTimes[k] !== 'string' || !HHMM.test(out.snoozeTimes[k])) {
       out.snoozeTimes[k] = DEFAULT_SETTINGS.snoozeTimes[k];
+    }
+  }
+  return out;
+}
+
+/**
+ * A change by a window that shows the defaults, for settings that are something else. A group or a list comes whole:
+ * only what differs from the defaults is what the user changed.
+ */
+function onTopOf(real: Partial<AppSettings>, patch: Partial<AppSettings>): Partial<AppSettings> {
+  type Bag = Record<string, unknown>;
+  // (The default of every list is empty: everything in it was added.)
+  const both = (first: unknown[], second: unknown[]) => [...first, ...second.filter((v) => !first.some((f) => isDeepStrictEqual(f, v)))];
+  const out: Bag = { ...patch };
+  for (const [key, v] of Object.entries(patch)) {
+    const now = (real as Bag)[key];
+    if (Array.isArray(v)) {
+      // (The newest command is the first one.)
+      out[key] = key === 'recentCommands' ? both(v, now as unknown[]) : both(now as unknown[], v);
+    } else if (v !== null && typeof v === 'object') {
+      const shown = (DEFAULT_SETTINGS as unknown as Bag)[key] as Bag;
+      const merged: Bag = { ...(now as Bag) };
+      for (const [k, w] of Object.entries(v)) {
+        if (Array.isArray(w)) merged[k] = both(merged[k] as unknown[], w);
+        else if (w !== shown[k]) merged[k] = w;
+      }
+      out[key] = merged;
     }
   }
   return out;
@@ -242,8 +270,9 @@ export class SettingsStore {
   }
 
   set(patch: Partial<AppSettings>): AppSettings {
+    const late = this.waiting; // the window that sends this shows the defaults
     this.ensureRead();
-    this.save({ ...this.file, app: mergeSettings({ ...this.file.app, ...patch }) });
+    this.save({ ...this.file, app: mergeSettings({ ...this.file.app, ...(late ? onTopOf(this.file.app, patch) : patch) }) });
     return this.get();
   }
 

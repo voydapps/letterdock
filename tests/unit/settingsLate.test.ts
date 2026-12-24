@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ImageDiskCache } from '../../src/main/imageCache/store';
-import { SettingsStore } from '../../src/main/settings';
+import { DEFAULT_SETTINGS, SettingsStore } from '../../src/main/settings';
+import type { AppSettings } from '../../src/shared/ipc';
 import { settingsArrived } from '../../src/main/settingsArrived';
 
 let dir: string;
@@ -86,6 +87,40 @@ it('until then no job deletes, downloads or updates because of a default', () =>
   expect(s.careful()).toEqual(s.get());
   s.set({ theme: 'light' });
   expect(new SettingsStore(path).get()).toMatchObject({ ...mine, theme: 'light' }); // nothing of that got into the file
+});
+
+it('a change made while a window still shows the defaults keeps what the file has next to it', () => {
+  const reply = (id: string) => ({ id, name: `Name ${id}`, text: 'Hi', accountId: null });
+  const stored = {
+    ...mine,
+    notifications: { enabled: false, mutedAccountIds: ['a'], showPreview: false, sound: true },
+    snoozeTimes: { morning: '07:00', evening: '20:00', weekendMorning: '09:00' },
+    quickReplies: [reply('1')],
+    recentCommands: ['old'],
+  };
+  /** The window took these at the start, and changes one thing in them. */
+  const change = (patch: (shown: AppSettings) => Partial<AppSettings>) => {
+    new SettingsStore(path).set(stored);
+    const unlock = lock();
+    const s = new SettingsStore(path);
+    const shown = s.get();
+    unlock();
+    const next = s.set(patch(shown));
+    expect(new SettingsStore(path).get()).toEqual(next);
+    return { s, next };
+  };
+  const muted = change((d) => ({ notifications: { ...d.notifications, mutedAccountIds: ['b'] } }));
+  expect(muted.next).toEqual({ ...DEFAULT_SETTINGS, ...stored, notifications: { ...stored.notifications, mutedAccountIds: ['a', 'b'] } });
+  // From now on the window has the real ones: what it sends counts as it is.
+  expect(muted.s.set({ notifications: { ...muted.next.notifications, enabled: true, mutedAccountIds: ['b'] } }).notifications).toEqual({ ...stored.notifications, enabled: true, mutedAccountIds: ['b'] });
+
+  expect(change((d) => ({ snoozeTimes: { ...d.snoozeTimes, evening: '19:00' } })).next.snoozeTimes).toEqual({ ...stored.snoozeTimes, evening: '19:00' });
+  expect(change((d) => ({ notifications: { ...d.notifications, sound: false } })).next.notifications).toEqual({ ...stored.notifications, sound: false });
+  expect(change(() => ({ quickReplies: [reply('2')] })).next.quickReplies).toEqual([reply('1'), reply('2')]);
+  expect(change(() => ({ recentCommands: ['new'] })).next.recentCommands).toEqual(['new', 'old']);
+  expect(change(() => ({ recentCommands: ['old'] })).next.recentCommands).toEqual(['old']);
+  // One value of its own: the user picked it, also when it is the default.
+  expect(change(() => ({ theme: 'system', prefetchDays: 30 })).next).toMatchObject({ theme: 'system', prefetchDays: 30, maxBodyCacheMB: 20_000 });
 });
 
 it('a file that turns out to be damaged later is reported then, once', () => {

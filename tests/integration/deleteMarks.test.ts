@@ -110,6 +110,20 @@ describe('the line drops between the mark and the delete, and then the server re
     expect([on('Trash'), marked('Trash')]).toEqual([['One', 'Two'], ['Two']]);
   });
 
+  it('the user moves the mail out after that, and another program cleans up: it lives', async () => {
+    await boot({ folders: { Trash: [mail('One'), mail('Two')] } });
+    const broke = breakOff(() => undefined);
+    void empty();
+    await waitFor('it broke', broke);
+    await sent();
+    await act([idOf('Trash', 'One')], { type: 'move', destFolderId: folder('INBOX') });
+    await sent();
+    for (const p of ['INBOX', 'Trash']) server.raw.connections.values().next().value!.expungeSpecificMessages(server.mailbox(p), (m) => [...m.flags].includes(MARK));
+    expect([on('INBOX'), on('Trash')]).toEqual([['One'], ['Two']]);
+    await sync('INBOX');
+    expect(here('INBOX')).toEqual(['One']);
+  });
+
   it('it drops again when the marks are taken off: the next try does it', async () => {
     await boot({ folders: { Trash: [mail('One')] } });
     let drops = 0;

@@ -27,7 +27,7 @@ let phone: ReturnType<typeof setInterval> | null = null;
 /** Rounds in which only the check for missing mail showed everything. */
 const byCheck: number[] = [];
 /** How often the rare things really happened. */
-const ran = { rescued: 0, waited: 0, clicks: 0, undone: 0, viaFolder: 0 };
+const ran = { rescued: 0, waited: 0, clicks: 0, undone: 0, viaFolder: 0, brokeOff: 0 };
 afterEach(async () => {
   if (phone) clearInterval(phone);
   phone = null;
@@ -63,6 +63,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
   const kind = (['plain', 'noUidPlus', 'noMove', 'gmail'] as const)[seed % 4]!;
   /** For what was added later: the steps of a seed stay what they were. */
   const rnd2 = mulberry32(seed * 7_919);
+  const rnd3 = mulberry32(seed * 104_729);
   const said: string[] = [kind];
   const say = (s: string) => void said.push(s);
 
@@ -172,7 +173,12 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
     return waitFor('job finished', () => h!.eventsOfType('job:progress').find((e) => e.jobId === jobId && e.finished));
   };
   const moved = (list: { id: number; name: string; path: string }[], to: string | null, token?: string) => {
-    for (const m of list) Object.assign(mails.get(m.name)!, { chosen: true, at: to });
+    for (const m of list) {
+      const mail = mails.get(m.name)!;
+      Object.assign(mail, { chosen: true, at: to });
+      // The user sees it and moves it out: whatever became of an Empty before that, from now on it must live.
+      if (to !== null && ![TRASH, 'Junk', 'Shopping', 'Shop'].includes(to)) mail.mayDie = false;
+    }
     if (token) steps.push({ token, from: new Map(list.map((m) => [m.id, m])) });
   };
   const clean = async () => {
@@ -188,6 +194,19 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
     moved(gone, null, end.undoToken);
     // (What the server did not let go is not in the History, and a copy of it can be in Trash.)
     if (keepsFirst) moved(before, null);
+  };
+  /** The next delete: the mail is marked, then the line drops, and the next try is refused. Then the mail is shown again. */
+  const deleteBreaksOff = () => {
+    say('the next delete breaks off, and then the server says no');
+    const cmds = ['UID EXPUNGE', 'EXPUNGE'];
+    srv.rejectNext(cmds, {
+      before: () => {
+        ran.brokeOff++;
+        say('(a delete broke off)');
+        srv.dropConnections();
+        srv.rejectNext(cmds, { code: 'NOPERM' });
+      },
+    });
   };
   // ---------- what the user puts on a mail ----------
   const until = Date.now() + 86_400_000;
@@ -510,6 +529,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
     for (let i = 0; i < STEPS; i++) {
       await pick(wheel)();
       if (rnd2() < 0.4) await mark();
+      if (kind !== 'noMove' && rnd3() < 0.1) deleteBreaksOff();
       if (keepsFirst && i > 3 && rnd2() < 0.4) await again();
       if (keepsFirst && i === 3) {
         say('from now on it does not let us delete');

@@ -730,6 +730,13 @@ export class ComposeService implements DraftsApi {
    */
   saveDraft(req: SendReq): Promise<SaveDraftRes> {
     try {
+      // A late save, or one from a second window: a draft next to the plan could be sent as well.
+      const order = this.orders.get(req.draftId);
+      const plan = order?.kind === 'plan' ? order.req : this.ctx.scheduler?.planOf(req.draftId);
+      if (plan !== undefined) {
+        if (!sameContent(cleaned(req), plan && cleaned(plan))) throw new AppException('INVALID_INPUT', PLANNED);
+        return Promise.resolve({ savedAt: this.ctx.now() });
+      }
       return Promise.resolve(this.saveDraftNow(req));
     } catch (e) {
       return Promise.reject(e);

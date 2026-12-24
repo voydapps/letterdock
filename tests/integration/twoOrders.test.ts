@@ -1,4 +1,5 @@
-// Two orders for one draft (two windows show it, or a double click): it is sent or planned once.
+// Two orders for one draft (two windows show it, or a double click): it is sent or planned once, and a save that
+// comes after "Send later" does not bring the draft back next to the plan.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ComposeDraft, OutboxItem, ScheduledItem, SendReq } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
@@ -40,6 +41,7 @@ const planned = () => call<ScheduledItem[]>('scheduled.list');
 const outbox = () => call<OutboxItem[]>('outbox.list');
 const onServer = () => imap.mailbox('Drafts').messages.length;
 const drafts = () => h.folderMessages(h.folderByRole(accountId, 'drafts').id).length;
+const later = (ms = 150) => new Promise((r) => setTimeout(r, ms));
 
 const BEING_SENT = 'This message is already being sent. You can find it in the Outbox.';
 const PLANNED = 'This message is already scheduled. To change it, cancel the scheduled message first.';
@@ -117,5 +119,43 @@ describe('a later order for the same draft', () => {
     await waitFor('failed', async () => (await outbox())[0]?.state === 'failed');
     expect(await answer(send(mail))).toBe('ok');
     await waitFor('sent', () => smtp.mails.length === 1);
+  });
+});
+
+describe('a save after "Send later"', () => {
+  it('of the same text does nothing', async () => {
+    const mail = await newMail('Same');
+    await save(mail);
+    await waitFor('uploaded', () => onServer() === 1);
+    expect(await Promise.all([answer(plan(mail)), answer(save(mail))])).toEqual(['ok', 'ok']);
+    expect(await answer(save(mail))).toBe('ok');
+    await later();
+    await waitFor('no copy', () => onServer() === 0);
+    expect([drafts(), (await planned()).length]).toEqual([0, 1]);
+    expect(await allOut()).toBe(1);
+  });
+
+  it('of another text is refused, so its window keeps the text', async () => {
+    const mail = await newMail('Other');
+    const other = { ...mail, html: '<p>More</p>' };
+    expect(await Promise.all([answer(plan(mail)), answer(save(other))])).toEqual(['ok', PLANNED]);
+    expect(await answer(save(other))).toBe(PLANNED);
+    await later();
+    expect([drafts(), onServer(), (await planned()).length]).toEqual([0, 0, 1]);
+  });
+
+  it('is a normal save again when the message was cancelled, also out of the Outbox', async () => {
+    const mail = await newMail('Back');
+    await plan(mail);
+    smtp.failNextData(1, 451);
+    h.engine.ctx.sendRetryDelaysMs = [60_000];
+    await call('scheduled.sendNow', { id: (await planned())[0]!.id });
+    await waitFor('waits', async () => (await outbox())[0]?.lastError);
+    await h.engine.compose.drain();
+    expect(await call('outbox.cancel', { outboxId: (await outbox())[0]!.id })).toEqual({ draftId: mail.draftId });
+    expect([drafts(), (await planned()).length]).toEqual([1, 0]);
+    expect(await answer(save({ ...mail, subject: 'Back again' }))).toBe('ok');
+    await waitFor('on the server', () => onServer() === 1);
+    expect(h.folderMessages(h.folderByRole(accountId, 'drafts').id).map((m) => m.subject)).toEqual(['Back again']);
   });
 });

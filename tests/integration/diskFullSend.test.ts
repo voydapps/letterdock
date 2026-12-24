@@ -1,6 +1,6 @@
 // The database cannot take a change because the disk is full, at any step of "Send", "Send later" and of a draft
 // upload: a message is never left half planned, is never sent twice, and a draft still gets to the server.
-import { readdir } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ComposeDraft, OutboxItem, ScheduledItem, SendReq } from '../../src/shared/ipc';
@@ -313,6 +313,29 @@ describe('a planned message that went to the server when nothing can be committe
     expect(h.folderMessages(h.folderByRole(accountId, 'drafts').id)).toHaveLength(0);
     await waitFor('told', () => removed().includes(row!.id));
     expect(smtp.mails).toHaveLength(1);
+  });
+});
+
+describe('removing an account', () => {
+  it('that cannot be written down: its planned and waiting messages keep their files; later all of them go', async () => {
+    const dir = join(h.dataDir, 'picked');
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'a.txt'), 'A');
+    const token = async () => (await call<{ tokenId: string }[]>('attachments.register', { files: [{ path: join(dir, 'a.txt'), filename: 'a.txt', contentType: '' }] }))[0]!.tokenId;
+    await plan({ ...(await newMail('Planned')), attachmentTokens: [await token()] });
+    smtp.failNextData(10, 550);
+    await call('compose.send', await newMail('Refused'));
+    await waitFor('failed', async () => (await call<OutboxItem[]>('outbox.list'))[0]?.state === 'failed');
+    await h.engine.compose.drain();
+    const picked = () => h.engine.ctx.db.prepare('SELECT count(*) FROM compose_file').pluck().get();
+    const all = async () => [(await files('scheduled')).length, (await files('outbox')).length, picked()];
+    expect(await all()).toEqual([1, 1, 1]);
+    commitFails();
+    await expect(call('accounts.remove', { accountId })).rejects.toThrow();
+    room();
+    expect([...(await all()), (await planned()).length]).toEqual([1, 1, 1, 1]);
+    await call('accounts.remove', { accountId });
+    expect([...(await all()), (await planned()).length]).toEqual([0, 0, 0, 0]);
   });
 });
 

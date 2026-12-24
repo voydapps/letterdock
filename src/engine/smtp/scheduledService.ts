@@ -162,12 +162,15 @@ export class ScheduledService implements SchedulerApi {
   }
 
   /** An account is going away: its scheduled messages and their files go with it. */
-  async forgetAccount(accountId: string): Promise<void> {
-    for (const r of this.repo.list(accountId)) {
-      await rm(r.raw_path, { force: true }).catch(() => undefined);
-      await this.compose.dropPickedFiles(this.tokensOf(r));
-      this.active.delete(r.id);
-    }
+  forgetAccount(accountId: string): () => Promise<void> {
+    const rows = this.repo.list(accountId);
+    return async () => {
+      for (const r of rows) {
+        this.active.delete(r.id);
+        await rm(r.raw_path, { force: true }).catch(() => undefined);
+        await this.compose.dropPickedFiles(this.tokensOf(r));
+      }
+    };
   }
 
   recheck(): Promise<void> {

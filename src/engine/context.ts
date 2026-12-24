@@ -244,8 +244,8 @@ export interface SchedulerApi {
   onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void };
   /** Look for messages that are due now (an account came online, the network came back, the PC woke up). */
   recheck(): Promise<void>;
-  /** The account is being removed: delete its scheduled messages' files. */
-  forgetAccount(accountId: string): Promise<void>;
+  /** The account is about to be removed. Returns what deletes its scheduled messages' files: call it when it is gone. */
+  forgetAccount(accountId: string): () => Promise<void>;
 }
 
 /** The rules, as the sync code sees them (implemented by RulesService). */

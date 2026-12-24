@@ -1,8 +1,8 @@
 // The log files are limited in size while the app runs (real files: Windows must allow the rename).
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLogger as engineLogger } from '../../src/engine/logger';
 import { createLogger as mainLogger } from '../../src/main/logger';
 import { SettingsStore } from '../../src/main/settings';
@@ -53,6 +53,31 @@ describe.each([
     }
     await waitFor('last line written', () => readdirSync(dir).some((f) => numbers(join(dir, f)).includes(99)));
     expect(readdirSync(dir).sort()).toEqual([`${name}.log`, `${name}.log.1`, `${name}.log.2`]);
+  });
+
+  it('a full disk does not end the program, and the lines come when there is room again', async () => {
+    const log = createLogger(dir, name, false);
+    const file = join(dir, `${name}.log`);
+    log.info({ n: 1 }, 'before');
+    await waitFor('first line', () => existsSync(file) && numbers(file).length === 1);
+    let failed = 0;
+    const full = vi.spyOn(fs, 'write').mockImplementation(((...args: unknown[]) => {
+      failed++;
+      const done = args.at(-1) as (e: Error) => void;
+      setImmediate(() => done(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })));
+    }) as never);
+    try {
+      log.info({ n: 2 }, 'the disk is full'); // (without care this is an uncaught error, and vitest fails)
+      await waitFor('tried', () => failed > 0);
+      await new Promise((r) => setTimeout(r, 30));
+      log.info({ n: 3 }, 'still full');
+      await new Promise((r) => setTimeout(r, 30));
+    } finally {
+      full.mockRestore();
+    }
+    log.info({ n: 4 }, 'there is room again');
+    await waitFor('all lines', () => numbers(file).length === 4);
+    expect(numbers(file)).toEqual([1, 2, 3, 4]);
   });
 
   it('puts a file that is already too big aside at the start', async () => {

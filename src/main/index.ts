@@ -23,6 +23,7 @@ import {
   isHiddenOnlyLaunch,
   loginItemOptions,
   mainCloseAction,
+  HIDDEN_ARG,
   shouldStartHidden,
 } from './background';
 import { AppTray } from './tray';
@@ -665,6 +666,8 @@ async function boot(): Promise<void> {
   }
   settings.whenRead(applyLoginItem); // (a default must not turn off what the user chose)
 
+  // (A window that was shown cannot be taken back.)
+  if (trayOk && process.argv.includes(HIDDEN_ARG)) settings.waitABit();
   const firstWindow = ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
   let firstLoaded = false;
   firstWindow.webContents.once('did-finish-load', () => (firstLoaded = true));

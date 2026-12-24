@@ -187,16 +187,22 @@ export class SettingsStore {
   }
 
   /** One quick look, at most once a second: `get` is called very often. */
-  private tryAgain(): void {
+  private tryAgain(read = readAtOnce): void {
     if (!this.waiting || performance.now() - this.triedAt < RETRY_MS * 0.9) return;
     this.triedAt = performance.now();
     try {
-      this.read(readAtOnce);
+      this.read(read);
     } catch (e) {
       if (isUnreadable(e)) return;
       this.damaged();
     }
     this.arrived();
+  }
+
+  /** For what is decided once and early: if the file could not be read yet, wait once more for it (250 ms). */
+  waitABit(): void {
+    this.triedAt = -Infinity;
+    this.tryAgain(readPatiently);
   }
 
   private damaged(): void {

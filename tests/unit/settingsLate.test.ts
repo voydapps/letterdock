@@ -4,6 +4,7 @@ import fs, { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { shouldStartHidden } from '../../src/main/background';
 import { ImageDiskCache } from '../../src/main/imageCache/store';
 import { DEFAULT_SETTINGS, SettingsStore } from '../../src/main/settings';
 import type { AppSettings } from '../../src/shared/ipc';
@@ -71,6 +72,28 @@ it('read again by get() before anybody waits for it: the parts that began with d
   s.get();
   expect([s.known, s.wasLate]).toEqual([true, true]);
   expect(new SettingsStore(path).wasLate).toBe(false);
+});
+
+it('a start at sign-in waits once more for a file that is held for a moment, before it shows the window', () => {
+  new SettingsStore(path).set({ startMinimizedToTray: true });
+  const hidden = (s: SettingsStore) => (s.waitABit(), shouldStartHidden(['--hidden'], s.get(), true));
+  let unlock = lock();
+  const s = new SettingsStore(path);
+  const wait = vi.spyOn(Atomics, 'wait').mockImplementation(() => (unlock(), 'timed-out'));
+  expect(s.known).toBe(false);
+  expect(hidden(s)).toBe(true);
+  expect([s.known, wait.mock.calls.length]).toEqual([true, 1]);
+  wait.mockReset().mockReturnValue('timed-out');
+  hidden(s);
+  expect(wait).not.toHaveBeenCalled(); // (it is known)
+
+  // Held for longer: the window is shown, and the settings come later.
+  unlock = lock();
+  const held = new SettingsStore(path);
+  expect([hidden(held), held.known]).toEqual([false, false]);
+  unlock();
+  vi.advanceTimersByTime(1500);
+  expect(held.get().startMinimizedToTray).toBe(true);
 });
 
 it('until then no job deletes, downloads or updates because of a default', () => {

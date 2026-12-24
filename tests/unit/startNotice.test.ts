@@ -23,3 +23,12 @@ it.each([['shown at once', true], ['started in the tray', false]])('the line is 
   vi.advanceTimersByTime(60_000);
   expect(sent).toEqual([{ type: 'ui:emlNotice', tone: 'error', message: 'Text' }]);
 });
+
+it('found out when the page is there already: the line is told all the same', () => {
+  const sent: unknown[] = [];
+  const page = Object.assign(new EventEmitter(), { send: (_c: string, e: unknown) => sent.push(e) });
+  const win = Object.assign(new EventEmitter(), { isDestroyed: () => false, isVisible: () => true, webContents: page });
+  noticeWhenSeen(win as never, 'Text', true);
+  vi.advanceTimersByTime(60_000);
+  expect(sent).toHaveLength(1);
+});

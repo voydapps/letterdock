@@ -13,13 +13,17 @@ export interface NoticeWindow {
   webContents: { once(event: 'did-finish-load', run: () => void): unknown; send(channel: string, event: unknown): void };
 }
 
-export function noticeWhenSeen(win: NoticeWindow, message: string): void {
+/** `loaded`: the page is there already. */
+export function noticeWhenSeen(win: NoticeWindow, message: string, loaded = false): void {
   const tell = () =>
     void setTimeout(() => {
       if (!win.isDestroyed()) win.webContents.send('event', { type: 'ui:emlNotice', tone: 'error', message });
     }, LISTENS_MS);
-  win.webContents.once('did-finish-load', () => {
+  const whenShown = () => {
+    if (win.isDestroyed()) return;
     if (win.isVisible()) tell();
     else win.once('show', tell);
-  });
+  };
+  if (loaded) whenShown();
+  else win.webContents.once('did-finish-load', whenShown);
 }

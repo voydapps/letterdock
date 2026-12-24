@@ -26,6 +26,7 @@ function patiently<T>(run: () => T): T {
   }
 }
 
+export const readAtOnce = (path: string): Buffer => fs.readFileSync(path);
 export const readPatiently = (path: string): Buffer => patiently(() => fs.readFileSync(path));
 
 /** The old file stays until the new one is complete and really on the disk (power cut, full disk). */

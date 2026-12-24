@@ -57,6 +57,7 @@ import { TokenManager } from './oauth/tokenManager';
 import { SecretStore } from './secrets/secretStore';
 import { noticeWhenSeen, SETTINGS_RESET_NOTICE } from './startNotice';
 import { SettingsStore } from './settings';
+import { settingsArrived } from './settingsArrived';
 import { guardContents } from './navigation';
 import { useSafeWorkingDirectory } from './systemPaths';
 import { createMainWindow } from './window';
@@ -118,11 +119,11 @@ async function boot(): Promise<void> {
   // ---- remote image cache ----
   const imageCache = new ImageDiskCache(
     join(dataDir, 'image-cache'),
-    settings.get().imageCacheMaxMb * 1024 * 1024,
+    settings.careful().imageCacheMaxMb * 1024 * 1024,
   );
   const images = new ImageService({ cache: imageCache, log });
   protocol.handle(IMAGE_SCHEME, images.handle);
-  imageCache.setMaxAgeDays(settings.get().imageCacheMaxAgeDays);
+  imageCache.setMaxAgeDays(settings.careful().imageCacheMaxAgeDays);
   // Clean up (size cap and age) at startup, then about once a day. Runs in the background.
   const cleanImages = () =>
     void imageCache.trim().catch((e) => log.warn({ err: String(e) }, 'image cache cleanup failed'));
@@ -418,7 +419,7 @@ async function boot(): Promise<void> {
     log,
     buildInit: (): EngineInit => ({
       dataDir,
-      settings: settings.get(),
+      settings: settings.careful(),
       appVersion: app.getVersion(),
       online: (engineOnline = net.isOnline()),
     }),
@@ -513,7 +514,7 @@ async function boot(): Promise<void> {
     currentVersion: app.getVersion(),
     isPackaged: app.isPackaged,
     log,
-    autoCheckEnabled: () => settings.get().autoUpdateCheck,
+    autoCheckEnabled: () => settings.careful().autoUpdateCheck,
     // electron-updater makes its requests in this named session.
     resetNetwork: async () => {
       const ses = session.fromPartition('electron-updater', { cache: false });
@@ -648,10 +649,25 @@ async function boot(): Promise<void> {
       log.warn({ err: String(e) }, 'could not set the start-at-sign-in option');
     }
   }
-  applyLoginItem();
+  const knownAtStart = settings.known;
+  settings.whenRead(applyLoginItem); // (a default must not turn off what the user chose)
 
   const firstWindow = ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
-  if (settings.wasReset) noticeWhenSeen(firstWindow, SETTINGS_RESET_NOTICE);
+  let firstLoaded = false;
+  firstWindow.webContents.once('did-finish-load', () => (firstLoaded = true));
+  settings.whenRead(() => {
+    if (settings.wasReset) noticeWhenSeen(firstWindow, SETTINGS_RESET_NOTICE, firstLoaded);
+    if (knownAtStart) return;
+    log.info('the settings can be read now');
+    void settingsArrived({
+      settings,
+      setTheme: (theme) => (nativeTheme.themeSource = theme),
+      imageCache,
+      engine,
+      log,
+      changed: () => applySettingsChange(null),
+    });
+  });
   readBadgeCounts();
 
   // mailto: links and .eml files. A second launch (the user clicked a link or opened a file while we

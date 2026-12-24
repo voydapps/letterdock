@@ -3,7 +3,7 @@ import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REP
 import { AppException } from '../shared/errors';
 import { BUILT_IN_MICROSOFT_CLIENT_ID } from './buildConfig';
 import { isValidTenant } from './oauth/microsoft';
-import { isMissing, isUnreadable, putAside, readPatiently, replaceFile } from './safeFile';
+import { isMissing, isUnreadable, putAside, readAtOnce, readPatiently, replaceFile } from './safeFile';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   notifications: { enabled: true, mutedAccountIds: [], showPreview: true, sound: true },
@@ -103,23 +103,34 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
   return out;
 }
 
+/** Look again this often for a settings file that could not be read. */
+const RETRY_MS = 1000;
+const NO_LIMIT = 1e9;
+
 /** Non-secret settings in settings.json. */
 export class SettingsStore {
   private file: StoredFile = { app: mergeSettings(undefined), oauth: { microsoft: { ...DEFAULT_OAUTH } } };
   /** Why settings.json could not be read at the start (the defaults are used then). For the log. */
   readonly loadError: string | null = null;
   /** The file was damaged, so the defaults are used from now on. (A file that only cannot be read right now is read again.) */
-  readonly wasReset: boolean = false;
+  wasReset = false;
 
   /** The file is there but was not read: read it before a new one is written. */
   private unread = true;
+  /** It could not be read, and may be fine: the user's settings are not known yet. */
+  private waiting = false;
+  private triedAt = -Infinity;
+  private onRead: (() => void)[] = [];
+  private timer: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly path: string) {
     try {
       this.read();
     } catch (e) {
-      this.loadError = String((e as Error)?.message ?? e);
-      this.wasReset = !isUnreadable(e);
+      // (The error of JSON.parse quotes the file.)
+      this.loadError = e instanceof SyntaxError ? 'The file is damaged.' : String((e as Error)?.message ?? e);
+      this.waiting = isUnreadable(e);
+      this.wasReset = !this.waiting;
       // Damaged content will not get better, and it may hold what the user typed (quick replies!): keep it.
       if (e instanceof SyntaxError) {
         try {
@@ -131,10 +142,53 @@ export class SettingsStore {
     }
   }
 
-  private read(): void {
+  /** False: the file could not be read yet, and these are the defaults, not what the user chose. */
+  get known(): boolean {
+    return !this.waiting;
+  }
+
+  /** Run this when the file was read (or found to be damaged): now, or as soon as that is possible. */
+  whenRead(run: () => void): void {
+    if (this.known) return run();
+    this.onRead.push(run);
+    this.timer ??= setInterval(() => this.tryAgain(), RETRY_MS);
+    this.timer.unref?.();
+  }
+
+  /** One quick look, at most once a second: `get` is called very often. */
+  private tryAgain(): void {
+    if (!this.waiting || performance.now() - this.triedAt < RETRY_MS * 0.9) return;
+    this.triedAt = performance.now();
+    try {
+      this.read(readAtOnce);
+    } catch (e) {
+      if (isUnreadable(e)) return;
+      this.damaged();
+    }
+    this.arrived();
+  }
+
+  private damaged(): void {
+    this.wasReset = true;
+    try {
+      this.startNew();
+    } catch {
+      /* the next change tries again */
+    }
+  }
+
+  private arrived(): void {
+    if (!this.waiting) return;
+    this.waiting = false;
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+    for (const run of this.onRead.splice(0)) run();
+  }
+
+  private read(readFile: (path: string) => Buffer = readPatiently): void {
     let raw: Partial<StoredFile> = {};
     try {
-      const v = JSON.parse(readPatiently(this.path).toString('utf8')) as unknown;
+      const v = JSON.parse(readFile(this.path).toString('utf8')) as unknown;
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SyntaxError('The file does not hold settings.');
       raw = v as Partial<StoredFile>;
     } catch (e) {
@@ -163,11 +217,24 @@ export class SettingsStore {
           retryable: true,
         });
       }
+      this.wasReset ||= this.waiting; // (else it was told at the start)
       this.startNew();
     }
+    this.arrived();
+  }
+
+  /**
+   * For jobs that delete, download or install something because of a setting: as long as the settings are not known,
+   * values with which they do nothing.
+   */
+  careful(): AppSettings {
+    const s = this.get();
+    if (this.known) return s;
+    return { ...s, maxBodyCacheMB: NO_LIMIT, imageCacheMaxMb: NO_LIMIT, imageCacheMaxAgeDays: NO_LIMIT, prefetchDays: 0, autoUpdateCheck: false };
   }
 
   get(): AppSettings {
+    this.tryAgain();
     return structuredClone(this.file.app) as AppSettings;
   }
 
@@ -178,6 +245,7 @@ export class SettingsStore {
   }
 
   getOAuth(): OAuthSettings {
+    this.tryAgain();
     const m = this.file.oauth.microsoft;
     const override = m.clientIdOverride.trim();
     return {

@@ -39,13 +39,13 @@ async function add() {
   await waitFor('every folder', () => h.engine.ctx.folders.rowsForAccount(acc).every((f) => f.selectable !== 1 || f.uidnext !== null));
   await waitFor('online', () => session().getStatus().state === 'online');
 }
-/** The next command that fits gets no answer. The user clicks all the time, so its job is ended and done again. */
-function loseOne(command: string, fits: (words: string) => boolean = () => true) {
+/** The next command that fits (or the next `times`) gets no answer. The user clicks all the time, so its job is ended and done again. */
+function loseOne(command: string, fits: (words: string) => boolean = () => true, times = 1) {
   const real = imap.raw.getCommandHandler(command);
   if (!real) throw new Error(`no ${command}`);
   const lost = { n: 0 };
   imap.raw.setCommandHandler(command, (c, parsed, data, callback) => {
-    if (lost.n === 0 && fits(String(data))) lost.n++;
+    if (lost.n < times && fits(String(data))) lost.n++;
     else real(c, parsed, data, callback);
   });
   clicking = setInterval(() => {
@@ -121,3 +121,12 @@ it.each(['previews', 'conversations'])('%s: a new connection while the work of t
   const done = what === 'previews' ? "snippet LIKE 'body%'" : "thread_id LIKE 'g:%'";
   await waitFor('all of them', () => count(`SELECT COUNT(*) FROM message WHERE ${done}`) === 5, 4000);
 });
+
+it.each([1, 2, 3, 4])('the previews of the first sync are cut %i times: they come without a new connection', async (times) => {
+  await boot({ inbox: Array.from({ length: 230 }, (_, i) => mail(i, 30)) }, false);
+  const lost = loseOne('UID FETCH', (d) => /BODY\.PEEK\[1?\]/.test(d), times);
+  await add();
+  await waitFor('all cut', () => lost.n === times);
+  clearInterval(clicking!);
+  await waitFor('all previews', () => count("SELECT COUNT(*) FROM message WHERE snippet LIKE 'body%'") === 230, 6000);
+}, 60_000);

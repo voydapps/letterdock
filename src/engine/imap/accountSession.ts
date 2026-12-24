@@ -1508,15 +1508,18 @@ export class AccountSession {
           if (!fresh) return;
           const stored = this.firstSyncs.get(fresh.id) ?? new Set<number>();
           this.firstSyncs.set(fresh.id, stored);
-          const res = await this.withFolderLock(folder.id, () =>
-            priority === 'user'
-              ? this.read((c) => syncFolder(this.ctx, c, fresh, this.account.syncDays, stored))
-              : this.run(priority, (c) => syncFolder(this.ctx, c, fresh, this.account.syncDays, stored)),
-          ).catch(async (e) => {
+          let brokeOff = false;
+          const sync = (c: ImapFlow) => {
+            brokeOff ||= stored.size > 0;
+            return syncFolder(this.ctx, c, fresh, this.account.syncDays, stored);
+          };
+          const res = await this.withFolderLock(folder.id, () => (priority === 'user' ? this.read(sync) : this.run(priority, sync))).catch(async (e) => {
             await this.handOver(fresh.id);
             throw e;
           });
           this.firstSyncs.delete(fresh.id);
+          // A first sync reads previews only for mail that is new to it, not for what an earlier try has stored.
+          if (brokeOff) void this.backfillSnippets();
           this.lastSyncAt = this.ctx.now();
           this.loggedSyncErrors.delete(fresh.path);
           this.gaps.synced(fresh.id);

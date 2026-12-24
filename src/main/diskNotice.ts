@@ -6,7 +6,7 @@ const LOOK_MS = 30_000;
 /** This much free space is "space again": more than a sync with attachments needs. */
 const ENOUGH_BYTES = 200 * 1024 * 1024;
 
-export const DISK_FULL_NOTICE = 'Your disk is full, so new mail cannot be saved. Free up some space and it arrives by itself.';
+export const DISK_FULL_NOTICE = 'Your disk is full, so new mail cannot be saved. Free some space and it comes in by itself.';
 
 export class DiskFullNotice {
   private toldAt = -Infinity;

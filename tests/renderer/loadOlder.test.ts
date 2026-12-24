@@ -3,12 +3,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 let reachedStart = false;
+let fetched = 0;
 let asked = 0;
 (window as unknown as { api: unknown }).api = {
   invoke: vi.fn(async (channel: string) => {
+    if (channel === 'messages.list')
+      return { items: [], nextCursor: null, canLoadOlderFromServer: true };
     if (channel !== 'sync.loadOlder') return undefined;
     asked++;
-    return { fetched: 0, reachedStart };
+    return { fetched, reachedStart };
   }),
   on: () => () => undefined,
 };
@@ -17,6 +20,7 @@ const { useList } = await import('../../src/renderer/src/store/list');
 
 beforeEach(() => {
   asked = 0;
+  fetched = 0;
   useList.setState({
     scope: { kind: 'folder', folderId: 1 },
     items: [],
@@ -42,6 +46,14 @@ describe('load older from the server', () => {
     expect(asked).toBe(1);
     await useList.getState().loadOlderAgain();
     expect(asked).toBe(2);
+  });
+
+  it('mail came but none of it shows here: not the end either', async () => {
+    reachedStart = false;
+    fetched = 5;
+    await useList.getState().loadMore();
+    expect(useList.getState().endReached).toBe(false);
+    expect(useList.getState().olderPaused).toBe(true);
   });
 
   it('nothing came and the start is reached: the end', async () => {

@@ -528,7 +528,9 @@ export const useList = create<ListState>((set, get) => ({
           const before = get().items.length;
           await get().refresh(PAGE);
           if (mine !== seq) return;
-          set((cur) => ({ loadingMore: false, ...(cur.items.length <= before ? { endReached: true } : {}) }));
+          // Nothing new shows (the Unread filter, for one): the end only when the server says so.
+          const nothing = reachedStart ? { endReached: true } : { olderPaused: true };
+          set((cur) => ({ loadingMore: false, ...(cur.items.length <= before ? nothing : {}) }));
           return;
         }
         const last = get().items[get().items.length - 1];
@@ -540,7 +542,8 @@ export const useList = create<ListState>((set, get) => ({
           items: [...get().items, ...fresh],
           nextCursor: res.nextCursor,
           canLoadOlder: res.canLoadOlderFromServer,
-          endReached: fresh.length === 0 && !res.nextCursor,
+          endReached: fresh.length === 0 && !res.nextCursor && reachedStart,
+          olderPaused: fresh.length === 0 && !res.nextCursor && !reachedStart,
           loadingMore: false,
         });
         set(syncAll(get()));

@@ -309,8 +309,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       const from = new Map(put.map((m) => [m.name, m.path]));
       let token: string | undefined;
       if (back) {
+        const n = steps.length;
         await moveTo(put, p);
-        if (steps.at(-1)?.from.has(put[0]?.id ?? -1)) token = steps.pop()!.token;
+        if (steps.length > n) token = steps.pop()!.token; // (none when it was only taken back)
       } else if (rows(p).length < 2) await moveTo(some(visible(), 0.4), p);
       if (rnd() < 0.8) await engine.actions.flush(acc);
       const there = rows(p).map(item(p)).filter((m) => !token || from.has(m.name));
@@ -525,7 +526,11 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
       return engine.actions.count(acc) === 0;
     });
     // (See cutOff: the server has it marked as deleted, and then nobody shows it.)
-    const half = (m: { name: string; flags: Iterable<string> }) => cutOff.has(m.name) && mails.get(m.name)!.mayDie && [...m.flags].includes('\\Deleted');
+    // A server that copied a mail and only marks the first one as deleted, for ever: that counts as moved.
+    const isMarked = (m: { flags: Iterable<string> }) => [...m.flags].includes('\\Deleted');
+    const copyLives = (name: string) => paths().some((p) => on(p).some((x) => x.name === name && !isMarked(x)));
+    const half = (m: { name: string; flags: Iterable<string> }) =>
+      isMarked(m) && ((cutOff.has(m.name) && mails.get(m.name)!.mayDie) || (keepsFirst && (mails.get(m.name)!.mayDie || copyLives(m.name))));
     const live = (path: string) => on(path).filter((m) => !half(m));
     // Nothing waits any more, so nothing else is hidden (a sync would not always notice).
     const hidden = engine.ctx.db.prepare('SELECT subject FROM message WHERE flag_deleted = 1').pluck().all() as string[];

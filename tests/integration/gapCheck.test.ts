@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { backupNow } from '../../src/engine/db/backup';
 import { openMailDatabase } from '../../src/engine/db/open';
 import { nullLogger, type Logger } from '../../src/engine/logger';
-import type { MessageHeader } from '../../src/shared/ipc';
+import type { ApplyActionRes, MessageHeader } from '../../src/shared/ipc';
 import { createHarness, waitFor, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
 
@@ -325,3 +325,50 @@ it('a busy day on a slow server: missing mail is found although the user clicks 
   }
   await Promise.all(clicks);
 }, 90_000);
+
+it.each(['offline', 'the line drops while it is read'])('Undo of a move that knows only an old number, %s: the check brings the mail back', async (how) => {
+  await boot({ inbox: ['One', 'Two', 'Three'].map((s) => seed(s)), folders: { Projects: [] } }, { gapCheckDelayMs: 50 });
+  await allChecked();
+  const net = async (online: boolean) => {
+    await call('system.networkChanged', { online });
+    const state = online ? 'online' : 'offline';
+    await waitFor(state, () => h.engine.sessions.statuses()[0]?.state === state);
+  };
+  await net(false);
+  const { undoToken } = await call<ApplyActionRes>('messages.apply', {
+    messageIds: [row('Two')!.id],
+    action: { type: 'move', destFolderId: h.folderByPath(acc, 'Projects').id },
+  });
+  // (The server numbered the Inbox again, and the move could not look for its mail since. Rare: found by randomMoves 1571.)
+  const [op] = [...h.engine.actions.queue.moveOps()];
+  op!.p = { ...op!.p, srcUv: op!.p.srcUv! - 1 };
+  h.engine.actions.queue.persistPayload(op!);
+  h.engine.ctx.gapCheckDelayMs = 3_600_000;
+
+  let breaks = false;
+  if (how !== 'offline') {
+    imap!.rejectNext(['UID MOVE'], { code: 'UNAVAILABLE', times: 1_000 });
+    const search = imap!.raw.getCommandHandler('UID SEARCH') as (...a: unknown[]) => void;
+    imap!.raw.setCommandHandler('UID SEARCH', ((...a: unknown[]) => {
+      if (!breaks || !/message-id/i.test(JSON.stringify(a[1]))) return search(...a);
+      imap!.dropConnections();
+    }) as never);
+    await net(true);
+    await quiet();
+    op!.p = { ...op!.p, srcUv: op!.p.srcUv! - 1 };
+    breaks = true;
+  }
+  await call('messages.undo', { undoToken });
+  if (how === 'offline') await net(true);
+  else await waitFor('the read failed', () => lines.some((l) => l.msg === 'reading moved mail again failed'));
+  breaks = false;
+  await quiet();
+  expect(subjects()).toEqual(['One', 'Three']); // (a sync alone does not see it: its number is below the newest)
+
+  h.engine.ctx.gapCheckDelayMs = 50;
+  await waitFor('it is back', async () => {
+    await h.engine.sessions.get(acc).syncFolderById(inbox()).catch(() => undefined);
+    return subjects().length === 3;
+  });
+  expect([subjects(), h.engine.actions.count(acc)]).toEqual([['One', 'Three', 'Two'], 0]);
+});

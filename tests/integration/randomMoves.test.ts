@@ -7,15 +7,27 @@
 //   - at the end this PC and the server show the same;
 //   - a pin, a star and a snooze stay with mail that the user did not move;
 //   - without MOVE, when the server never lets us delete the first one: Delete again and again makes one copy.
-import { afterAll, afterEach, expect, it } from 'vitest';
+import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import type { MessageRow } from '../../src/engine/db/repos/messageRepo';
 import { gapStep, newGapWork, type GapAnswer, type GapWork } from '../../src/engine/imap/gapCheck';
 import type { GapHost } from '../../src/engine/imap/gapRunner';
 import { rowKey } from '../../src/engine/messages/identity';
 import type { ApplyActionRes, CleanupLogRes, SelectionSnapshot, UndoRes } from '../../src/shared/ipc';
+import type * as gapCheck from '../../src/engine/imap/gapCheck';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { mulberry32 } from '../fakes/offlineMailbox';
+
+/** Did the app ask for its check for missing mail, because it could not read a mail again? */
+const asked = vi.hoisted(() => ({ check: false }));
+vi.mock('../../src/engine/imap/gapCheck', async (original) => {
+  const real = await original<typeof gapCheck>();
+  const askGapCheck: typeof real.askGapCheck = (ctx, folder) => {
+    asked.check = true;
+    real.askGapCheck(ctx, folder);
+  };
+  return { ...real, askGapCheck };
+});
 
 const NEWS = 'news@shop.example';
 const SEEDS = Number(process.env['RANDOM_SEEDS'] ?? 24);
@@ -99,6 +111,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
       : DEFAULT_PLUGINS,
   });
   const srv = server;
+  asked.check = false;
   h = await createHarness(srv);
   const { engine } = h;
   const acc = (await h.addAccount()).id;
@@ -566,8 +579,9 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
       return same();
     };
     // A copy that stays because the server does not let us delete it can be found by the app's own check for missing mail
-    // only (it runs 15 seconds after a sync; here it is off until now).
-    const early = keepsFirst && !(await waitFor('the same', shown, 2_000).then(() => true, () => false));
+    // only (it runs 15 seconds after a sync; here it is off until now). So can mail that the app could not read again when
+    // its place in the folder was not known any more: the app asks for that check itself then.
+    const early = (keepsFirst || asked.check) && !(await waitFor('the same', shown, 2_000).then(() => true, () => false));
     if (early) {
       byCheck.push(seed);
       engine.ctx.gapCheckDelayMs = 30;

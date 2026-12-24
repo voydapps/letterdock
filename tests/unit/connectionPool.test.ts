@@ -609,6 +609,17 @@ describe('a click has no place because other jobs are silent', () => {
     await s.pool.close();
   });
 
+  it('one answer after a very long time (the PC slept): a click behind a job that hangs still gets its turn', async () => {
+    const s = slowServer(1);
+    await Promise.all([s.pool.run('sync', (c) => s.command(c, END * 1.25)), s.click()]);
+    (s.pool as unknown as { slowest: { ms: number } }).slowest.ms = END * 1000;
+    let runs = 0;
+    const job = s.pool.run('sync', (c) => s.command(c, runs++ === 0 ? Infinity : 5));
+    expect(await Promise.race([s.click(), new Promise((r) => setTimeout(() => r(Infinity), END * 12))])).toBeLessThan(END * 10);
+    await job;
+    await s.pool.close();
+  });
+
   it('random jobs and clicks: every one is done, none is ended more than three times', async () => {
     let seed = 7;
     const rand = () => (seed = (seed * 48271) % 2147483647) / 2147483647;

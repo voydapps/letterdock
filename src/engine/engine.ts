@@ -401,6 +401,7 @@ export function createEngine(opts: EngineOptions): Engine {
       | 'notifications.check'
       | 'quit.info'
       | 'quit.sendNow'
+      | 'drafts.idOfRow'
       | 'scheduled.recheck'
       | 'system.powerChanged']: (
       req: MainToEngineMethods[K]['req'],
@@ -454,6 +455,7 @@ export function createEngine(opts: EngineOptions): Engine {
     },
     'quit.info': () => ({ scheduled: scheduled.dueSoon(), ...compose.unsent() }),
     'quit.sendNow': (r) => compose.sendNow(r.limitMs),
+    'drafts.idOfRow': (r) => compose.draftIdOfRow(r.messageId),
     'notifications.check': (r) => ({ same: notified(r) !== null }),
     // The PC woke up or was unlocked: clocks may have jumped, so look at the schedule and the snoozed mail again.
     // The network connections are most likely dead after sleep: connect again now, not after the backoff.

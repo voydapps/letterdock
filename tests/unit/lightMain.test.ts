@@ -361,7 +361,7 @@ describe('new channels: routing and request checks', () => {
     expect(isMainChannel('unsubscribe.run')).toBe(true);
     expect(MAIN_CHANNELS.filter((c) => /snooze|pin|mute|unsubscribe\.(info|forget)/.test(c))).toEqual([]);
     // internal channels are not reachable from the renderer
-    for (const c of ['unsubscribe.record', 'unsubscribe.targets', 'unsubscribe.sendMailto', 'notifications.action', 'notifications.check', 'engine.shutdown', 'quit.info', 'quit.sendNow']) {
+    for (const c of ['unsubscribe.record', 'unsubscribe.targets', 'unsubscribe.sendMailto', 'notifications.action', 'notifications.check', 'engine.shutdown', 'quit.info', 'quit.sendNow', 'drafts.idOfRow']) {
       expect(isKnownChannel(c)).toBe(false);
     }
   });

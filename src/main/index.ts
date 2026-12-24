@@ -16,6 +16,7 @@ import {
   session,
   shell,
   systemPreferences,
+  type WebContents,
 } from 'electron';
 import type { Account, AppEvent, AppSettings, PrepareComposeReq } from '../shared/ipc';
 import type { EngineInit } from '../shared/internal';
@@ -483,10 +484,7 @@ async function boot(): Promise<void> {
   const composeBounds = new BoundsStore(join(dataDir, 'compose-window-state.json'), COMPOSE_RULES);
   const composeWindows = new Set<BrowserWindow>();
   const openDrafts = new OpenDrafts<BrowserWindow>();
-  const openCompose = (req: PrepareComposeReq) => {
-    if (quitFlow.leaving) return; // the engine is closing: it could not be saved any more
-    const open = openDrafts.find(req);
-    if (open) return focusWindow(open);
+  const createCompose = (req: PrepareComposeReq) => {
     const w = createComposeWindow({
       store: composeBounds,
       remember: () => settings.get().rememberComposeBounds,
@@ -506,6 +504,14 @@ async function boot(): Promise<void> {
       composeWindows.delete(w);
     });
   };
+  const openCompose = (req: PrepareComposeReq) =>
+    openDrafts.open(req, {
+      create: createCompose,
+      focus: focusWindow,
+      draftOfRow: (messageId) => engine.request<string | null>('drafts.idOfRow', { messageId }),
+      leaving: () => quitFlow.leaving, // the engine is closing: it could not be saved any more
+    });
+  const composeWindowOf = (sender: WebContents) => [...composeWindows].find((c) => !c.isDestroyed() && c.webContents === sender);
 
   const viewers = new ViewerWindows({
     preload,
@@ -610,12 +616,16 @@ async function boot(): Promise<void> {
       return false;
     },
     onDraft: (sender, draftId) => {
-      const w = [...composeWindows].find((c) => !c.isDestroyed() && c.webContents === sender);
+      const w = composeWindowOf(sender);
       const other = w && openDrafts.prepared(w, draftId);
       if (!other) return;
       // Another window shows this draft already. (Nothing was typed in the new one: it never showed the text.)
       setImmediate(() => !w.isDestroyed() && w.destroy()); // (after its answer has left)
       focusWindow(other);
+    },
+    onNoDraft: (sender) => {
+      const w = composeWindowOf(sender);
+      if (w) openDrafts.failed(w);
     },
   });
 

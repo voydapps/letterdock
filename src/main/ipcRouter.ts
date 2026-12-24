@@ -16,6 +16,8 @@ export interface RouterDeps {
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   /** A compose window got its draft (`compose.prepare`). */
   onDraft?: (sender: IpcMainInvokeEvent['sender'], draftId: string) => void;
+  /** A compose window asked for its draft and got an error. */
+  onNoDraft?: (sender: IpcMainInvokeEvent['sender']) => void;
   log: Logger;
 }
 
@@ -75,6 +77,7 @@ export function registerIpc(deps: RouterDeps): void {
       const sender = event.sender; // (`event` may be gone when the answer comes)
       const r = await p;
       if (r.ok) deps.onDraft?.(sender, (r.value as ComposeDraft).draftId);
+      else deps.onNoDraft?.(sender);
     }
     return p;
   });

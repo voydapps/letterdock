@@ -128,6 +128,8 @@ export interface MainToEngineMethods {
   'quit.info': { req: void; res: QuitInfo };
   /** Quitting: send what waits for its undo delay or a retry now, and wait `limitMs` at most. */
   'quit.sendNow': { req: { limitMs: number }; res: SendNowResult };
+  /** The draft that this row of the Drafts folder is now, as `compose.prepare` would open it. null: not opened before. */
+  'drafts.idOfRow': { req: { messageId: number }; res: string | null };
   /** Finish and close the database. The process is stopped after the answer (or after the limit). */
   'engine.shutdown': { req: { limitMs: number }; res: void };
   /** `hold`: a new word. The file is not deleted until `attachments.release` with the same word. */

@@ -253,6 +253,34 @@ describe('drafts: local first, server later', () => {
     expect(again.html).toContain('<b>Bold</b>');
   });
 
+  it('says which draft a row is, before a window opens for it: the one that compose.prepare gives', async () => {
+    const { h, srv, acc, drafts } = await boot();
+    const idOf = (row: number) => call<string | null>(h, 'drafts.idOfRow', { messageId: row });
+    const prepare = (row: number) => call<ComposeDraft>(h, 'compose.prepare', { mode: 'new', draftMessageId: row });
+    // Written here and saved.
+    const d = await newDraft(h, acc.id);
+    await call(h, 'compose.saveDraft', req(d));
+    const own = h.folderMessages(drafts.id)[0]!.id;
+    expect(await idOf(own)).toBe(d.draftId);
+    expect((await prepare(own)).draftId).toBe(d.draftId);
+    await waitFor('uploaded', () => serverDrafts(srv).length === 1);
+    await h.engine.compose.drain();
+    // Written in another program: unknown until it was opened once, also when it was not saved here.
+    srv.deliver('Drafts', { raw: rawMessage({ subject: 'Elsewhere', messageId: '<else@x>', from: 'me@example.com' }), flags: ['\\Draft', '\\Seen'] });
+    await h.engine.sessions.get(acc.id).syncFolderById(drafts.id);
+    const other = (await waitFor('listed', () => h.folderMessages(drafts.id).find((m) => m.subject === 'Elsewhere'))).id;
+    expect(await idOf(other)).toBeNull();
+    const opened = await prepare(other);
+    expect(await idOf(other)).toBe(opened.draftId);
+    expect((await prepare(other)).draftId).toBe(opened.draftId);
+    // A row that is no draft, and one that is gone.
+    expect(await idOf(h.inboxMessages(acc.id)[0]!.id)).toBeNull();
+    expect(await idOf(999_999)).toBeNull();
+    // The number of the row belongs to another mail now.
+    h.engine.ctx.db.prepare('UPDATE message SET message_id = ? WHERE id = ?').run('<another@x>', other);
+    expect(await idOf(other)).toBeNull();
+  });
+
   // ---- folder counts (the "Drafts 1" badge that stayed after the draft was gone) ----
   const lastDraftsTotal = (h: Harness, folderId: number): number | undefined => {
     h.engine.ctx.hub.flush();

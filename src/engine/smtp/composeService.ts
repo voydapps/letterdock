@@ -1216,6 +1216,11 @@ export class ComposeService implements DraftsApi {
     }
   }
 
+  /** The draft that `prepare` opens for this row, when it is one that was opened or saved before. */
+  draftIdOfRow(messageId: MessageId): string | null {
+    return this.repo.draftByRow(messageId)?.draft_id ?? null;
+  }
+
   /** "Retry" on a draft row. */
   retrySave(messageId: MessageId): void {
     const d = this.repo.draftByRow(messageId);

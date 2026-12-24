@@ -2049,6 +2049,68 @@ describe('the server builds the source folder anew in the middle of a move: the 
   }
 });
 
+describe('a folder is rebuilt, and a mail comes back into it while its rows are checked', () => {
+  /** INBOX: a pinned mail (so there is a row to check), `names`, `more`. The names are on their way out, and wait. */
+  async function rebuilt(names: string[], more: string[]) {
+    const seeds = ['Pinned', ...names, ...more].map((n) => mail(n));
+    await boot({ inbox: seeds });
+    await call('pin.set', { messageIds: [idOf('INBOX', 'Pinned')], pinned: true });
+    server!.rejectNext(['UID MOVE'], { times: 1e6, code: 'UNAVAILABLE' });
+    const undos: (string | undefined)[] = [];
+    for (const n of names) undos.push((await act([idOf('INBOX', n)], { type: 'move', destFolderId: folder('Archive') })).undoToken);
+    await offline();
+    server!.resetMailbox('INBOX', [...seeds].reverse()); // every number is of another mail now
+    return undos;
+  }
+  const inCheck = () => h!.engine.ctx.folders.syncState(folder('INBOX'))!.uidnext === null;
+  const holdCheck = () => server!.holdCommands(['UID SEARCH', 'UID FETCH'], inCheck);
+  /** Pinned mail is listed apart. */
+  const both = async () => {
+    await sent();
+    await sync('INBOX');
+    return [on('INBOX'), here('INBOX')];
+  };
+
+  it.each([
+    ['Delete', { type: 'delete' }, 'Trash'],
+    ['Move', { type: 'move' }, 'Projects'],
+    ['Delete for good', { type: 'deletePermanent' }, null],
+  ] as const)('%s is for the mail that is shown, not for the one that has its old number now', async (_n, action, to) => {
+    const [token] = await rebuilt(['One'], ['Two', 'Three', 'Four']); // (One had number 2. That is Three now.)
+    const hold = holdCheck();
+    await online();
+    await waitFor('the rows are being checked', () => hold.held() > 0);
+    await undo(token);
+    hold.release();
+    server!.allowCommands();
+    await sent();
+    await sync('INBOX');
+    // Every row that says "One": there was a second one, with the number of Three.
+    const ids = rows('INBOX').filter((m) => m.subject === 'One').map((m) => m.id);
+    await call('messages.apply', { messageIds: ids, action: action.type === 'move' ? { ...action, destFolderId: folder('Projects') } : action, confirm: true });
+    expect(await both()).toEqual([['Four', 'Pinned', 'Three', 'Two'], ['Four', 'Three', 'Two']]);
+    if (to) expect(on(to)).toEqual(['One']);
+  });
+
+  it('one mail after the other comes back, in every round of the check: it ends, and every row is true', async () => {
+    const names = ['One', 'Two', 'Three', 'Four'];
+    const undos = await rebuilt(names, ['Last']);
+    let hold = holdCheck();
+    await online();
+    for (const token of undos) {
+      await waitFor('the rows are being checked', () => hold.held() > 0);
+      await undo(token);
+      hold.release();
+      hold = holdCheck(); // (before the next command can come)
+    }
+    hold.release();
+    server!.allowCommands();
+    const all = ['Four', 'Last', 'One', 'Three', 'Two'];
+    expect(await both()).toEqual([[...all, 'Pinned'].sort(), all]);
+    rowsAreTrue('INBOX');
+  });
+});
+
 describe('a server that gives a folder a new UIDVALIDITY every time it is opened', () => {
   /** From now on, for INBOX. */
   function alwaysNew(): void {
@@ -2079,6 +2141,26 @@ describe('a server that gives a folder a new UIDVALIDITY every time it is opened
       alwaysNew();
     };
     describe(lack.length > 0 ? `without ${lack.join(' and ')}` : 'with MOVE and UIDPLUS', () => {
+      it('with a pinned mail there, and Undo while the folder is read: the reading ends, and the rows are true', async () => {
+        await boot({ inbox: [mail('Pinned'), mail('One'), mail('Stays')], plugins });
+        await call('pin.set', { messageIds: [idOf('INBOX', 'Pinned')], pinned: true });
+        await offline();
+        const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Archive') });
+        alwaysNew();
+        server!.rejectNext([send], { times: 1e6, code: 'UNAVAILABLE' });
+        const hold = server!.holdCommands(['UID SEARCH', 'UID FETCH'], () => h!.engine.ctx.folders.syncState(folder('INBOX'))!.uidnext === null);
+        await online();
+        await waitFor('the rows are being checked', () => hold.held() > 0);
+        await undo(undoToken);
+        hold.release();
+        server!.allowCommands();
+        alwaysNew();
+        await sent();
+        for (let i = 0; i < 3; i++) await sync('INBOX');
+        expect([...on('INBOX'), ...on('Archive')].sort()).toEqual(['One', 'Pinned', 'Stays']);
+        rowsAreTrue('INBOX');
+      });
+
       it('a move is done', async () => {
         await start();
         await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });

@@ -26,10 +26,14 @@ const DAY_MS = 86_400_000;
 const UID_BATCH = 500;
 /** The same as a length of text. */
 const MAX_SET = 4000;
+/** How often the rows are checked in one sync, while others come in. */
+const MAX_ROUNDS = 20;
 
 export interface RowCheck {
   updated: number[];
   removed: number[];
+  /** The rows that have the number of their mail: number -> row. */
+  sure: Map<number, number>;
 }
 
 type Found = { header: HeaderInput; fetched: FetchedLike };
@@ -95,15 +99,41 @@ async function readIds(client: ImapFlow, wanted: Set<string | null>, exists: num
   return out;
 }
 
-/** Call it with the folder open and before anything is downloaded into it. */
+/**
+ * Call it with the folder open and before anything is downloaded into it. The app is in use meanwhile: a move that is
+ * taken back puts a row into the folder with the number it had there before, and in a folder that was rebuilt that is
+ * another mail now. So it looks again until every row was checked. `done` runs in the same step as the last look: from
+ * then on the numbers of the rows are those of `mb`, so save its UIDVALIDITY there.
+ */
 export async function checkStoredRows(
+  ctx: EngineContext,
+  client: ImapFlow,
+  folder: FolderRow,
+  mb: { exists: number; uidValidity: bigint },
+  done: () => void,
+): Promise<Omit<RowCheck, 'sure'>> {
+  const updated = new Set<number>();
+  const removed = new Set<number>();
+  for (let round = 1; ; round++) {
+    const res = await checkRows(ctx, client, folder, mb);
+    for (const id of res.updated) updated.add(id);
+    for (const id of res.removed) removed.add(id);
+    if (ctx.messages.serverRows(folder.id).every((r) => res.sure.get(r.uid) === r.id)) break;
+    // (Rows come in without an end? The old UIDVALIDITY stays, so nothing takes a wrong number for a true one.)
+    if (round === MAX_ROUNDS) throw noAnswer();
+  }
+  done();
+  return { updated: [...updated].filter((id) => !removed.has(id)), removed: [...removed] };
+}
+
+async function checkRows(
   ctx: EngineContext,
   client: ImapFlow,
   folder: FolderRow,
   mb: { exists: number; uidValidity: bigint },
 ): Promise<RowCheck> {
   const rows = ctx.messages.serverRows(folder.id);
-  if (rows.length === 0) return { updated: [], removed: [] };
+  if (rows.length === 0) return { updated: [], removed: [], sure: new Map() };
   const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? rowsCheckedFor(ctx, folder.id);
   const sameNumbers = known !== null && known === Number(mb.uidValidity);
 
@@ -190,7 +220,7 @@ export async function checkStoredRows(
   stillConnected(client);
 
   // 2. Change, all or nothing. (The app was in use meanwhile: a row that is another one now is left alone.)
-  const res: RowCheck = { updated: [], removed: [] };
+  const res: RowCheck = { updated: [], removed: [], sure: new Map([...kept].map(([uid, r]) => [uid, r.id])) };
   const drafts = folder.role === 'drafts';
   const waiting = ctx.pendingOps?.messageIdsWithFlagOps(folder.account_id) ?? new Set<number>();
   const untouched = (r: MessageRow): boolean => {
@@ -287,11 +317,9 @@ export function forgetRowsChecked(ctx: EngineContext, folderId: number): void {
   ctx.db.prepare('DELETE FROM kv WHERE k = ?').run(checkedKey(folderId));
 }
 
-export async function checkUnsyncedFolder(ctx: EngineContext, client: ImapFlow, folder: FolderRow): Promise<RowCheck> {
+export async function checkUnsyncedFolder(ctx: EngineContext, client: ImapFlow, folder: FolderRow): Promise<Omit<RowCheck, 'sure'>> {
   const { exists, uidValidity } = await client.mailboxOpen(folder.path, { readOnly: true });
-  const res = await checkStoredRows(ctx, client, folder, { exists, uidValidity });
-  setRowsChecked(ctx, folder.id, Number(uidValidity));
-  return res;
+  return checkStoredRows(ctx, client, folder, { exists, uidValidity }, () => setRowsChecked(ctx, folder.id, Number(uidValidity)));
 }
 
 /**

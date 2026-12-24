@@ -33,9 +33,10 @@ export async function openUids(
   const known = ctx.folders.syncState(folder.id)?.uidvalidity ?? null;
   if (known === uv) return true;
   if (folder.uidnext !== null) return false;
-  if (known !== null) await checkStoredRows(ctx, client, folder, { exists: mb.exists, uidValidity: mb.uidValidity });
+  const checked = () => setRowsChecked(ctx, folder.id, uv);
+  if (known !== null) await checkStoredRows(ctx, client, folder, { exists: mb.exists, uidValidity: mb.uidValidity }, checked);
   else if (ctx.messages.minUid(folder.id) !== null) return true;
-  setRowsChecked(ctx, folder.id, uv);
+  else checked();
   return true;
 }
 

@@ -2304,6 +2304,27 @@ describe('rare answers of the server, and nothing is lost without a word', () =>
     expect(flagsOn('Trash', 'One')).toContain('\\Flagged');
   });
 
+  it.each(['', ', and Trash is emptied'])('the copy in Trash is moved out, and then the first one is deleted: one of them is not the other%s', async (more) => {
+    await boot({ inbox: [mail('One')], plugins: noMove });
+    refuse();
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    await sent();
+    await waitFor('both are shown', () => here('INBOX').length === 1 && here('Trash').length === 1);
+    server!.allowCommands();
+    await offline();
+    const copy = idOf('Trash', 'One');
+    await act([copy], { type: 'move', destFolderId: folder('Archive') });
+    await act([idOf('INBOX', 'One')], { type: 'delete' });
+    if (more) await call('folders.empty', { folderId: folder('Trash') });
+    await act([copy], { type: 'move', destFolderId: folder('Junk') }); // (this move is behind the others now)
+    await online();
+    await sent();
+    const all = () => ['INBOX', 'Archive', 'Junk', 'Trash'];
+    expect(all().map(on)).toEqual([[], [], ['One'], more ? [] : ['One']]);
+    for (const p of all()) await sync(p);
+    expect(all().map(here)).toEqual(all().map(on));
+  });
+
   it('it was not written down which flags the copy had: nothing is taken away from it', async () => {
     await boot({ inbox: [mail('One')], plugins: noMove });
     refuse();

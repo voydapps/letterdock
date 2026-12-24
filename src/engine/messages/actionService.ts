@@ -1954,6 +1954,10 @@ export class ActionService implements PendingOpsApi {
     const anyCopy = dest !== null && this.ctx.db.prepare('SELECT 1 FROM kv WHERE k >= ? AND k < ? LIMIT 1').get(`copied:${dest.id}:`, `copied:${dest.id};`) !== undefined;
     const copyOf = (op: MoveOp): Mark | undefined => {
       if (!anyCopy || !src || !dest) return undefined;
+      // The user took that copy out, and the server has it there until that move runs: then this one needs its own.
+      const { key, date, size } = op.p;
+      const takes = (o: MoveOp) => o !== op && o.p.after === undefined && o.p.srcPath === undefined && o.p.srcFolderId === dest.id;
+      if ([...this.queue.moveOps()].some((o) => takes(o) && o.p.key === key && o.p.date === date && o.p.size === size)) return undefined;
       const k = copyKey(op.p, src, op.p.origUid, op.p.srcUv, dest);
       const mark = readNote<Mark>(this.ctx.db, k);
       if (mark) copyNotes.set(op, k);

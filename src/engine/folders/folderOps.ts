@@ -901,14 +901,15 @@ export class FolderOps {
         const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0).map((r) => r.uid));
         // Nor mail that he took out, and the server has it here until that move runs. Its number is not known: then
         // nobody can tell it from old mail, and only what was hidden goes.
+        const waits = new Set<number>();
         let known = next != null;
         for (const { p } of this.queue.moveOps()) {
           if (p.srcPath !== undefined || p.srcFolderId !== row.id) continue;
           if (p.origUid === null || p.srcUv !== Number(mb.uidValidity)) known = false;
-          else shown.add(p.origUid);
+          else waits.add(p.origUid);
         }
         // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
-        const uids = (all || []).filter((u) => hidden.has(u) || (known && u < next! && !shown.has(u)));
+        const uids = (all || []).filter((u) => !waits.has(u) && (hidden.has(u) || (known && u < next! && !shown.has(u))));
         for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),

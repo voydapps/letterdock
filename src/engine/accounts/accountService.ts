@@ -412,16 +412,32 @@ export class AccountService {
       .all(accountId) as { raw_path: string }[];
     const ids = this.ctx.messages.idsForAccount(accountId);
     this.ctx.onAccountRemoving?.(accountId);
-    longTask('remove account', () => {
-      this.noteGone(accountId); // (the app may stop before the password is deleted)
-      this.ctx.accounts.remove(accountId); // cascades folders, messages, bodies, attachments
-      this.ctx.messages.ftsDeleteMany(ids);
-    });
-    // (Not before: with a full disk the account stays, and so must its messages.)
+    try {
+      longTask('remove account', () => {
+        this.ctx.db.transaction(() => {
+          this.noteGone(accountId); // (the app may stop before the password is deleted)
+          this.ctx.accounts.remove(accountId); // cascades folders, messages, bodies, attachments
+          this.ctx.messages.ftsDeleteMany(ids);
+        })();
+      });
+    } catch (e) {
+      // A full disk: nothing was removed, so the account goes on.
+      this.ctx.onAccountRemoved?.(); // (new backups end the note that says it is gone)
+      await this.sessions.restart(accountId, false);
+      throw e;
+    }
+    // It is gone. What cannot be cleaned up now is no reason to say that it is not.
+    const also = async (what: string, run: () => unknown) => {
+      try {
+        await run();
+      } catch (e) {
+        this.ctx.log.warn({ accountId, what, err: toAppError(e).code }, 'something of a removed account could not be cleaned up');
+      }
+    };
     for (const f of outboxFiles) await rm(f.raw_path, { force: true }).catch(() => undefined);
-    await forgetPlans?.();
+    await also('files of scheduled messages', () => forgetPlans?.());
     this.ctx.contacts.removeAccount(accountId);
-    if (hadRules) this.ctx.rules?.afterAccountRemoved(); // its rules went with it (cascade)
+    if (hadRules) await also('rules', () => this.ctx.rules?.afterAccountRemoved()); // its rules went with it (cascade)
     this.ctx.pendingOps?.forgetAccount(accountId);
     await this.forgetSecret(accountId);
     // A file that is open in another program stays for now; the clean-up job deletes it later.

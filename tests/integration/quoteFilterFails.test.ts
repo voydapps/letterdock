@@ -8,6 +8,11 @@ vi.mock('../../src/engine/smtp/hiddenText', async (original) => {
   const real = await original<typeof HiddenTextModule>();
   const withoutPreview = (html: string): string => {
     if (broken.how === 'throws') throw new TypeError('SECRET-WORDS of the mail\n    at SECRET-WORDS:1:1');
+    if (broken.how === 'changed') {
+      const e = new SyntaxError('SECRET-WORDS:12:30 of the mail');
+      const { stack } = e; // (it keeps the first message)
+      throw Object.assign(e, { message: 'changed later', stack });
+    }
     return broken.how === 'stack' ? withoutPreview(html) + 'x' : real.withoutPreview(html);
   };
   return { ...real, withoutPreview };
@@ -76,6 +81,7 @@ describe('a reply or forward when the hidden text cannot be found', () => {
   it.each([
     ['throws', 'TypeError'],
     ['stack', 'RangeError'],
+    ['changed', 'SyntaxError'],
   ])('broken (%s): the full quote as it was before, and one line in the log each time', async (how, err) => {
     const c = await boot();
     const old = textToHtml(quotableText({ html: HTML, text: null }));
@@ -84,7 +90,7 @@ describe('a reply or forward when the hidden text cannot be found', () => {
     const all = [await c.html('reply'), await c.html('replyAll'), await c.html('forward'), await c.fromFile('reply'), await c.fromFile('forward')];
     for (const html of all) expect(html).toContain(`>${old}</`);
     expect(c.noted()).toHaveLength(all.length);
-    for (const [line] of c.noted()) expect(line).toEqual({ err, at: expect.stringMatching(/^[\w.-]+:\d+:\d+$/) });
+    for (const [line] of c.noted()) expect(line).toEqual({ err, at: how === 'changed' ? undefined : expect.stringMatching(/^\d+:\d+$/) });
     expect(JSON.stringify(c.noted())).not.toContain('SECRET-WORDS');
   });
 });

@@ -8,7 +8,7 @@ const ATTR = `${W}+[a-z_:][\\w:.-]*(?:${W}*=${W}*(?:"[^"<>]*"|'[^'<>]*'|[^\\s"'=
 /** What can stand before the first text: comments and the like, a style sheet (1), tags (2 to 4), and spaces (5). */
 const TOP = new RegExp(
   '<!--(?:-?>|[^]*?--!?>)|<(?:!(?!--)|\\?)[^>]*>|<title>[^<]*</title>|' +
-    `<style(?:${ATTR})*${W}*>([^]*?)</style(?:${W}*>|[\\s/])|` +
+    `<style(?:${ATTR})*${W}*>([^]*?)</style(?:${W}*>|[ \\t\\n\\r\\f/])|` +
     `<(/?)(html|head|body|meta|link|img|center|div|span|table|tbody|tr|td)((?:${ATTR})*)${W}*/?>|([^<]{1,20000})`,
   'iy',
 );
@@ -23,7 +23,12 @@ const MAX_CUTS = 10;
 const MAX_LETTERS = 300;
 const MAX_LINE = 20_000;
 const MAX_STYLE = 2000;
+const MAX_NAMES = 2000;
 const MAX_SHEETS = 200_000;
+/** The preview line and everything before it. */
+const MAX_TOP = 500_000;
+/** A longer mail is not searched for style sheets, and so it is left alone. (A quote has only its first part.) */
+const MAX_MAIL = 5_000_000;
 
 interface Cut {
   from: number;
@@ -45,12 +50,14 @@ export function letters(html: string): number {
 
 /** The HTML without the preview line at the top (or a few of them); the same HTML when there is none, or any doubt. */
 export function withoutPreview(html: string): string {
+  if (html.length > MAX_MAIL) return html;
+  const top = html.slice(0, MAX_TOP);
   const sheets: string[] = [];
   const cuts: Cut[] = [];
   let at = 0;
   for (let i = 0; i < MAX_PARTS && cuts.length < MAX_CUTS; i++) {
     TOP.lastIndex = at;
-    const m = TOP.exec(html);
+    const m = TOP.exec(top);
     if (!m || (m[5] && letters(m[5]))) break;
     const from = at;
     at = TOP.lastIndex;
@@ -59,14 +66,15 @@ export function withoutPreview(html: string): string {
     const names = !m[2] && (tag === 'div' || tag === 'span') && hiddenBy(m[4]!);
     if (!names) continue;
     LINE.lastIndex = at;
-    const [, line, end] = LINE.exec(html) ?? [];
+    const [, line, end] = LINE.exec(top) ?? [];
     if (end?.toLowerCase() !== tag || line!.length > MAX_LINE || letters(line!) > MAX_LETTERS) break;
     at = LINE.lastIndex;
     cuts.push({ from, to: at, tag: tag!, names });
   }
   if (!cuts.length) return html;
-  for (const m of html.slice(at).matchAll(/<style(?=[\s/>])[^>]*(?:>([^]*?)(?:<\/style[\s/>]|$)|$)/gi)) sheets.push(m[1] ?? '');
-  if (sheets.reduce((n, s) => n + s.length, 0) > MAX_SHEETS) return html;
+  for (const m of html.slice(at).matchAll(/<style(?=[ \t\n\r\f/>])[^>]*(?:>([^]*?)(?:<\/style[ \t\n\r\f/>]|$)|$)/gi)) sheets.push(m[1] ?? '');
+  // A comment or an attribute can look like the start of a sheet: what follows is then read wrongly.
+  if (sheets.join('').length > MAX_SHEETS || sheets.some((s) => /<style/i.test(s))) return html;
   const shows = sheets.map(selectorsThatShow);
   if (shows.includes(null)) return html;
   const selectors = new Set(shows.flatMap((s) => s!));
@@ -90,7 +98,8 @@ function hiddenBy(attrs: string): Set<string> | null {
   }
   const style = all.get('style') ?? '';
   const [cls, id] = [all.get('class') ?? '', all.get('id') ?? ''];
-  if (style.length > MAX_STYLE || !/^(?:[ \t\n\r\f\w:;,.#%!+-]|'[\w -]*')*$/.test(style) || !/^[ \t\n\r\f\w-]*$/.test(cls + id)) return null;
+  if (style.length > MAX_STYLE || cls.length + id.length > MAX_NAMES) return null;
+  if (!/^(?:[ \t\n\r\f\w:;,.#%!+-]|'[\w -]*')*$/.test(style) || !/^[ \t\n\r\f\w-]*$/.test(cls + id)) return null;
   let hidden = false;
   for (const part of style.split(';')) {
     const [, name, value] = /^\s*([a-z-]+)\s*:([^:]+)$/i.exec(part) ?? [];
@@ -116,15 +125,17 @@ function selectorsThatShow(css: string): string[] | null {
   const shows: string[] = [];
   let depth = 0;
   let selector: string | null = null;
-  for (const [, part, brace] of flat.matchAll(/([^{}]*)([{}]|$)/g)) {
+  for (const [, text, brace] of flat.matchAll(/([^{}]*)([{}]|$)/g)) {
+    // (The reading view never loads another sheet.)
+    const part: string = selector === null ? text!.replace(/^(?:\s*@import\b[^;]*;)+/i, '') : text!;
     if (brace === '{') {
-      if (selector !== null || part!.includes(';')) return null;
-      if (/^\s*@(?:media|supports)\b/i.test(part!)) depth++;
-      else selector = part!;
+      if (selector !== null || part.includes(';')) return null;
+      if (/^\s*@(?:media|supports)\b/i.test(part)) depth++;
+      else selector = part;
     } else if (brace && selector !== null) {
-      if (/(?<![\w-])(?:all|display)\s*:(?!\s*none\s*(?:!\s*important\s*)?(?:;|$))/i.test(part!)) shows.push(...selector.split(','));
+      if (/(?<![\w-])(?:all|display)\s*:(?!\s*none\s*(?:!\s*important\s*)?(?:;|$))/i.test(part)) shows.push(...selector.split(','));
       selector = null;
-    } else if (part!.trim() || (brace && --depth < 0)) return null;
+    } else if (part.trim() || (brace && --depth < 0)) return null;
   }
   return selector === null && depth === 0 ? shows : null;
 }

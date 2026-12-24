@@ -107,7 +107,10 @@ describe('the hidden preview line of a newsletter in the quote', () => {
     '.a{&.phone{display:block!important}}',
     '@layer a{.phone{display:block!important}}',
     '.phone\\:x{display:block!important}',
-    '@import url(a.css);.x{color:red}',
+    '@import url(a.css){.x{color:red}} .phone{display:block!important}',
+    '@import url(a.css) .phone{display:block!important}',
+    '@imp\\6frt url(a.css);.x{color:red}',
+    '.phone{@import url(a.css);display:block!important}',
     '.x{color:red}}.y{color:red}',
     '.phone{w:)(;} .x{y:);display:block!important;z:(}',
     // Found by a reviewer: these lost the text.
@@ -125,7 +128,24 @@ describe('the hidden preview line of a newsletter in the quote', () => {
     expect(words(quote(`${html}<style>${css}`))).toContain('w1');
   });
 
+  const SHEET = '<style>.phone{display:block!important}</style>';
   it.each([
+    ['in a comment', `<!-- <style>/* old -->${SHEET}`],
+    ['in a comment, a whole tag', `<!-- <style> -->${SHEET}`],
+    ['in an attribute', `<p title="<style>/*">w3</p>${SHEET}`],
+    ['in a script', `<script>var a="<style>/*"</script>${SHEET}`],
+    ['at the top of a real sheet', `<style>/*<style>*/</style>${SHEET}`],
+    ['an end with a hard space', '<style>.a{color:red}/*</style\u00a0>*/.phone{display:block!important}</style>'],
+    ['an end with a vertical tab', '<style>.a{color:red}/*</style\u000b>*/.phone{display:block!important}</style>'],
+  ])('stays, a sheet begins or ends in an odd place: %s', (_name, sheets) => {
+    expect(words(quote(`${PHONE}<p>w99</p>${sheets}`))).toContain('w1');
+    expect(words(quote(`${sheets}${PHONE}<p>w99</p>`))).toContain('w1');
+  });
+
+  it.each([
+    '@import url(https://fonts.test/css?family=A:400;700&display=swap);.x{color:red}',
+    ' /* fonts */ @import "a;b.css" screen; @IMPORT url("c.css") layer(d);\n.phone{display:none}',
+    '.x{color:red}@import url(a.css);@media screen{.x{color:red}}@import url(b.css);',
     '.phone{display:none!important}',
     '.phone{display:none;font-size:0} /* it\'s {display:block} */ @media screen{ .phone{color:red!important;padding:0} }',
     '.desktop{display:block!important}span.phone{display:block!important}#q,td[class="phone"]{display:block!important}.phone.small{display:block!important}',
@@ -179,6 +199,12 @@ describe('the hidden preview line of a newsletter in the quote', () => {
       'line breaks': `<div style="display:none">${fill('<br>')}`,
       'parts': `<div style="display:none">${fill('<div></div>')}`,
       'parts without an end': `<div style="display:none">${fill('<div>')}`,
+      'a long class name': `<div class="${fill('a ')}" style="display:none">x</div>`,
+      'the same in a huge mail': `<div class="${fill('a ', 20 * cap)}" style="display:none">x</div>`,
+      'a huge mail': `${hidden}<p>x</p>${fill('<p>text</p>', 20 * cap)}`,
+      'a huge tag': `<div ${fill('a=b ', 20 * cap)}>`,
+      'imports': css(fill('@import ', 199_000)),
+      'more imports': css(fill('@import a;', 199_000)),
       'invisible text': `<div style="display:none">${fill('&zwnj;&nbsp;')}</div>`,
     };
     for (const [name, html] of Object.entries(mails)) {
@@ -203,6 +229,8 @@ describe('compared with the reading view', () => {
     '[class="s"]{display:block!important}',
   ];
   const SHOWS_NOT = ['.s{color:red}', '.s{display:none!important}td{padding:0}', '@media screen{.x,.s p{display:block!important}}', 'a{b:c'];
+  /** Not a sheet, but it can look like the start of one. */
+  const FALSE_STARTS = ['<!-- <style>/* old -->', '<!-- <style> -->', '<!--<style>.a{}</style>-->', '<img alt="<style>/*">', "<b title='<style>'></b>", '<style>.a{color:red}/*</style\u00a0>*/</style>'];
   /** The words that show in the reading view: the HTML read by a real HTML parser. `clean`: cleaned as there (slow). */
   function shown(html: string, sheetShows: boolean, clean: boolean): Set<string> {
     const body = document.implementation.createHTMLDocument('').body;
@@ -269,7 +297,11 @@ describe('compared with the reading view', () => {
         else html += `</${pick(tags)}>`;
       }
       // (In front, or at the end where nothing after it can be taken for a part of it.)
-      if (sheet) html = chance(0.7) ? `<style>${sheet}</style>${html}` : `${html}<style>${sheet}</style>`;
+      if (sheet) {
+        const odd = chance(0.4) ? pick(FALSE_STARTS) : '';
+        const whole = `${odd}<style>${chance(0.2) ? '@import url(a.css);' : ''}${sheet}</style>`;
+        html = chance(0.5) ? whole + html : html + whole;
+      }
       const all = words(quotableText({ html, text: null }));
       const kept = words(quote(html));
       const lost = [...shown(html, sheetShows, seed % 50 === 0)].filter((w) => all.has(w) && !kept.has(w));

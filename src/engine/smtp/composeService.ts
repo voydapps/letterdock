@@ -1216,11 +1216,12 @@ export class ComposeService implements DraftsApi {
     }
   }
 
-  /** The quote has all text then, also what the sender hid. Only the kind of error and the place in our code are logged. */
+  /** The quote has all text then, also what the sender hid. Only the kind of error and its line and column are logged. */
   private readonly quoteFailed = (e: unknown): void => {
-    // (The stack begins with the message.)
-    const stack = e instanceof Error && e.stack ? e.stack.slice(e.stack.indexOf(e.message) + e.message.length) : '';
-    const at = /[\w.-]+:\d+:\d+/.exec(stack)?.[0];
+    // The stack begins with the message, which can have words of the mail. When that is not so, nothing of it is used.
+    const start = e instanceof Error ? `${e.name}: ${e.message}\n` : '';
+    const stack = e instanceof Error && e.stack?.startsWith(start) ? e.stack.slice(start.length) : '';
+    const at = /:(\d+:\d+)\)?$/m.exec(stack)?.[1];
     this.ctx.log.warn({ err: e instanceof Error ? e.name : typeof e, at }, 'could not leave the hidden text out of a quote');
   };
 

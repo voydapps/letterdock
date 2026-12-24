@@ -23,6 +23,9 @@
 - Deleting a folder no longer deletes mail in it that you have not seen, or that could not be moved out first.
 - If the server refused to move a message out of a folder while you deleted that folder or emptied Trash or Spam, the message could be deleted for good. It now stays.
 - If you took a message out of Trash or Spam, emptied the folder and then moved the message again before the server had caught up, the message could be deleted for good. It is now safe.
+- A message moved out of Trash or Spam into a folder could be deleted for good if you then deleted that folder and emptied Trash or Spam right after. It now stays.
+- A new folder with the same name as a folder you just deleted could stay closed, or was not made on the server.
+- A folder you just made could disappear until the next sync.
 - Pressing Delete twice quickly could delete a message for good instead of moving it to Trash.
 - Empty Trash no longer deletes mail that came in after you pressed it, or that you had just taken out.
 - One change that the mail server refuses for a while no longer holds up all the others.

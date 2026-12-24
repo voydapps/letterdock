@@ -158,7 +158,7 @@ shot({ name: 'search', size: [1000, 700], theme: 'light', state: async (page) =>
 // Notifications are set in two places: Settings > Notifications and "Keep running in the background" in General.
 // This picture puts a piece of each side by side in one frame (a figure, not one window).
 shot({ name: 'notifications', size: [1000, 700], theme: 'dark', build: async (cap) => {
-  const W = 720, HA = 340, HB = 250, GAP = 20; // CSS px
+  const W = 720, HA = 308, HB = 282, GAP = 20; // CSS px; each card ends between two settings
   const clip = (height) => ({ x: 232, y: 56, width: W, height });
   const a = await cap({ name: 'notifications-a', size: [1000, 700], crop: clip(HA), state: (page) => openSettings(page, 'Notifications') });
   const b = await cap({ name: 'notifications-b', size: [1000, 700], crop: clip(HB), state: (page) => openSettings(page, 'General') });
@@ -214,6 +214,10 @@ shot({ name: 'clean-up', size: [1000, 700], theme: 'light', state: async (page) 
 const FIXTURE_TEXT = {
   'Fixture Sender': 'Hollow Books',
   'fixture@example.com': 'hello@hollowbooks.example',
+  'Fixture: Table with a Status column and a long URL': 'Your monthly statement',
+  'Flaky Mailer': 'Daily Grain',
+  'Maybe Fake': 'Prize Desk',
+  'Page Only': 'City Library',
   'Fixture: plain text "Test"': 'Your order is on its way',
   'Fixture: Gmail simple compose': 'Lunch on Friday?',
   'Fixture: designed newsletter (white body, brand header)': 'Autumn issue: five things we liked',
@@ -237,6 +241,8 @@ const cleanFixtures = (page) =>
       let t = n.nodeValue;
       for (const k of keys) t = t.split(k).join(map[k]);
       t = t.replace(/Fixture: /g, '');
+      // The initials in the circles belong to the old names.
+      t = { FS: 'HB', FM: 'DG', MF: 'PD', PO: 'CL' }[t] ?? t;
       if (t !== n.nodeValue) n.nodeValue = t;
     }
   }, FIXTURE_TEXT);

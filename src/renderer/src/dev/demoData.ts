@@ -217,7 +217,7 @@ export function buildDemo(now: number, wideCard = false): Demo {
       bodyCached: true,
       ...(role === 'drafts' ? { draftSync: 'saved' as const, localOnly: false } : {}),
     });
-    bodies.set(id, { text: txt(`Hi ${fromMe ? (o.to?.[0]?.name ?? 'there').split(' ')[0] : 'Anna'},`, [snippet], fromMe ? 'Anna' : `Best,\n${(from.name ?? 'Anna').split(' ')[0]}`), ...(o.body ?? {}), attachments: o.att ?? [] });
+    bodies.set(id, { text: txt(`Hi ${fromMe ? (o.to?.[0]?.name ?? 'there').split(' ')[0] : 'Anna'},`, [snippet.replace(/^Hi Anna, (.)/, (_, c: string) => c.toUpperCase())], fromMe ? 'Anna' : `Best,\n${(from.name ?? 'Anna').split(' ')[0]}`), ...(o.body ?? {}), attachments: o.att ?? [] });
     return id;
   }
   const pdf = (filename: string, size = 184_320) => [{ filename, contentType: 'application/pdf', size }];
@@ -277,7 +277,7 @@ export function buildDemo(now: number, wideCard = false): Demo {
   add('a1', 'inbox', 120, P.pine, 'Spring menu is here: try the rosemary loaf', 'Warm rosemary loaf, lemon buns and our new honey oat bread. Baked every morning from 6 am.', { seen: false, body: { html: pinewoodHtml, text: null } });
   add('a1', 'inbox', 240, P.markets, 'Daily Confirmation 2026.10.09', 'Account 5550123: your daily confirmation is below.', { body: { html: wideStatementHtml(), text: null } });
   add('a1', 'inbox', 180, P.lib, 'Your hold is ready for pickup', 'Hello Anna, the book you reserved, The Quiet Orchard, is waiting at the front desk.', { body: { html: libraryHtml, text: null, remoteImages: true } });
-  add('a1', 'inbox', 300, P.mia, 'Photos from the lake', 'Here are the best ones from last weekend. The sunset one is my favourite!', { forwarded: true, att: [{ filename: 'lake-sunset.jpg', contentType: 'image/jpeg', size: 1_240_000 }, { filename: 'lake-group.jpg', contentType: 'image/jpeg', size: 980_000 }] });
+  add('a1', 'inbox', 300, P.mia, 'Photos from the lake', 'Here are the best ones from last weekend. The sunset one is my favorite!', { forwarded: true, att: [{ filename: 'lake-sunset.jpg', contentType: 'image/jpeg', size: 1_240_000 }, { filename: 'lake-group.jpg', contentType: 'image/jpeg', size: 980_000 }] });
   add('a2', 'inbox', 360, P.lena, 'Team lunch on Friday?', 'Shall we book the Italian place near the office? Twelve people so far.');
 
   // -- older mail from every account (12 more unread, so All inboxes shows 15) --

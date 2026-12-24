@@ -43,3 +43,28 @@ export function dateRuns<T extends Dated>(items: T[], now: number, opts: DateGro
   const out = top > 0 ? [{ label: BACK_FROM_SNOOZE, items: items.slice(0, top) }] : [];
   return [...out, ...groupRuns(items.slice(top), (m) => groupLabel(keyOf(m), now))];
 }
+
+/** As much of a row as has to show between the heading over the list and the next heading: one text line. */
+const PEEK = 20;
+
+/**
+ * The group heading that lies over the top of the scrolled list, or null. `items` are the drawn items with their
+ * place in the list, `flat` says what each one is.
+ * It is left out when the next heading is so near that it would cover all that is left of its group: it would
+ * look like a group without messages.
+ */
+export function stickyLabel(
+  items: readonly { index: number; start: number; end: number }[],
+  flat: readonly ({ type: string; label?: string } | undefined)[],
+  scrollTop: number,
+  headingH: number,
+): string | null {
+  if (scrollTop <= 0) return null;
+  const top = items.find((v) => v.end > scrollTop);
+  const f = top && flat[top.index];
+  if (!top || !f) return null;
+  if (f.type === 'header' && top.start >= scrollTop) return null;
+  const near = scrollTop + headingH + PEEK;
+  if (items.some((v) => v.start > scrollTop && v.start < near && flat[v.index]?.type === 'header')) return null;
+  return f.label ?? null;
+}

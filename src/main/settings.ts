@@ -105,27 +105,29 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
 }
 
 /**
- * A change by a window that shows the defaults, for settings that are something else. A group or a list comes whole:
- * only what differs from the defaults is what the user changed.
+ * A change by a window that showed something else than what is stored (`shown`). A group or a list comes whole: only
+ * what the window changed in it counts.
  */
-function onTopOf(real: Partial<AppSettings>, patch: Partial<AppSettings>): Partial<AppSettings> {
+function onTopOf(real: Partial<AppSettings>, patch: Partial<AppSettings>, shown: Partial<AppSettings>): Partial<AppSettings> {
   type Bag = Record<string, unknown>;
-  // (The default of every list is empty: everything in it was added.)
-  const both = (first: unknown[], second: unknown[]) => [...first, ...second.filter((v) => !first.some((f) => isDeepStrictEqual(f, v)))];
+  const has = (list: unknown[], v: unknown) => list.some((x) => isDeepStrictEqual(x, v));
+  const merge = (key: string, now: unknown, was: unknown, v: unknown): unknown => {
+    if (was === undefined || isDeepStrictEqual(was, now)) return v;
+    if (Array.isArray(v) && Array.isArray(now) && Array.isArray(was)) {
+      const kept = now.filter((x) => has(v, x) || !has(was, x));
+      // (The newest command is the first one.)
+      if (key === 'recentCommands') return [...v, ...kept.filter((x) => !has(v, x))];
+      return [...kept, ...v.filter((x) => !has(was, x) && !has(kept, x))];
+    }
+    return isDeepStrictEqual(was, v) ? now : v;
+  };
   const out: Bag = { ...patch };
   for (const [key, v] of Object.entries(patch)) {
     const now = (real as Bag)[key];
-    if (Array.isArray(v)) {
-      // (The newest command is the first one.)
-      out[key] = key === 'recentCommands' ? both(v, now as unknown[]) : both(now as unknown[], v);
-    } else if (v !== null && typeof v === 'object') {
-      const shown = (DEFAULT_SETTINGS as unknown as Bag)[key] as Bag;
-      const merged: Bag = { ...(now as Bag) };
-      for (const [k, w] of Object.entries(v)) {
-        if (Array.isArray(w)) merged[k] = both(merged[k] as unknown[], w);
-        else if (w !== shown[k]) merged[k] = w;
-      }
-      out[key] = merged;
+    const was = (shown as Bag)[key];
+    if (Array.isArray(v)) out[key] = merge(key, now, was, v);
+    else if (v !== null && typeof v === 'object' && was !== undefined) {
+      out[key] = Object.fromEntries(Object.entries(v).map(([k, w]) => [k, merge(k, (now as Bag)[k], (was as Bag)[k], w)]));
     }
   }
   return out;
@@ -275,10 +277,11 @@ export class SettingsStore {
     return structuredClone(this.file.app) as AppSettings;
   }
 
-  set(patch: Partial<AppSettings>): AppSettings {
-    const late = this.waiting; // the window that sends this shows the defaults
+  /** `shown`: what the window showed for the groups and lists in the change (see onTopOf). */
+  set({ shown, ...patch }: Partial<AppSettings> & { shown?: Partial<AppSettings> }): AppSettings {
+    const was = shown ?? (this.waiting ? DEFAULT_SETTINGS : {});
     this.ensureRead();
-    this.save({ ...this.file, app: mergeSettings({ ...this.file.app, ...(late ? onTopOf(this.file.app, patch) : patch) }) });
+    this.save({ ...this.file, app: mergeSettings({ ...this.file.app, ...onTopOf(this.file.app, patch, was) }) });
     return this.get();
   }
 

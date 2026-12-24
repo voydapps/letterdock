@@ -1177,7 +1177,7 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
     case 'settings.get':
       return delay(settings);
     case 'settings.set':
-      Object.assign(settings, r);
+      Object.assign(settings, { ...r, shown: undefined });
       LS.set('settings', settings);
       setTimeout(() => emit({ type: 'settings:changed', settings: { ...settings }, oauth: oauthNow() }), 20);
       return delay(settings);

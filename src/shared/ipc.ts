@@ -1785,7 +1785,8 @@ export interface IpcMethods {
   /** Shows a sample notification with all three buttons (Settings > Notifications). Buttons do nothing. Works even when notifications are off. */
   'notifications.test': { req: void; res: void };
   'settings.get': { req: void; res: AppSettings };
-  'settings.set': { req: Partial<AppSettings>; res: AppSettings };
+  /** `shown`: what the window showed for a group or a list in the change. If that is not what is stored, only the difference counts. */
+  'settings.set': { req: Partial<AppSettings> & { shown?: Partial<AppSettings> }; res: AppSettings };
   'images.cacheInfo': { req: void; res: { bytes: number; files: number } };
   'images.clearCache': { req: void; res: { freed: number } };
   'app.openExternal': { req: { url: string }; res: void }; // main validates http/https/mailto only

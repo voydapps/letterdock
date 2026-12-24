@@ -360,7 +360,6 @@ describe('removing an account', () => {
     const left = () => db.prepare("SELECT (SELECT count(*) FROM message WHERE account_id = ?) + (SELECT count(*) FROM message_fts)").pluck().get(accountId) as number;
     let gone = 0;
     let refused = 0;
-    let mails = 0;
     for (let from = 1; from < 40; from++) {
       if (!h.engine.ctx.accounts.get(accountId)) {
         accountId = (await h.addAccount({ smtp: { host: smtp.host, port: smtp.port, security: smtp.security } })).id;
@@ -370,7 +369,7 @@ describe('removing an account', () => {
       }
       const [file] = await call<{ tokenId: string }[]>('attachments.register', { files: [{ path: join(dir, 'a.txt'), filename: 'a.txt', contentType: '' }] });
       if ((await planned()).length === 0) await plan({ ...(await newMail('Planned')), attachmentTokens: [file!.tokenId] });
-      mails = left();
+      const mails = left();
       expect(mails).toBeGreaterThan(0);
       h.events.length = 0;
       const seen = fullFrom(from);

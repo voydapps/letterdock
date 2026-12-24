@@ -146,6 +146,16 @@ it('a change made while a window still shows the defaults keeps what the file ha
   expect(change(() => ({ theme: 'system', prefetchDays: 30 })).next).toMatchObject({ theme: 'system', prefetchDays: 30, maxBodyCacheMB: 20_000 });
 });
 
+it('a window that has the real settings changes them as it says, also a list as a whole', () => {
+  const reply = (id: string, text = 'Hi') => ({ id, name: `Name ${id}`, text, accountId: null });
+  const s = new SettingsStore(path);
+  const quickReplies = [reply('1'), reply('2'), reply('3')];
+  s.set({ quickReplies });
+  const next = [reply('3'), reply('1', 'New')];
+  expect(s.set({ quickReplies: next, shown: { quickReplies } }).quickReplies).toEqual(next);
+  expect(JSON.stringify(new SettingsStore(path).get())).not.toContain('shown');
+});
+
 it('a file that turns out to be damaged later is reported then, once', () => {
   writeFileSync(path, '{"app": {"quickReplies": [marker');
   const unlock = lock();

@@ -455,7 +455,7 @@ export const schemas: Schemas = {
 
   'notifications.test': none,
   'settings.get': none,
-  'settings.set': settingsPatch,
+  'settings.set': settingsPatch.extend({ shown: settingsPatch.optional() }),
   'images.cacheInfo': none,
   'images.clearCache': none,
   'app.openExternal': z.object({ url: str(8000) }),

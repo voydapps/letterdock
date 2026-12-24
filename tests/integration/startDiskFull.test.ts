@@ -111,6 +111,19 @@ it.each([
   expect(blocked).toBeGreaterThan(0);
 });
 
+it('a damaged planned message: the start goes on, and it is shown as failed when there is room', async () => {
+  await leftBehind('Damaged', true, 'queued', null, 0);
+  const { db } = h.engine.ctx;
+  db.prepare('DELETE FROM outbox').run();
+  db.prepare("UPDATE scheduled_send SET status = 'scheduled', outbox_id = NULL, meta_json = 'x'").run();
+  const { room: end } = fullFrom(1);
+  expect(() => h.engine.start()).not.toThrow();
+  end();
+  await h.engine.scheduled.recheck();
+  await waitFor('failed', async () => (await planned())[0]?.status === 'failed');
+  expect(smtp.mails).toHaveLength(0);
+});
+
 it('a draft that is not on the server yet: it still gets there, once', { timeout: 60_000 }, async () => {
   const inner = h.engine.compose as unknown as { schedulePush(id: string, delay: number): void };
   const { schedulePush } = inner;

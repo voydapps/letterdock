@@ -40,7 +40,8 @@ describe('a full disk', () => {
 
   it('goes away when new mail was saved again, also with little space', async () => {
     vi.useFakeTimers();
-    const n = new DiskFullNotice(() => 0);
+    let now = 0;
+    const n = new DiskFullNotice(() => now);
     const gone = vi.fn();
     n.saved(); // nothing was told: nothing happens
     expect(n.next(true)).toBe(DISK_FULL_NOTICE);
@@ -48,7 +49,11 @@ describe('a full disk', () => {
     n.saved();
     n.saved();
     expect(gone).toHaveBeenCalledTimes(1);
-    expect(n.next(true)).toBe(DISK_FULL_NOTICE); // full once more: told at once
+    // Nearly full: some mail fits and some does not. The notice must not come and go with every mail.
+    now += 9 * 60_000;
+    expect(n.next(true)).toBeNull();
+    now += 60_000;
+    expect(n.next(true)).toBe(DISK_FULL_NOTICE);
     let free = 1024;
     n.watch(async () => free, gone);
     await vi.advanceTimersByTimeAsync(5 * 60_000);

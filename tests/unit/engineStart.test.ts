@@ -7,6 +7,7 @@ import { createEngine, type Engine } from '../../src/engine/engine';
 import { openDatabase, type Db } from '../../src/engine/db/connection';
 import { AccountRepo } from '../../src/engine/db/repos/accountRepo';
 import { FolderRepo } from '../../src/engine/db/repos/folderRepo';
+import { backupNow, removedAccounts } from '../../src/engine/db/backup';
 import { nullLogger } from '../../src/engine/logger';
 import { DEFAULT_SETTINGS } from '../../src/main/settings';
 import { header, makeAccount, makeCtx } from '../helpers';
@@ -19,20 +20,21 @@ afterEach(async () => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
+const options = (dir: string, log = nullLogger()) => ({
+  dataDir: dir,
+  send: () => undefined,
+  log,
+  settings: () => DEFAULT_SETTINGS,
+  secrets: {
+    getCredential: async () => ({ kind: 'password', password: 'x' }),
+    set: async () => undefined,
+    delete: async () => undefined,
+  } as never,
+  discoverDeps: { fetchText: async () => null, resolveMx: async () => [] },
+});
+
 function boot(dir: string, db: Db = openDatabase(join(dir, 'mail.db')), log = nullLogger()): Engine {
-  const e = createEngine({
-    dataDir: dir,
-    db,
-    send: () => undefined,
-    log,
-    settings: () => DEFAULT_SETTINGS,
-    secrets: {
-      getCredential: async () => ({ kind: 'password', password: 'x' }),
-      set: async () => undefined,
-      delete: async () => undefined,
-    } as never,
-    discoverDeps: { fetchText: async () => null, resolveMx: async () => [] },
-  });
+  const e = createEngine({ ...options(dir, log), db });
   engines.push(e);
   return e;
 }
@@ -44,6 +46,18 @@ function tempDir(): string {
 }
 
 describe('engine start', () => {
+  it('(wiring) an account that is about to go is noted for the backups, and not any more when it stays', async () => {
+    const dir = tempDir();
+    const e = createEngine(options(dir)); // (it opens its own database, as in the app)
+    engines.push(e);
+    e.ctx.accounts.insert(makeAccount(), 1); // (without an account there is nothing to back up)
+    backupNow(e.ctx.db, { dataDir: dir, now: Date.now() });
+    e.ctx.onAccountRemoving!('acc-1');
+    expect(removedAccounts(dir)).toEqual(['acc-1']);
+    e.ctx.onAccountStays!('acc-1');
+    expect(removedAccounts(dir)).toEqual([]);
+  });
+
   it('recomputes the folder counts only when the marker is missing or different', async () => {
     const dir = tempDir();
     const spy = vi.spyOn(FolderRepo.prototype, 'recomputeAll');

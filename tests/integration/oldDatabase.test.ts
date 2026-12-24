@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { CleanupLogRes, ComposeDraft, RuleActivityItem, ScheduledItem } from '../../src/shared/ipc';
+import type { CleanupLogRes, ComposeDraft, FolderCounts, ListMessagesRes, RuleActivityItem, ScheduledCount, ScheduledItem, SnoozeCount, SnoozedItem } from '../../src/shared/ipc';
 import { LATEST_VERSION } from '../../src/engine/db/migrations';
 import { openMailDatabase } from '../../src/engine/db/open';
 import { nullLogger } from '../../src/engine/logger';
@@ -60,16 +60,38 @@ const subjectOf = (raw: unknown) => /Subject: (.*)\r?\n/.exec(String(raw))![1]!;
 const on = (path: string) => server!.mailbox(path).messages.map((m) => subjectOf(m.raw)).sort();
 const here = (acc: string, path: string) => h!.folderMessages(h!.folderByPath(acc, path).id).map((m) => m.subject).sort();
 
+/** What the user sees of pins, snoozes and planned mail, and every number beside a folder against the mail in it. */
+async function lists(acc: string) {
+  const { db, folders } = h!.engine.ctx;
+  const { perFolder, unifiedInboxUnread } = await call<FolderCounts>('folders.counts');
+  const count = (id: number, more = '') =>
+    db.prepare(`SELECT count(*) FROM message WHERE folder_id = ? AND flag_deleted = 0 AND snoozed_until IS NULL ${more}`).pluck().get(id) as number;
+  const mine = perFolder.filter((f) => folders.row(f.folderId)?.account_id === acc);
+  expect(mine.length).toBeGreaterThanOrEqual(4);
+  expect(mine.map((f) => [f.folderId, f.unread])).toEqual(mine.map((f) => [f.folderId, count(f.folderId, 'AND flag_seen = 0')]));
+  const inbox = h!.folderByPath(acc, 'INBOX').id;
+  expect(unifiedInboxUnread).toBe(count(inbox, 'AND flag_seen = 0'));
+  return {
+    unread: unifiedInboxUnread,
+    pinned: (await call<ListMessagesRes>('messages.list', { scope: { kind: 'folder', folderId: inbox }, cursor: null, limit: 50 })).pinned?.map((m) => m.subject),
+    snoozed: (await call<SnoozedItem[]>('snooze.list', {})).map((s) => s.header.subject),
+    snoozeCount: (await call<SnoozeCount>('snooze.count')).total,
+    planned: await call<ScheduledCount>('scheduled.count'),
+  };
+}
+const SEEN = { pinned: ['Pinned'], snoozed: ['Snoozed'], snoozeCount: 1, planned: { total: 1, scheduled: 1, held: 0 } };
+
 describe.each(['0.7.0', '0.8.0'])('the data of %s', (version) => {
   const news = version === '0.7.0' ? [] : ['News 1', 'News 2'];
 
   it('everything is there, offline', async () => {
-    const { acc, db, old } = await boot(version);
+    const { acc, db } = await boot(version);
     expect(db.pragma('user_version', { simple: true })).toBe(LATEST_VERSION);
     expect([db.pragma('integrity_check', { simple: true }), db.pragma('foreign_key_check')]).toEqual(['ok', []]);
     expect(h!.engine.actions.count(acc)).toBe(3 + news.length);
-    expect(db.prepare('SELECT subject FROM message WHERE pinned_at IS NOT NULL').pluck().all()).toEqual(['Pinned']);
-    expect(db.prepare('SELECT subject FROM message WHERE snoozed_until > ?').pluck().all(old.now)).toEqual(['Snoozed']);
+    const seen = await lists(acc);
+    expect(seen).toMatchObject(SEEN);
+    expect(seen.unread).toBe(news.length > 0 ? 3 : 5); // (the number that the old version showed: "Pinned", "Starred offline", "Question", and the news)
     expect(here(acc, 'INBOX')).toEqual(['Question', 'Starred offline', ...(news.length > 0 ? [] : ['News 1', 'News 2'])].sort());
     expect([here(acc, 'Projects'), here(acc, 'Trash')]).toEqual([['In Projects', 'Moved offline'], news]);
 
@@ -113,8 +135,9 @@ describe.each(['0.7.0', '0.8.0'])('the data of %s', (version) => {
     await h!.engine.sessions.get(acc).syncFolderById(h!.folderByPath(acc, 'INBOX').id);
     await waitFor('new mail', () => here(acc, 'INBOX').includes('After the update'));
     expect(db.prepare("SELECT id FROM message WHERE subject = 'After the update'").pluck().get()).toBeGreaterThan(old.highest);
-    expect(db.prepare('SELECT subject FROM message WHERE pinned_at IS NOT NULL OR snoozed_until IS NOT NULL ORDER BY id').pluck().all()).toEqual(['Pinned', 'Snoozed']);
-    expect(await call<ScheduledItem[]>('scheduled.list', {})).toHaveLength(1);
+    const seen = await lists(acc);
+    expect(seen).toMatchObject(SEEN);
+    expect(seen.unread).toBe(news.length > 0 ? 4 : 6); // and the new one
 
     if (news.length === 0) return;
     const [entry] = (await call<CleanupLogRes>('cleanupLog.list', {})).items;

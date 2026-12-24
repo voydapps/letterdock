@@ -502,8 +502,9 @@ describe('prefetch: mail that changes while it downloads', () => {
     await kickUntil(h, 'Second cached', () => cachedSubjects(h!).includes('Second'));
     expect(cachedSubjects(h)).toEqual(['Second']);
     await settle(300);
-    // No retry loop on the missing one.
-    expect(q(h, "SELECT body_state FROM message WHERE subject='First'")[0]!.body_state).toBe('none');
+    // No retry loop on the missing one. (On a slow PC a sync has seen by now that it is gone: then there is no row.)
+    expect(cachedSubjects(h)).toEqual(['Second']);
+    expect(q(h, "SELECT body_state FROM message WHERE subject='First'").filter((r) => r.body_state !== 'none')).toEqual([]);
   });
 
   it('a message removed on this PC during the download leaves no body or files behind', async () => {

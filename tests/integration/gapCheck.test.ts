@@ -306,12 +306,12 @@ it('a busy day on a slow server: missing mail is found although the user clicks 
   h.settings.maxWorkConnectionsPerAccount = 1;
   if (!search) throw new Error('no search');
   let asked = 0;
-  let answered = 0;
+  let askedAtAnswer = 0;
   imap!.raw.setCommandHandler('UID SEARCH', (c, parsed, data, callback) => {
     asked++;
     setTimeout(() => {
       if (!c.socket) return; // (it was closed meanwhile)
-      answered++;
+      askedAtAnswer ||= asked;
       search(c, parsed, data, callback);
     }, real(25));
   });
@@ -319,7 +319,7 @@ it('a busy day on a slow server: missing mail is found although the user clicks 
   const clicking = setInterval(() => void clicks.push(h.engine.sessions.get(acc).run('user', (c) => c.noop()).catch(() => undefined)), real(4));
   try {
     await waitFor('found again', () => subjects().includes('B'), real(600));
-    expect([asked, answered]).toEqual([2, 1]); // ended for a click once, and then it had more time
+    expect(askedAtAnswer).toBe(2); // ended for a click once, and then it had more time (the next folder asks after that)
   } finally {
     clearInterval(clicking);
   }

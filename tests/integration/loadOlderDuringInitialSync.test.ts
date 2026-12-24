@@ -17,8 +17,11 @@ afterEach(async () => {
   h = server = null;
 });
 
-/** 150 messages inside the 30-day window and 50 far outside it (only "load older" fetches them). */
-async function start(): Promise<void> {
+/**
+ * 150 messages inside the 30-day window and 50 far outside it (only "load older" fetches them). With `hold` the first sync
+ * gets its first part of them, and the rest when the answer of this function is called: so it is not over before that.
+ */
+async function start(hold = false): Promise<() => void> {
   const now = Date.now();
   const msg = (i: number, daysAgo: number) => ({
     raw: rawMessage({
@@ -34,29 +37,41 @@ async function start(): Promise<void> {
       ...Array.from({ length: RECENT }, (_, i) => msg(OLD + i, 2)),
     ],
   });
+  const fetch = server.raw.getCommandHandler('UID FETCH') as (...a: unknown[]) => void;
+  let parts = 0;
+  let held: (() => void)[] | null = hold ? [] : null;
+  server.raw.setCommandHandler('UID FETCH', ((...a: unknown[]) => {
+    const headers = JSON.stringify((a[1] as { attributes?: unknown }).attributes).includes('ENVELOPE');
+    if (held && headers && ++parts > 1) held.push(() => fetch(...a));
+    else fetch(...a);
+  }) as never);
   h = await createHarness(server, { prefetchGapMs: 0 });
+  return () => {
+    const list = held ?? [];
+    held = null;
+    for (const go of list) go();
+  };
 }
 
 describe('loadOlder during the first sync', () => {
   it('waits for the first sync, then fetches the older page; history is not marked complete early', async () => {
-    await start();
+    const goOn = await start(true);
     const a = await h!.addAccount({ syncDays: 30 });
     await waitFor('first rows', () => h!.inboxMessages(a.id).length > 0);
     const inboxId = h!.folderByRole(a.id, 'inbox').id;
     // The first sync is not over: the cursors are still missing.
     expect(h!.engine.ctx.folders.syncState(inboxId)!.oldestSyncedUid).toBeNull();
 
-    const res = (await h!.engine.handle('sync.loadOlder', { folderId: inboxId })) as {
-      fetched: number;
-      reachedStart: boolean;
-    };
+    const asked = h!.engine.handle('sync.loadOlder', { folderId: inboxId });
+    goOn();
+    const res = (await asked) as { fetched: number; reachedStart: boolean };
     expect(res).toEqual({ fetched: OLD, reachedStart: true });
     expect(h!.inboxMessages(a.id)).toHaveLength(RECENT + OLD);
     expect(h!.engine.ctx.folders.syncState(inboxId)!.historyComplete).toBe(true);
   });
 
   it('a second request for the same folder shares the running one; nothing is stored twice', async () => {
-    await start();
+    const goOn = await start(true);
     const a = await h!.addAccount({ syncDays: 30 });
     await waitFor('first rows', () => h!.inboxMessages(a.id).length > 0);
     const inboxId = h!.folderByRole(a.id, 'inbox').id;
@@ -64,6 +79,7 @@ describe('loadOlder during the first sync', () => {
       await new Promise((r) => setTimeout(r, i * 3));
       return h!.engine.handle('sync.loadOlder', { folderId: inboxId });
     });
+    setTimeout(goOn, 20); // (all four have asked)
     const results = await Promise.all(calls);
     expect(new Set(results.map((r) => JSON.stringify(r))).size).toBe(1);
     expect(h!.inboxMessages(a.id)).toHaveLength(RECENT + OLD);

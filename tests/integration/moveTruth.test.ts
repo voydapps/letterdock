@@ -155,6 +155,7 @@ describe('a folder that is deleted while moves out of it wait', () => {
     const old = folder('Zed');
     await act([idOf('Zed', 'Z')], { type: 'move', destFolderId: folder('Archive') });
     await call('folders.delete', { folderId: old });
+    reuseIds(h!);
     await call('folders.create', { accountId: acc, name: 'Fresh', parentPath: null });
     expect(folder('Fresh')).toBe(old);
     await online();
@@ -2827,5 +2828,84 @@ describe('what the server did and did not say, and what the user takes back then
     if (action.type === 'delete') expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
     else expect(flagsOn('INBOX', 'One')).toContain('\\Flagged');
     expect(h!.eventsOfType('action:failed')).toEqual([]);
+  });
+
+  it.each([['its old number is another mail now', ['New'], ['1', '1:2']], ['its number is free', [], ['1', '2']]])('a mail comes back into a folder whose rows are being checked (%s): it keeps its row, and nothing is checked twice without need', async (_what, first, questions) => {
+    await boot({ inbox: [mail('Pinned'), mail('One')] });
+    const one = idOf('INBOX', 'One');
+    await call('pin.set', { messageIds: [idOf('INBOX', 'Pinned')], pinned: true });
+    await offline();
+    const { undoToken } = await act([idOf('INBOX', 'One')], { type: 'move', destFolderId: folder('Archive') });
+    server!.resetMailbox('INBOX', [...first.map((s) => mail(s)), ...server!.mailbox('INBOX').messages.map((m) => ({ raw: String(m.raw), flags: [] }))]);
+    server!.rejectNext(['UID MOVE'], { times: 1e6, code: 'INUSE' });
+    const checking = () => h!.engine.ctx.folders.syncState(folder('INBOX'))!.uidnext === null;
+    /** The questions "which of these numbers are there?", one per round. */
+    const asked: string[] = [];
+    const search = server!.raw.getCommandHandler('UID SEARCH') as (...a: unknown[]) => void;
+    server!.raw.setCommandHandler('UID SEARCH', ((conn: unknown, c: { attributes?: unknown }, ...more: unknown[]) => {
+      const text = JSON.stringify(c.attributes);
+      if (checking() && !/SINCE|HEADER/i.test(text)) asked.push(text.match(/"(\d[\d:,]*)"/)?.[1] ?? text);
+      search(conn, c, ...more);
+    }) as never);
+    const hold = server!.holdCommands(['UID SEARCH'], checking);
+    await online();
+    await waitFor('the rows are being checked', () => hold.held() > 0);
+    await undo(undoToken);
+    hold.release();
+    await sent();
+    await sync('INBOX');
+    expect(on('Archive')).toEqual([]);
+    rowsAreTrue('INBOX');
+    expect(idOf('INBOX', 'One')).toBe(one);
+    expect(asked).toEqual(questions); // (the numbers they had before: Pinned, then One)
+  });
+
+  it.each([0, 25])('a folder that the server does not let us delete, twice: all of its mail is shown (each answer takes up to %i ms)', async (ms) => {
+    const five = ['One', 'Two', 'Three', 'Four', 'Five'];
+    await boot({ inbox: five.map((s) => mail(s)), folders: { B: [] } });
+    if (ms > 0) {
+      for (const [i, key] of ['SELECT', 'UID FETCH', 'UID SEARCH', 'UID MOVE', 'DELETE', 'LIST'].entries()) {
+        const run = server!.raw.getCommandHandler(key) as (...a: unknown[]) => void;
+        server!.raw.setCommandHandler(key, ((...a: unknown[]) => void setTimeout(() => run(...a), (ms * (i + 1)) / 6)) as never);
+      }
+    }
+    const ids = five.map((s) => idOf('INBOX', s));
+    await act(ids.slice(0, 3), { type: 'move', destFolderId: folder('B') });
+    await sent();
+    await act(ids.slice(3), { type: 'move', destFolderId: folder('B') });
+    server!.rejectNext(['DELETE'], { times: 2, text: 'No.' });
+    for (let i = 0; i < 2; i++) {
+      const b = await waitFor('the folder is here', () => h!.engine.ctx.folders.rowByPath(acc, 'B'));
+      await call('folders.delete', { folderId: b.id }).catch(() => undefined);
+      await sent();
+    }
+    await waitFor('the folder is back', () => h!.engine.ctx.folders.rowByPath(acc, 'B')?.uidnext != null);
+    await h!.engine.actions.drain();
+    for (const p of ['INBOX', 'B', 'Trash']) await sync(p);
+    expect([...on('INBOX'), ...on('B'), ...on('Trash')].sort()).toEqual([...five].sort());
+    expect([here('INBOX'), here('B'), here('Trash')]).toEqual([on('INBOX'), on('B'), on('Trash')]);
+  });
+
+  it('a folder is deleted while it is read for the first time, and the server refuses: all of its mail is shown again', async () => {
+    const five = ['One', 'Two', 'Three', 'Four', 'Five'];
+    await boot({ inbox: [] });
+    // (The newest folder: in older versions the next one got its number, and the end of the first reading counted for it.)
+    await server!.withClient((c) => c.mailboxCreate('B'));
+    for (const s of five) server!.deliver('B', mail(s));
+    await h!.engine.sessions.get(acc).discoverFolders();
+    const old = folder('B');
+    const hold = server!.holdCommands(['UID FETCH'], (c) => !JSON.stringify(c.attributes).includes('ENVELOPE'));
+    void sync('B').catch(() => undefined);
+    await waitFor('the mail is listed, and the beginnings of the texts are read', () => hold.held() > 0 && here('B').length === 5);
+    server!.rejectNext(['DELETE'], { times: 1, text: 'No.' });
+    void call('folders.delete', { folderId: old }).catch(() => undefined);
+    await waitFor('refused', () => conflicts().length === 1);
+    await waitFor('the folder is back', () => h!.engine.ctx.folders.rowByPath(acc, 'B') !== null);
+    hold.release();
+    await waitFor('read', () => h!.engine.ctx.folders.rowByPath(acc, 'B')!.uidnext !== null);
+    await h!.engine.actions.drain();
+    await sync('B');
+    expect(on('B')).toHaveLength(5);
+    await waitFor('all of it is shown', () => here('B').length === 5);
   });
 });

@@ -230,6 +230,15 @@ async function checkRows(
   }
   stillConnected(client);
 
+  // A row that came meanwhile (a move was taken back) has the old number of its mail, and another mail goes there now?
+  // Then the next round looks at both of them.
+  const mine = new Set(rows.map((r) => r.id));
+  const inTheWay = [...moves.map((m) => ({ row: m.row, uid: m.to.header.uid })), ...blind].some(({ row, uid }) => {
+    const id = ctx.messages.idAt(folder.id, uid);
+    return id !== null && !mine.has(id) && rowKey(ctx.messages.row(id)!) !== rowKey(row);
+  });
+  if (inTheWay) return { updated: [], removed: [], sure: before, others: [] };
+
   // 2. Change, all or nothing. (The app was in use meanwhile: a row that is another one now is left alone.)
   const others = lost.map((r) => at.get(r.uid)?.fetched).filter((m): m is FetchedLike => m !== undefined && !kept.has(m.uid));
   const res: RowCheck = { updated: [], removed: [], sure: new Map([...kept].map(([uid, r]) => [uid, r.id])), others };

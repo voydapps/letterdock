@@ -1766,7 +1766,8 @@ export class ComposeService implements DraftsApi {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
     const meta = parseColumn(outboxMeta, row.meta_json);
-    const res = this.toDraft(meta, () => ({ after: this.dropRow(row), draftId: this.draftOf(row, meta) }));
+    const res = this.toDraft(meta, () => ({ dropped: this.dropRow(row), ...this.draftOf(row, meta) }));
+    res.dropped();
     res.after();
     this.checks.delete(id);
     this.sendAnyway.delete(id);
@@ -1775,10 +1776,11 @@ export class ComposeService implements DraftsApi {
   }
 
   /** The draft of a message that is taken out of the Outbox. */
-  private draftOf(row: OutboxRow, meta: OutboxMeta | null): string | null {
+  private draftOf(row: OutboxRow, meta: OutboxMeta | null): { draftId: string | null; after: () => void } {
     const scheduledId = meta?.scheduledId ?? parseColumn(outboxLink, row.meta_json)?.scheduledId;
     // A scheduled message that was cancelled on its way: the schedule is over, it is a draft again.
-    let draftId = scheduledId === undefined ? null : (this.ctx.scheduler?.onOutboxCancelled(scheduledId) ?? null);
+    const plan = scheduledId === undefined ? undefined : this.ctx.scheduler?.onOutboxCancelled(scheduledId);
+    let draftId = plan?.draftId ?? null;
     if (!draftId && meta) {
       // A scheduled message that failed has no draft any more: make one, or its text would be lost.
       const d = this.repo.draft(meta.req.draftId);
@@ -1795,7 +1797,7 @@ export class ComposeService implements DraftsApi {
     // It may have been sent: what the user writes now is another message.
     const again = draftId === null || row.maybe_sent !== 1 ? null : this.repo.draft(draftId);
     if (again && again.message_id === meta?.messageId) this.rekeyDraft(again);
-    return draftId;
+    return { draftId, after: plan?.after ?? (() => undefined) };
   }
 
   private requireOutbox(id: number): OutboxRow {

@@ -144,9 +144,10 @@ export class ScheduledService implements SchedulerApi {
     }
   }
 
-  onOutboxCancelled(scheduledId: number): string | null {
+  /** Runs in the transaction of the Outbox. `after`: to do when that is committed. */
+  onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void } {
     const r = this.repo.get(scheduledId);
-    if (!r) return null;
+    if (!r) return { draftId: null, after: () => undefined };
     let draftId: string | null = null;
     try {
       const meta = metaOf(r);
@@ -155,8 +156,7 @@ export class ScheduledService implements SchedulerApi {
       if (isDiskFull(e)) throw e; // nothing is cancelled then
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not restore a cancelled scheduled message');
     }
-    this.finish(r.id);
-    return draftId;
+    return { draftId, after: this.finishInDb(r) };
   }
 
   /** An account is going away: its scheduled messages and their files go with it. */
@@ -404,11 +404,17 @@ export class ScheduledService implements SchedulerApi {
   /** The message has left (or failed for good): forget the plan and its file. */
   private finish(id: number): void {
     const r = this.repo.get(id);
-    if (!r) return;
-    this.active.delete(id);
-    this.repo.delete(id);
-    void rm(r.raw_path, { force: true }).catch(() => undefined);
-    this.changed();
+    if (r) this.finishInDb(r)();
+  }
+
+  /** The database part of `finish`. The caller runs what it returns when that is committed. */
+  private finishInDb(r: ScheduledRow): () => void {
+    this.repo.delete(r.id);
+    return () => {
+      this.active.delete(r.id);
+      void rm(r.raw_path, { force: true }).catch(() => undefined);
+      this.changed();
+    };
   }
 
   /** Unreadable data: the message stays in the list as failed, and the others go on. */

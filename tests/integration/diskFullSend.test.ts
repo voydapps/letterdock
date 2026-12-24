@@ -73,11 +73,19 @@ function fullFrom(from: number): { count: number } {
 function commitFails(): void {
   const { db } = h.engine.ctx;
   const transaction = db.transaction;
-  db.transaction = ((fn: (...a: unknown[]) => unknown) =>
-    transaction.call(db, (...a: unknown[]) => {
-      fn(...a);
-      throw full();
-    })) as typeof db.transaction;
+  db.transaction = ((fn: (...a: unknown[]) => unknown) => {
+    let outer = false; // (the COMMIT comes at the end of the outermost one)
+    const run = transaction.call(db, (...a: unknown[]) => {
+      const last = outer;
+      const res = fn(...a);
+      if (last) throw full();
+      return res;
+    });
+    return (...a: unknown[]) => {
+      outer = !db.inTransaction;
+      return run(...a);
+    };
+  }) as unknown as typeof db.transaction;
   back = () => void (db.transaction = transaction);
 }
 
@@ -154,6 +162,35 @@ describe('Send later', () => {
       await waitFor('gone', () => onServer() === 0);
     }
     expect(steps).toBeGreaterThan(2);
+  });
+
+  it.each(['planned', 'queued in the Outbox'])('"Cancel send" of a message that is %s, when nothing can be committed: nothing is lost, and it is sent once', async (where) => {
+    const mail = await newMail('Commit');
+    const item = await plan(mail);
+    const outbox = () => call<OutboxItem[]>('outbox.list');
+    if (where !== 'planned') {
+      h.engine.ctx.sendRetryDelaysMs = [60_000];
+      smtp.failNextData(1, 451);
+      await call('scheduled.sendNow', { id: item.id });
+      await waitFor('waits for the next try', async () => (await outbox())[0]?.state === 'queued' && (await outbox())[0]!.lastError !== null);
+      await h.engine.compose.drain();
+      expect(h.engine.ctx.db.prepare('SELECT status FROM scheduled_send').pluck().get()).toBe('sending');
+    }
+    const kept = () => files('scheduled');
+    const [file] = await kept();
+    commitFails();
+    const cancel = where === 'planned' ? call('scheduled.cancel', { id: item.id }) : call('outbox.cancel', { outboxId: (await outbox())[0]!.id });
+    await expect(cancel).rejects.toMatchObject({ appError: { message: DISK_FULL_TEXT } });
+    room();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(await kept()).toEqual([file]);
+    expect((h.engine.scheduled as unknown as { active: Set<number> }).active.has(item.id)).toBe(where !== 'planned');
+    if (where === 'planned') await call('scheduled.sendNow', { id: item.id });
+    else await call('outbox.retry', { outboxId: (await outbox())[0]!.id });
+    await waitFor('sent', () => smtp.mails.length === 1);
+    await waitFor('done', async () => (await planned()).length === 0 && (await outbox()).length === 0);
+    await waitFor('no file', async () => (await kept()).length === 0);
+    expect(smtp.mails).toHaveLength(1);
   });
 
   it.each(['Send', 'Send later'])('%s when nothing can be committed: no row and no file, and the draft and its copy stay', async (what) => {

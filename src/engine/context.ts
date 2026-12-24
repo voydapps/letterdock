@@ -240,7 +240,7 @@ export interface SchedulerApi {
    * The user cancelled a scheduled message's Outbox row ("Undo send" / remove): the schedule is over,
    * the message becomes a normal draft again. Returns that draft's id.
    */
-  onOutboxCancelled(scheduledId: number): string | null;
+  onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void };
   /** Look for messages that are due now (an account came online, the network came back, the PC woke up). */
   recheck(): Promise<void>;
   /** The account is being removed: delete its scheduled messages' files. */

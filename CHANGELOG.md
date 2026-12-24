@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 - 2026-12-26
+## 0.9.0 - 2026-12-24
 <!-- hero: A clearer list, text in messages as big as you like, and fewer waits. -->
 ### New
 - You can make the text in messages bigger or smaller, in Settings, Reading.

@@ -217,6 +217,7 @@ const FIXTURE_TEXT = {
   'Fixture: Table with a Status column and a long URL': 'Your monthly statement',
   'Flaky Mailer': 'Daily Grain',
   'Maybe Fake': 'Prize Desk',
+  'Page Only': 'City Library',
   'Fixture: plain text "Test"': 'Your order is on its way',
   'Fixture: Gmail simple compose': 'Lunch on Friday?',
   'Fixture: designed newsletter (white body, brand header)': 'Autumn issue: five things we liked',
@@ -241,7 +242,7 @@ const cleanFixtures = (page) =>
       for (const k of keys) t = t.split(k).join(map[k]);
       t = t.replace(/Fixture: /g, '');
       // The initials in the circles belong to the old names.
-      t = { FS: 'HB', FM: 'DG', MF: 'PD' }[t] ?? t;
+      t = { FS: 'HB', FM: 'DG', MF: 'PD', PO: 'CL' }[t] ?? t;
       if (t !== n.nodeValue) n.nodeValue = t;
     }
   }, FIXTURE_TEXT);

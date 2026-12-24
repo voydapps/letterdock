@@ -109,6 +109,19 @@ export class FolderService {
     await this.actions.flushAll(accountId);
   }
 
+  /** After the changes of folders that were asked for before this one, and after the batch that is being sent. */
+  private async inTurn<T>(accountId: string, act: () => T): Promise<T> {
+    const { turns } = this.actions;
+    const turn = turns.take([accountId], { folders: true });
+    try {
+      await turns.before(turn, { folders: true });
+      await this.actions.settleRunning(accountId);
+      return act();
+    } finally {
+      turn.end();
+    }
+  }
+
   async create(req: CreateFolderReq): Promise<Folder> {
     this.sessions.get(req.accountId); // unknown account -> error
     const parent = req.parentPath
@@ -118,8 +131,7 @@ export class FolderService {
       throw new AppException('NOT_FOUND', 'The parent folder was not found.');
     const delimiter = parent?.delimiter ?? this.delimiterFor(req.accountId);
     const leaf = validateFolderName(req.name, delimiter);
-    await this.actions.settleRunning(req.accountId);
-    const row = this.actions.folderOps.createLocal(req.accountId, parent, leaf);
+    const row = await this.inTurn(req.accountId, () => this.actions.folderOps.createLocal(req.accountId, parent, leaf));
     await this.settle(req.accountId);
     const err = this.actions.folderOps.takeError(row.id);
     if (err) throw new AppException(err.code, err.message, { retryable: false });
@@ -138,16 +150,19 @@ export class FolderService {
       );
     }
     const leaf = validateFolderName(req.newName, row.delimiter);
-    await this.actions.settleRunning(row.account_id);
-    const fresh = this.ctx.folders.row(req.folderId);
-    if (!fresh) throw new AppException('NOT_FOUND', 'Folder not found.');
-    const newPath = joinPath(parentOf(fresh.path, fresh.delimiter), fresh.delimiter, leaf);
-    if (newPath === fresh.path) return this.ctx.folders.get(fresh.id)!;
-    // (Also when only folders in it are left.)
-    if (this.actions.folderOps.takenHere(fresh.account_id, newPath, fresh.delimiter)) {
-      throw new AppException('INVALID_INPUT', 'A folder with this name already exists.');
-    }
-    this.actions.folderOps.renameLocal(fresh, newPath);
+    const changed = await this.inTurn(row.account_id, () => {
+      const fresh = this.ctx.folders.row(req.folderId);
+      if (!fresh) throw new AppException('NOT_FOUND', 'Folder not found.');
+      const newPath = joinPath(parentOf(fresh.path, fresh.delimiter), fresh.delimiter, leaf);
+      if (newPath === fresh.path) return false;
+      // (Also when only folders in it are left.)
+      if (this.actions.folderOps.takenHere(fresh.account_id, newPath, fresh.delimiter)) {
+        throw new AppException('INVALID_INPUT', 'A folder with this name already exists.');
+      }
+      this.actions.folderOps.renameLocal(fresh, newPath);
+      return true;
+    });
+    if (!changed) return this.ctx.folders.get(req.folderId)!;
     await this.settle(row.account_id);
     const err = this.actions.folderOps.takeError(row.id);
     if (err) throw new AppException(err.code, err.message, { retryable: false });
@@ -165,10 +180,20 @@ export class FolderService {
         'Special folders such as Inbox or Sent cannot be deleted.',
       );
     }
-    await this.actions.settleRunning(row.account_id);
-    const fresh = this.ctx.folders.row(req.folderId);
-    if (!fresh) return;
-    const key = this.actions.folderOps.deleteLocal(fresh);
+    const inIt = (path: string): boolean => {
+      const f = this.ctx.folders.row(req.folderId);
+      return f !== null && (path === f.path || (f.delimiter !== null && path.startsWith(f.path + f.delimiter)));
+    };
+    const key = await this.actions.destroy(row, (f) => inIt(f.path), ({ back, came }) => {
+      const fresh = this.ctx.folders.row(req.folderId);
+      if (!fresh) return undefined;
+      // The user had moved that mail out. It is shown in the folder again: he can look, and delete the folder then.
+      if (back.size > 0) throw this.actions.folderOps.cannotLeave();
+      // (Not what is on its way into it: that goes back to where it was.)
+      if (came.some((id) => this.ctx.messages.row(id)!.uid > 0)) throw this.actions.folderOps.holdsNew();
+      return this.actions.folderOps.deleteLocal(fresh);
+    });
+    if (key === undefined) return;
     await this.settle(row.account_id);
     const err = key === null ? undefined : this.actions.folderOps.takeError(key);
     if (err) throw new AppException(err.code, err.message, { retryable: false });

@@ -1460,9 +1460,10 @@ export class AccountSession {
   // ---------- folders ----------
 
   async discoverFolders(): Promise<void> {
-    // A folder change from the queue may finish while we read the list: then read it again.
-    let entries: Awaited<ReturnType<ImapFlow['list']>> = [];
-    for (let i = 0; i < 3; i++) {
+    // A folder change from the queue may finish while we read the list: then read it again. An old list is never used
+    // (a folder that was just made would go away here). Every new round needs a change that finished, so this ends.
+    let entries: Awaited<ReturnType<ImapFlow['list']>>;
+    for (;;) {
       const gen = this.ctx.pendingOps?.folderGen?.(this.account.id) ?? 0;
       const got = await this.run('user', async (c) => ({
         entries: await c.list(),

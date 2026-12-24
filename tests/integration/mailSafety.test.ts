@@ -119,23 +119,62 @@ describe('another server needs the password again', () => {
     await waitFor('online again', () => h!.engine.sessions.statuses()[0]?.state === 'online');
   });
 
-  /** An update to new servers that stands still while the new password is being saved. */
-  async function inTheWindow(o: { fail?: 'password' | 'account' }) {
+  /**
+   * An update to new servers that stands still while the new password is being saved. `underWay`: what other
+   * connections of the account do at the moment when the change begins. They wait for the answer to their login, or
+   * for the saved password (it comes when the new one is stored already).
+   */
+  async function inTheWindow(o: { fail?: 'password' | 'account'; underWay?: 'login' | 'password' }) {
     server = await startFakeImap({ inbox: [{ raw: rawMessage({ subject: 'One' }) }] });
     smtp = await startFakeSmtp();
     h = await createHarness(server, { smtp });
     const a = await h.addAccount();
     await waitFor('online', () => h!.engine.sessions.statuses()[0]?.state === 'online');
-    // Every login from now on: which server got which password.
+    // Every login since the change began: which server got which password. (A slow PC may still open a work
+    // connection before that, with the old pair: that is right, and it is in `before`.)
     const OLD = 'the old password';
-    h.secrets.set(a.id, OLD);
     const ctx = h.engine.ctx;
     const pairs: string[] = [];
+    const before: string[] = [];
+    let began = false;
     const read = ctx.signInGate.read.bind(ctx.signInGate);
     ctx.signInGate.read = async (id, force) => {
       const r = await read(id, force);
       pairs.push(`${r.account.imap.host}|${(r.cred as { password: string }).password}`);
       return r;
+    };
+    const change = ctx.signInGate.change.bind(ctx.signInGate);
+    let held: ReturnType<FakeImapServer['holdCommands']> | null = null;
+    ctx.signInGate.change = async (id, fn) => {
+      // (Not sooner: the server refuses this one, and an account that was refused starts no other login.)
+      h!.secrets.set(a.id, OLD);
+      if (o.underWay) await signInSomewhere(o.underWay);
+      return change(id, () => {
+        began = true;
+        before.push(...pairs.splice(0));
+        return fn();
+      });
+    };
+    const signInSomewhere = async (what: 'login' | 'password') => {
+      let asked = 0;
+      if (what === 'login') held = server!.holdCommands(['LOGIN', 'AUTHENTICATE PLAIN']);
+      else {
+        const get = ctx.secrets.getCredential;
+        ctx.secrets.getCredential = async (id, force) => {
+          if (!began) {
+            asked++;
+            await waitFor('in the window', () => inside);
+          }
+          return get(id, force);
+        };
+      }
+      // More work at once than there are connections.
+      h!.settings.maxWorkConnectionsPerAccount = 4;
+      for (let i = 0; i < 4; i++) {
+        const job = h!.engine.sessions.get(a.id).run('user', () => new Promise((r) => setTimeout(r, 100)));
+        job.catch(() => undefined);
+      }
+      await waitFor('a login under way', () => (held ? held.held() > 0 : asked > 0));
     };
     const set = ctx.secrets.set;
     let go!: () => void;
@@ -159,6 +198,8 @@ describe('another server needs the password again', () => {
     const done = call<Account>('accounts.update', { accountId: a.id, patch, password: TEST_PASSWORD });
     done.catch(() => undefined);
     await waitFor('in the window', () => inside);
+    // What was under way is ended, not only forgotten.
+    await waitFor('the old connections are closed', () => server!.connectionCount() === 0);
     const logins = server.loginCount();
     await call('system.networkChanged', { online: true });
     await call('sync.account', { accountId: a.id });
@@ -168,20 +209,33 @@ describe('another server needs the password again', () => {
     await call('system.networkChanged', { online: true });
     await new Promise((r) => setTimeout(r, 200));
     expect(server.loginCount()).toBe(logins);
+    expect(server.connectionCount()).toBe(0);
     expect(pairs).toEqual([]);
+    expect(before.filter((p) => !p.startsWith(`${a.imap.host}|`))).toEqual([]);
+    if (o.underWay === 'login') expect(before).toContain(`${a.imap.host}|${OLD}`);
+    (held as { release(): void } | null)?.release();
     go();
     return { a, done, pairs, OLD, h };
   }
 
-  it('an online event or Retry while the servers change never mixes passwords and servers', async () => {
-    const w = await inTheWindow({});
+  it.each([
+    ['', undefined],
+    [', also with a login under way', 'login'],
+    [', also when a login waits for the saved password', 'password'],
+  ] as const)('an online event or Retry while the servers change never mixes passwords and servers%s', async (_, underWay) => {
+    const w = await inTheWindow({ underWay });
     await w.done;
     await waitFor('online again', () => h!.engine.sessions.statuses()[0]?.state === 'online');
     expect(new Set(w.pairs)).toEqual(new Set([`localhost|${TEST_PASSWORD}`]));
   });
 
-  it.each(['password', 'account'] as const)('a failed change (%s) goes on with the old pair', async (fail) => {
-    const w = await inTheWindow({ fail });
+  it.each([
+    ['password', undefined],
+    ['account', undefined],
+    ['account', 'login'],
+    ['account', 'password'],
+  ] as const)('a failed change (%s) goes on with the old pair (under way: %s)', async (fail, underWay) => {
+    const w = await inTheWindow({ fail, underWay });
     await expect(w.done).rejects.toThrow();
     await waitFor('signs in again', () => w.pairs.length > 0);
     await new Promise((r) => setTimeout(r, 100));

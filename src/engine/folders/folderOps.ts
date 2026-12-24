@@ -158,6 +158,32 @@ export class FolderOps {
     return this.prefixFor(accountId);
   }
 
+  /**
+   * A mail is back in this folder on the server, and it has no row here yet. An Empty that waits could not tell it from
+   * old mail that was never downloaded: it deletes only what it hid.
+   */
+  emptyOnlyHidden(accountId: string, folderId: FolderId): void {
+    for (const o of this.queue.folderOps(accountId)) {
+      if (o.kind !== 'folderEmpty' || o.p.folderId !== folderId || o.p.next == null) continue;
+      o.p = { ...o.p, next: null };
+      this.queue.persistPayload(o);
+    }
+  }
+
+  /** There is mail that the user cannot know. */
+  holdsNew(): AppException {
+    return new AppException(
+      NOT_EMPTY.code,
+      'The folder was not deleted, because it holds mail that you have not seen here yet. Open it to look, then try again. If you see no new mail there, delete it on the website of your mail provider.',
+      { details: NOT_EMPTY.details },
+    );
+  }
+
+  /** A mail could not be moved out of the folder: deleting it would delete that mail for good. */
+  cannotLeave(): AppException {
+    return new AppException(NOT_EMPTY.code, 'The folder was not deleted, because a message in it could not be moved out.', { details: NOT_EMPTY.details });
+  }
+
   private changed(accountId: string): void {
     this.ctx.hub.emit({ type: 'folders:changed', accountId });
     this.ctx.hub.touchCounts();
@@ -339,20 +365,26 @@ export class FolderOps {
    * Empty (Trash / Junk): hide every row at once (a sync must not bring them back) and queue one op
    * that deletes the folder content on the server. Moves into the folder that are still waiting
    * stay in the queue before the op, so they are sent first and then deleted with the rest.
+   * `keep`: the user had moved these out, and the server did not take them, or they came here after he said "empty".
+   * They stay, and they are shown.
    */
-  emptyLocal(row: FolderRow): number {
+  emptyLocal(row: FolderRow, keep: ReadonlySet<MessageId>): number {
     const accountId = row.account_id;
     this.errors.delete(String(row.id));
-    const all = this.ctx.messages.idsForFolder(row.id);
-    const visible = this.ctx.messages.list({
+    const inside = this.ctx.messages.idsForFolder(row.id);
+    const all = inside.filter((id) => !keep.has(id));
+    const total = this.ctx.messages.list({
       scope: { kind: 'folder', folderId: row.id },
       cursor: null,
       limit: 1,
     }).total ?? 0;
+    const visible = Math.max(0, total - (inside.length - all.length));
     this.ctx.db.transaction(() => {
       this.ctx.messages.setFlagColumn(all, 'flag_deleted', true);
       const { uidvalidity: uv, uidnext: next } = this.ctx.folders.syncState(row.id)!;
-      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next });
+      // (Is one of them not here yet, only on the server? Then only what was hidden is deleted.)
+      const known = [...keep].every((id) => this.ctx.messages.row(id)?.folder_id === row.id);
+      this.queue.addRaw(accountId, 'folderEmpty', { folderId: row.id, ids: all, uv, next: known ? next : null });
     })();
     this.ctx.folders.recomputeCounts(row.id);
     this.ctx.hub.changed({ folderIds: [row.id], removed: all });
@@ -369,7 +401,11 @@ export class FolderOps {
     for (const o of ops) {
       switch (o.kind) {
         case 'folderCreate': {
-          if (out.some((l) => l.path === o.p.path)) break;
+          const there = out.find((l) => l.path === o.p.path);
+          if (there) {
+            there.selectable = true; // (only a name above other folders up to now: this makes it a real folder again)
+            break;
+          }
           const row = this.ctx.folders.row(o.p.folderId);
           const delimiter = row?.delimiter ?? this.delimiterFor(accountId);
           out.push({
@@ -703,7 +739,7 @@ export class FolderOps {
       this.sessions.get(accountId).run('user', async (c) => {
         const at = (await c.list()).find((e) => e.path === path);
         if (!at) return; // already gone
-        if (keep) throw no(NOT_EMPTY, 'The folder was not deleted, because a message in it could not be moved out.');
+        if (keep) throw this.cannotLeave();
         if (!at.flags.has('\\Noselect') && !at.flags.has('\\NonExistent')) {
           const { exists, uidValidity, uidNext } = await c.mailboxOpen(path, { readOnly: true });
           if (exists > 0) {
@@ -721,7 +757,7 @@ export class FolderOps {
               );
             }
             if (!seen || !here || Number(uidValidity) !== seen.uv || (await this.holdsUnseen(c, { ...seen, here }, uidNext))) {
-              throw no(NOT_EMPTY, 'The folder was not deleted, because it holds mail that you have not seen here yet. Open it to look, then try again. If you see no new mail there, delete it on the website of your mail provider.');
+              throw this.holdsNew();
             }
           }
           await c.mailboxClose();
@@ -787,8 +823,16 @@ export class FolderOps {
         const hidden = new Set(this.stillHidden(row.id, op.p.ids).map((id) => this.ctx.messages.row(id)!.uid));
         // Neither does mail go that is shown here: the user took it out before, and the server refused that move.
         const shown = new Set(this.ctx.messages.serverRows(row.id).filter((r) => r.flag_deleted === 0).map((r) => r.uid));
+        // Nor mail that he took out, and the server has it here until that move runs. Its number is not known: then
+        // nobody can tell it from old mail, and only what was hidden goes.
+        let known = next != null;
+        for (const { p } of this.queue.moveOps()) {
+          if (p.srcPath !== undefined || p.srcFolderId !== row.id) continue;
+          if (p.origUid === null || p.srcUv !== Number(mb.uidValidity)) known = false;
+          else shown.add(p.origUid);
+        }
         // Mail that this PC does not have goes too when it was there then. (An older version did not write down `next`.)
-        const uids = (all || []).filter((u) => hidden.has(u) || (next != null && u < next && !shown.has(u)));
+        const uids = (all || []).filter((u) => hidden.has(u) || (known && u < next! && !shown.has(u)));
         for (const part of chunk(uids, 5000)) this.host.requireOk(c, await c.messageDelete(toSequenceSet(part), { uid: true }), 'delete');
         return true;
       }),

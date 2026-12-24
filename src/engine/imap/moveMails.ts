@@ -93,6 +93,22 @@ export function refusal(c: ImapFlow, what: string, f: CommandFailure | undefined
 export const notToldError = (what: string): AppError =>
   new AppException('SERVER_REJECTED', `The ${what} was not done, because Letterdock could not tell for sure which message on the server it is.`, { retryable: false }).appError;
 
+/** The source folder was built anew while we looked in the target: the numbers are of other mail now. Begin again. */
+class Renumbered extends Error {}
+/** After so many times it is not a rebuilt folder, but a server that gives new numbers at every open. */
+const MAX_RENUMBERED = 3;
+
+/** Runs `moveMails` again, at once and on the same connection, as long as the source folder gets new numbers. */
+export async function whenRenumbered<R>(move: (again: number) => Promise<R>): Promise<R> {
+  for (let again = 0; ; again++) {
+    try {
+      return await move(again);
+    } catch (e) {
+      if (!(e instanceof Renumbered)) throw e;
+    }
+  }
+}
+
 /** SEARCH; no answer is an error, never "nothing found". */
 async function search(c: ImapFlow, q: Parameters<ImapFlow['search']>[0]): Promise<number[]> {
   clearCommandFailure(c);
@@ -335,6 +351,8 @@ export async function locate<T extends MailId & { uid: number | null }>(
 /**
  * Move mails from one folder to another and say for each one what happened. `beforeSend` is called with the
  * numbers of the target right before a command goes out that can move `items`; it must be stored safely then.
+ * Call it in `whenRenumbered`. `again`: how often it had to begin again. After MAX_RENUMBERED times what is left stays
+ * where it is.
  */
 export async function moveMails<T extends MoveItem>(
   c: ImapFlow,
@@ -345,6 +363,7 @@ export async function moveMails<T extends MoveItem>(
     items: readonly T[];
     what: string;
     log?: Logger;
+    again: number;
     beforeSend(mark: Mark, items: readonly T[]): void;
   },
 ): Promise<MoveResult<T>> {
@@ -378,7 +397,7 @@ export async function moveMails<T extends MoveItem>(
         res.of.set(i, { is: 'moved', uid: hit.uid, was: at.get(i)! });
       }
     }
-    if (src) await openBox(c, o.from);
+    if (src && !(await backToSource(twice, (i) => found.hits.get(i)!.uid))) return res;
     // A flag that was set since the copy was made is only on the first one: that one stays, and so does the copy.
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
@@ -443,6 +462,23 @@ export async function moveMails<T extends MoveItem>(
     return res;
   }
 
+  /**
+   * After a look in the target, when there is still something to do in the source. The numbers in `at` must still be of
+   * the same mail: else begin again. False: that did not help, and everything has its result. `copied`: these are in
+   * the target, and are to be deleted here.
+   */
+  async function backToSource(copied: readonly T[] = [], copyOf: (i: T) => number | null = () => null): Promise<boolean> {
+    if (copied.length + open().length === 0) return true;
+    const box = await openBox(c, o.from);
+    // (Object.is: a server that gives no UIDVALIDITY.)
+    if (box && Object.is(Number(box.uidValidity), here.uv)) return true;
+    if (o.again < MAX_RENUMBERED) throw new Renumbered();
+    const error = notToldError(o.what);
+    for (const i of open()) res.of.set(i, { is: 'home', uid: null, why: 'refused', notSure: true, error });
+    for (const i of copied) res.of.set(i, { is: 'home', uid: null, why: 'refused', error, copied: { uid: copyOf(i) } });
+    return false;
+  }
+
   /** Mail in the source folder that must stay there because it is flagged on the server. */
   async function flaggedOf(items: readonly T[]): Promise<Set<T>> {
     const hold = items.filter((i) => i.holdFlagged);
@@ -469,7 +505,7 @@ export async function moveMails<T extends MoveItem>(
       const was = at.get(i)!;
       res.of.set(i, uid !== undefined ? { is: 'moved', uid, was } : ours || maybe.has(i) ? { is: 'moved', uid: null, was } : { is: 'gone' });
     }
-    await openBox(c, o.from);
+    await backToSource();
   }
 
   /**

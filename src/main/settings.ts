@@ -1,10 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { AppSettings, OAuthSettings, OAuthSettingsUpdate, QuickReply } from '../shared/ipc';
 import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REPLY_TEXT_MAX } from '../shared/ipc';
 import { AppException } from '../shared/errors';
 import { BUILT_IN_MICROSOFT_CLIENT_ID } from './buildConfig';
 import { isValidTenant } from './oauth/microsoft';
+import { isLocked, isMissing, putAside, readPatiently, replaceFile } from './safeFile';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   notifications: { enabled: true, mutedAccountIds: [], showPreview: true, sound: true },
@@ -104,61 +103,67 @@ export function mergeSettings(stored: Partial<AppSettings> | undefined): AppSett
   return out;
 }
 
-/** A virus scanner or a backup program can hold the file for a moment. */
-function readPatiently(path: string): string {
-  for (let i = 0; ; i++) {
-    try {
-      return readFileSync(path, 'utf8');
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code ?? '';
-      if (i >= 5 || !['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw e;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
-    }
-  }
-}
-
 /** Non-secret settings in settings.json. */
 export class SettingsStore {
-  private file: StoredFile;
+  private file: StoredFile = { app: mergeSettings(undefined), oauth: { microsoft: { ...DEFAULT_OAUTH } } };
   /** Why settings.json could not be read at the start (the defaults are used then). For the log. */
   readonly loadError: string | null = null;
+  /** The file was damaged, so the defaults are used from now on. (A file that is only locked is read again.) */
+  readonly wasReset: boolean = false;
 
-  /** An unreadable settings file must be put aside before a new one is written. */
-  private setAside = false;
+  /** The file is there but was not read (locked): read it before a new one is written. */
+  private unread = true;
 
   constructor(private readonly path: string) {
+    try {
+      this.read();
+    } catch (e) {
+      this.loadError = String((e as Error)?.message ?? e);
+      this.wasReset = !isLocked(e);
+      // Damaged content will not get better, and it may hold what the user typed (quick replies!): keep it.
+      if (e instanceof SyntaxError) {
+        try {
+          this.startNew();
+        } catch {
+          /* the next change tries again */
+        }
+      }
+    }
+  }
+
+  private read(): void {
     let raw: Partial<StoredFile> = {};
     try {
-      const v = JSON.parse(readPatiently(path)) as unknown;
+      const v = JSON.parse(readPatiently(this.path).toString('utf8')) as unknown;
       if (!v || typeof v !== 'object' || Array.isArray(v)) throw new SyntaxError('The file does not hold settings.');
       raw = v as Partial<StoredFile>;
     } catch (e) {
-      // No file is the first run. Anything else is a problem worth a line in the log.
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.loadError = String((e as Error)?.message ?? e);
-        this.setAside = true;
-        // Damaged content will not get better. A file that is only locked now may be fine at the next start.
-        if (e instanceof SyntaxError) this.keepUnreadable();
-      }
+      if (!isMissing(e)) throw e; // no file is the first run
     }
     this.file = {
       app: mergeSettings(raw.app),
       oauth: { microsoft: { ...DEFAULT_OAUTH, ...(raw.oauth?.microsoft ?? {}) } },
     };
+    this.unread = false;
   }
 
-  /**
-   * Put a settings file that could not be read aside as settings.json.corrupt, so nothing the user typed
-   * is lost (quick replies!). An older one is not overwritten.
-   */
-  private keepUnreadable(): void {
-    let to = `${this.path}.corrupt`;
-    if (existsSync(to)) to = `${this.path}.${new Date().toISOString().replace(/[^0-9]/g, '')}.corrupt`;
+  private startNew(): void {
+    putAside(this.path);
+    this.unread = false;
+  }
+
+  /** Before a change: what is in the file must be known, or it would be lost. */
+  private ensureRead(): void {
+    if (!this.unread) return;
     try {
-      renameSync(this.path, to);
-      this.setAside = false;
-    } catch {
-      /* save() tries again before it writes a new file */
+      this.read();
+    } catch (e) {
+      if (isLocked(e)) {
+        throw new AppException('INTERNAL', 'Letterdock cannot read its settings file right now. Try again in a moment.', {
+          retryable: true,
+        });
+      }
+      this.startNew();
     }
   }
 
@@ -167,8 +172,8 @@ export class SettingsStore {
   }
 
   set(patch: Partial<AppSettings>): AppSettings {
-    this.file.app = mergeSettings({ ...this.file.app, ...patch });
-    this.save();
+    this.ensureRead();
+    this.save({ ...this.file, app: mergeSettings({ ...this.file.app, ...patch }) });
     return this.get();
   }
 
@@ -195,17 +200,15 @@ export class SettingsStore {
       if (!isValidTenant(tenant)) {
         throw new AppException('INVALID_INPUT', 'Use common, organizations, consumers, a tenant ID or a domain name.');
       }
-      this.file.oauth.microsoft = { clientIdOverride, tenant };
-      this.save();
+      this.ensureRead();
+      this.save({ ...this.file, oauth: { microsoft: { clientIdOverride, tenant } } });
     }
     return this.getOAuth();
   }
 
-  private save(): void {
-    if (this.setAside) this.keepUnreadable();
-    mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = `${this.path}.tmp`;
-    writeFileSync(tmp, JSON.stringify(this.file, null, 2));
-    renameSync(tmp, this.path);
+  /** A change that cannot be saved is not used either. */
+  private save(next: StoredFile): void {
+    replaceFile(this.path, JSON.stringify(next, null, 2));
+    this.file = next;
   }
 }

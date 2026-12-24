@@ -21,6 +21,7 @@ describe('unreadable settings.json', () => {
       const { dir, path } = folder(content);
       const s = new SettingsStore(path);
       expect(s.loadError).not.toBeNull();
+      expect(s.wasReset).toBe(true);
       expect(s.get()).toEqual(DEFAULT_SETTINGS);
       expect(readFileSync(`${path}.corrupt`, 'utf8')).toBe(content);
       s.set({ theme: 'dark' });
@@ -52,7 +53,7 @@ describe('unreadable settings.json', () => {
 
   it('no file is a normal first start', () => {
     const { dir, path } = folder();
-    expect(new SettingsStore(path).loadError).toBeNull();
+    expect(new SettingsStore(path)).toMatchObject({ loadError: null, wasReset: false });
     expect(readdirSync(dir)).toEqual([]);
   });
 });

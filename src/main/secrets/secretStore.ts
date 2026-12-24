@@ -1,8 +1,7 @@
 // Secrets live in ONE safeStorage-encrypted blob (DPAPI on Windows). No plaintext fallback.
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { AppException } from '../../shared/errors';
 import type { SecretRecord } from '../../shared/internal';
+import { isLocked, isMissing, putAside, readPatiently, replaceFile } from '../safeFile';
 
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
@@ -14,12 +13,18 @@ export type SecretMap = Record<string, SecretRecord & Record<string, unknown>>;
 
 export class SecretStore {
   private data: SecretMap = {};
-  private loaded = false;
-  private chain: Promise<void> = Promise.resolve();
+  /**
+   * What is in the file is not known (yet): it was locked, or Windows could not decrypt. Nothing may be written
+   * then, or the passwords in it would be lost.
+   */
+  private unread = true;
+  private warned = false;
 
+  /** `warn` gets a line for the log. Never anything out of the file. */
   constructor(
     private readonly file: string,
     private readonly safe: SafeStorageLike,
+    private readonly warn: (message: string) => void = () => undefined,
   ) {}
 
   get available(): boolean {
@@ -27,38 +32,78 @@ export class SecretStore {
   }
 
   async load(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    let raw: Buffer;
     try {
-      raw = await readFile(this.file);
+      this.read();
     } catch {
-      return; // first run
-    }
-    if (!this.safe.isEncryptionAvailable()) return; // keep file untouched; reads return nothing
-    try {
-      this.data = JSON.parse(this.safe.decryptString(raw)) as SecretMap;
-    } catch {
-      // Unreadable (different Windows user / corrupted). Keep a copy and start empty.
-      await rename(this.file, `${this.file}.corrupt`).catch(() => undefined);
-      this.data = {};
+      /* logged; the next use reads the file again */
     }
   }
 
+  /** Read the file, if that did not work before. Throws while it is locked. */
+  private read(): void {
+    if (!this.unread || !this.safe.isEncryptionAvailable()) return;
+    let raw: Buffer | null = null;
+    try {
+      raw = readPatiently(this.file);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? 'unknown';
+      if (isLocked(e)) {
+        if (!this.warned) this.warn(`the saved passwords cannot be read right now (${code})`);
+        this.warned = true;
+        throw new AppException('INTERNAL', 'Letterdock cannot read its saved passwords right now. Try again in a moment.', {
+          retryable: true,
+          details: code,
+        });
+      }
+      if (!isMissing(e)) {
+        this.warn(`the saved passwords cannot be read (${code}); the file is kept as .corrupt`);
+        putAside(this.file);
+      }
+    }
+    if (raw) {
+      let data: unknown = null;
+      try {
+        data = JSON.parse(this.safe.decryptString(raw));
+      } catch {
+        /* another Windows user, or damaged (the error could quote the content: not for the log) */
+      }
+      if (data && typeof data === 'object' && !Array.isArray(data)) this.data = data as SecretMap;
+      else {
+        this.warn('the saved passwords cannot be decrypted; the file is kept as .corrupt');
+        putAside(this.file);
+      }
+    }
+    this.unread = false;
+  }
+
+  /** Throws (and does not say "no password") while the file is locked. */
   get(key: string): SecretRecord | undefined {
+    this.read();
     return this.data[key];
   }
 
-  async set(key: string, value: SecretRecord): Promise<void> {
+  /**
+   * Save. When that fails nothing has changed, unless `keep` is set: then the value is used all the same and
+   * goes into the file with the next change (a new token of an account that is signed in).
+   */
+  async set(key: string, value: SecretRecord, opts: { keep?: boolean } = {}): Promise<void> {
     this.requireEncryption();
-    this.data[key] = { ...(this.data[key] ?? {}), ...value };
-    await this.persist();
+    this.read();
+    const next = { ...this.data, [key]: { ...this.data[key], ...value } };
+    try {
+      this.write(next);
+    } catch (e) {
+      if (!opts.keep) throw e;
+      this.warn(`a new token could not be saved (${(e as NodeJS.ErrnoException).code ?? 'unknown'}); it is used from memory`);
+      this.data = next;
+    }
   }
 
   async delete(key: string): Promise<void> {
+    this.read();
     if (!(key in this.data)) return;
-    delete this.data[key];
-    await this.persist();
+    const { [key]: _gone, ...next } = this.data;
+    this.write(next);
   }
 
   private requireEncryption(): void {
@@ -70,18 +115,10 @@ export class SecretStore {
     }
   }
 
-  /** Atomic write: temp file then rename. Serialised so concurrent sets cannot interleave. */
-  private persist(): Promise<void> {
+  /** In one go (no waiting in between), so two changes cannot mix. */
+  private write(next: SecretMap): void {
     this.requireEncryption();
-    const run = async () => {
-      const blob = this.safe.encryptString(JSON.stringify(this.data));
-      await mkdir(dirname(this.file), { recursive: true });
-      const tmp = `${this.file}.tmp`;
-      await writeFile(tmp, blob);
-      await rename(tmp, this.file);
-    };
-    const next = this.chain.then(run, run);
-    this.chain = next.catch(() => undefined);
-    return next;
+    replaceFile(this.file, this.safe.encryptString(JSON.stringify(next)));
+    this.data = next;
   }
 }

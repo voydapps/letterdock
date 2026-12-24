@@ -55,6 +55,7 @@ import { OAuthService } from './oauth/service';
 import { APP_CSP } from '../shared/appCsp';
 import { TokenManager } from './oauth/tokenManager';
 import { SecretStore } from './secrets/secretStore';
+import { noticeWhenSeen, SETTINGS_RESET_NOTICE } from './startNotice';
 import { SettingsStore } from './settings';
 import { guardContents } from './navigation';
 import { useSafeWorkingDirectory } from './systemPaths';
@@ -108,7 +109,7 @@ async function boot(): Promise<void> {
   Menu.setApplicationMenu(null); // the app has its own buttons; zoom keys are in navigation.ts
   nativeTheme.themeSource = settings.get().theme;
 
-  const secrets = new SecretStore(join(dataDir, 'secrets.bin'), safeStorage);
+  const secrets = new SecretStore(join(dataDir, 'secrets.bin'), safeStorage, (m) => log.warn(m));
   await secrets.load();
   if (!secrets.available) {
     log.error('safeStorage encryption is not available; passwords cannot be stored');
@@ -649,7 +650,8 @@ async function boot(): Promise<void> {
   }
   applyLoginItem();
 
-  ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
+  const firstWindow = ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
+  if (settings.wasReset) noticeWhenSeen(firstWindow, SETTINGS_RESET_NOTICE);
   readBadgeCounts();
 
   // mailto: links and .eml files. A second launch (the user clicked a link or opened a file while we

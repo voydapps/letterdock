@@ -401,7 +401,11 @@ export class FolderOps {
     for (const o of ops) {
       switch (o.kind) {
         case 'folderCreate': {
-          if (out.some((l) => l.path === o.p.path)) break;
+          const there = out.find((l) => l.path === o.p.path);
+          if (there) {
+            there.selectable = true; // (only a name above other folders up to now: this makes it a real folder again)
+            break;
+          }
           const row = this.ctx.folders.row(o.p.folderId);
           const delimiter = row?.delimiter ?? this.delimiterFor(accountId);
           out.push({

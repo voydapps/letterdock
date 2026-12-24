@@ -22,7 +22,7 @@ import type {
   SendReq,
   SendRes,
 } from '../../shared/ipc';
-import { AppException, makeError, toAppError } from '../../shared/errors';
+import { isDiskFull, AppException, makeError, toAppError } from '../../shared/errors';
 import { replaceControlChars } from '../../shared/safety';
 import { findProviderByHost } from '../../shared/providers';
 import { isValidEmail } from '../accounts/autodiscover';
@@ -1514,6 +1514,7 @@ export class ComposeService implements DraftsApi {
       await writeFile(rawPath, raw, { flush: true });
     } catch (e) {
       await rm(rawPath, { force: true }).catch(() => undefined);
+      if (isDiskFull(e)) throw e; // has its own text
       throw new AppException('INTERNAL', 'Could not queue the message.', { details: String(e) });
     }
     try {

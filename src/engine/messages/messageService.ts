@@ -675,7 +675,7 @@ export class MessageService {
     if (!att) throw new AppException('NOT_FOUND', 'Attachment not found.');
     const row = this.requireRow(att.message_pk);
     // It counts as just opened: the space for downloads is made with older ones first.
-    this.ctx.messages.touchBody(row.id, this.ctx.now());
+    this.opened(row.id);
     return usingFiles(attachmentDir(this.ctx, row.account_id, row.id), async () => use(await this.fileOf(att, row)));
   }
 

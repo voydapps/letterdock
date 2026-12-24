@@ -20,7 +20,7 @@ import type {
   ScheduleSendReq,
 } from '../../shared/ipc';
 import { MAX_SCHEDULED } from '../../shared/ipc';
-import { AppException, toAppError } from '../../shared/errors';
+import { isDiskFull, AppException, toAppError } from '../../shared/errors';
 import type { EngineContext, SchedulerApi } from '../context';
 import { addressList, outboxMeta, parseColumn } from '../db/json';
 import { ScheduledRepo, type ScheduledRow } from '../db/repos/scheduledRepo';
@@ -343,9 +343,10 @@ export class ScheduledService implements SchedulerApi {
     const path = join(this.ctx.dataDir, 'scheduled', `${id}.eml`);
     try {
       await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, raw);
+      await writeFile(path, raw, { flush: true }); // (as in the Outbox: a power cut must not empty it)
     } catch (e) {
       this.repo.delete(id);
+      if (isDiskFull(e)) throw e; // has its own text
       throw new AppException('INTERNAL', 'Could not keep the message for later.', { details: String(e) });
     }
     this.repo.setRawPath(id, path);

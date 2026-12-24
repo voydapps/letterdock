@@ -1,5 +1,5 @@
 // The jobs that delete files and rows never take something that is still in use: a download that is half done, a
-// draft, a message in the Outbox. Every file looks old here (the clock is two days ahead), which is the worst case.
+// draft, a message in the Outbox, a scheduled one. Every file looks old here (the clock is 20 days ahead): the worst case.
 import type * as FsPromises from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -18,6 +18,8 @@ const on = vi.hoisted(() => ({
   written: null as null | ((path: string) => Promise<void>),
   removing: null as null | ((path: string) => Promise<void>),
   read: null as null | ((path: string) => Promise<void>),
+  /** Before a finished message is written (outbox/, scheduled/). */
+  message: null as null | (() => void),
 }));
 vi.mock('node:fs/promises', async (original) => {
   const real = await original<typeof FsPromises>();
@@ -25,6 +27,7 @@ vi.mock('node:fs/promises', async (original) => {
   return {
     ...real,
     writeFile: async (...a: Parameters<typeof real.writeFile>) => {
+      if (/[\\/](outbox|scheduled)[\\/]/.test(String(a[0]))) on.message?.();
       await real.writeFile(...a);
       if (ours(a[0])) await on.written?.(String(a[0]));
     },
@@ -60,7 +63,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   Date.now = realNow;
-  on.written = on.removing = on.read = null;
+  on.written = on.removing = on.read = on.message = null;
   await h.engine.compose.shutdown().catch(() => undefined);
   await h.cleanup();
   await imap.close();
@@ -71,11 +74,12 @@ const idOf = (subject: string) => h.inboxMessages(accountId).find((m) => m.subje
 const openMail = (id: number) => call<{ attachments: { id: number; inline: boolean }[] }>('messages.get', { messageId: id });
 const linked = () =>
   (h.engine.ctx.db.prepare('SELECT cached_path AS p FROM attachment WHERE cached_path IS NOT NULL').all() as { p: string }[]).map((r) => r.p);
-const twoDaysOn = () => void (Date.now = () => realNow() + 48 * 3_600_000);
+const laterOn = () => void (Date.now = () => realNow() + 20 * 24 * 3_600_000);
 const everyJob = async () => {
   await sweepAttachments(h.engine.ctx);
   await pruneThreadMids(h.engine.ctx.db);
   await pruneBodyCache(h.engine.ctx);
+  await (h.engine.compose as unknown as { gcFiles(): Promise<void> }).gcFiles(); // (at every start)
 };
 const attach = (filename: string, text: string) =>
   call<DraftAttachment>('compose.attachData', { filename, contentType: 'text/plain', data: new TextEncoder().encode(text) });
@@ -96,12 +100,20 @@ it('a download, a draft and a queued mail with attachments, all while the jobs r
   const file = await attach('queued.txt', 'in the outbox');
   const sent = await call<SendRes>('compose.send', content(reply, { subject: 'Queued', attachmentTokens: [file.tokenId] }));
   await waitFor('waits in the Outbox', async () => (await call<{ state: string }[]>('outbox.list'))[0]?.state === 'failed');
+  // A scheduled one, and a file that nobody needs any more.
+  const plan = await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId });
+  const later = await attach('later.txt', 'in the scheduled one');
+  const at = { ...content(plan, { subject: 'Later', attachmentTokens: [later.tokenId] }), sendAt: Date.now() + 100 * 24 * 3_600_000 };
+  const planned = await call<{ id: number }>('scheduled.create', { draftId: plan.draftId, sendAt: at.sendAt, draft: at });
+  const unused = await attach('unused.txt', 'nobody needs it');
+  const fileOf = (token: string) => (h.engine.ctx.db.prepare('SELECT path FROM compose_file WHERE token = ?').pluck().get(token) as string | undefined) ?? '';
+  const unusedPath = fileOf(unused.tokenId);
   // The files of an earlier download are still there, but no longer linked. Now it is downloaded again.
   const pdf = (await openMail(one)).attachments.find((a) => !a.inline)!;
   await call('attachments.prepare', { attachmentId: pdf.id });
   h.engine.ctx.messages.evictBodies([one]);
 
-  twoDaysOn();
+  laterOn();
   const ran: string[] = [];
   on.written = async (path) => {
     on.written = null;
@@ -119,6 +131,8 @@ it('a download, a draft and a queued mail with attachments, all while the jobs r
   await everyJob();
 
   expect(ran).toEqual(['inline', 'attachment']);
+  expect(existsSync(unusedPath), 'the job really deletes').toBe(false);
+  expect([file, note, later].map((f) => existsSync(fileOf(f.tokenId)))).toEqual([true, true, true]);
   expect(linked().filter((p) => !existsSync(p))).toEqual([]);
   expect(readFileSync(prepared.path, 'utf8')).toBe(PDF_TEXT);
   smtp.failNextData(0);
@@ -129,6 +143,17 @@ it('a download, a draft and a queued mail with attachments, all while the jobs r
   await call('compose.send', content(back, { subject: 'Draft' }));
   await waitFor('draft sent', () => smtp.mails.length === 2);
   expect(smtp.mails[1]!.parsed.attachments.map((a) => a.content.toString()).sort()).toEqual([PDF_TEXT, 'in the draft'].sort());
+  // Its time came, and the server does not take it: now only the Outbox knows its file.
+  smtp.failNextData(10);
+  await call('scheduled.sendNow', { id: planned.id });
+  const failed = async () => (await call<{ id: number; state: string }[]>('outbox.list')).find((o) => o.state === 'failed');
+  const waiting = (await waitFor('failed', failed)) as { id: number };
+  await everyJob();
+  expect(existsSync(fileOf(later.tokenId))).toBe(true);
+  smtp.failNextData(0);
+  await call('outbox.retry', { outboxId: waiting.id });
+  await waitFor('scheduled one sent', () => smtp.mails.length === 3);
+  expect(smtp.mails[2]!.parsed.attachments.map((a) => a.content.toString())).toEqual(['in the scheduled one']);
 });
 
 describe('a message that is opened again while older downloads are removed', () => {
@@ -178,7 +203,7 @@ describe('a message that is opened again while older downloads are removed', () 
 it('a forward gets its attachment also when the download is removed at that moment', async () => {
   const id = idOf('Report 1');
   await openMail(id);
-  twoDaysOn();
+  laterOn();
   on.read = async () => {
     on.read = null;
     h.settings.maxBodyCacheMB = 0;
@@ -203,4 +228,30 @@ it('the links of conversations that have mail stay, and a later reply joins its 
   await waitFor('reply', () => h.inboxMessages(accountId).length === 4);
   const threads = ctx.db.prepare("SELECT DISTINCT thread_id FROM message WHERE subject LIKE '%Report 1'").all();
   expect(threads).toHaveLength(1);
+});
+
+it('a full disk is no reason not to give out a file that is already here', async () => {
+  const id = idOf('Report 1');
+  const pdf = (await openMail(id)).attachments.find((a) => !a.inline)!;
+  await call('attachments.prepare', { attachmentId: pdf.id });
+  h.engine.ctx.messages.touchBody = () => {
+    throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+  };
+  const got = await call<{ path: string }>('attachments.prepare', { attachmentId: pdf.id });
+  expect(readFileSync(got.path, 'utf8')).toBe(PDF_TEXT);
+  expect((await openMail(id)).attachments).toHaveLength(2);
+});
+
+it.each(['outbox', 'scheduled'])('a message that does not fit on the disk (%s): the user reads why, and the draft is still there', async (where) => {
+  const d = await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId });
+  const mail = content(d, { subject: 'Big' });
+  on.message = () => {
+    throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+  };
+  const send = () => (where === 'outbox' ? call('compose.send', mail) : call('scheduled.create', { draftId: d.draftId, sendAt: Date.now() + 3_600_000, draft: mail }));
+  await expect(send()).rejects.toMatchObject({ appError: { message: 'Your disk is full. Free some space and try again.' } });
+  expect(await call('outbox.list')).toEqual([]);
+  expect(await call('scheduled.list')).toEqual([]);
+  on.message = null;
+  await send();
 });

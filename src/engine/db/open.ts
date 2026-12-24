@@ -18,6 +18,7 @@ import { backupNow, isGoodBackup, listBackups, removedAccounts, stamp } from './
 import { openDatabase, type Db } from './connection';
 import { isCorrupt, MissingDatabaseError } from './dbErrors';
 import { beginCopy, copyAll, finishCopy, raiseSequence, REPAIR_LOOSE_KEY, REPAIR_SUMMARY_KEY } from './essentials';
+import { goOnAbove } from './ids';
 
 export const DB_FILE = 'mail.db';
 export const DAMAGED_DIR = 'damaged';
@@ -353,6 +354,7 @@ function build(o: OpenMailOptions): void {
     calmDrafts(dst, from.drafts);
     raiseSequence(dst, 'outbox', highestFile(join(o.dataDir, 'outbox')));
     raiseSequence(dst, 'scheduled_send', highestFile(join(o.dataDir, 'scheduled')));
+    goOnAbove(dst, backupDb ? [old, backupDb] : [old]);
     finishCopy(dst);
     const check = dst.pragma('integrity_check', { simple: true });
     if (check !== 'ok') throw new Error(`the new database is not good: ${String(check)}`);

@@ -1,6 +1,7 @@
 // A sync or background job whose connection gave nothing for a long time is ended when the user clicks, and is done
 // again. What it had noted before that must not make the second run skip something.
 import { afterEach, expect, it } from 'vitest';
+import { fetchMails } from '../../src/engine/imap/findByMessageId';
 import { mailId } from '../../src/engine/messages/identity';
 import type { SyncResult } from '../../src/engine/imap/syncFolder';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
@@ -175,4 +176,23 @@ it('a mail that came back is read again, and the connection gives nothing: it is
   actions.fetchAgain(h.engine.ctx.folders.row(inboxId()), mailId(row));
   await waitFor('back', () => shown().length === 2);
   expect(lost.n).toBe(1);
+}, 60_000);
+
+it('many mails are read again, and the connection ends after the first part: the unread count is the one of what is shown', async () => {
+  await boot({ inbox: Array.from({ length: 150 }, (_, i) => mail(i)) });
+  clearInterval(clicking!);
+  const { ctx } = h.engine;
+  const rows = h.folderMessages(inboxId()).slice(0, 130).map((m) => ctx.messages.row(m.id)!);
+  ctx.messages.deleteMany(rows.map((r) => r.id));
+  ctx.folders.recomputeCounts(inboxId());
+  let parts = 0;
+  const fetch = imap.raw.getCommandHandler('UID FETCH') as (...a: unknown[]) => void;
+  imap.raw.setCommandHandler('UID FETCH', ((...a: unknown[]) => {
+    if (JSON.stringify((a[1] as { attributes?: unknown }).attributes).includes('BODYSTRUCTURE') && ++parts === 2) return imap.dropConnections();
+    fetch(...a);
+  }) as never);
+  await expect(h.engine.sessions.get(acc).run('user', (c) => fetchMails(ctx, c, ctx.folders.row(inboxId())!, rows.map(mailId)))).rejects.toThrow();
+  const n = (sql: string) => ctx.db.prepare(sql).pluck().get(inboxId()) as number;
+  const shown = n('SELECT count(*) FROM message WHERE folder_id = ? AND flag_seen = 0');
+  expect([shown > 20, n('SELECT unread_count FROM folder WHERE id = ?')]).toEqual([true, shown]);
 }, 60_000);

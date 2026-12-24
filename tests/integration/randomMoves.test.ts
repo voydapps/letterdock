@@ -23,6 +23,8 @@ const STEPS = 14;
 let server: FakeImapServer | null = null;
 let h: Harness | null = null;
 let phone: ReturnType<typeof setInterval> | null = null;
+/** Rounds in which only the check for missing mail showed everything. */
+const byCheck: number[] = [];
 /** How often the rare things really happened. */
 const ran = { rescued: 0, waited: 0, clicks: 0, undone: 0, viaFolder: 0 };
 afterEach(async () => {
@@ -34,7 +36,7 @@ afterEach(async () => {
 });
 
 afterAll(() => {
-  if (process.env['RANDOM_COUNT']) process.stderr.write(`random moves: ${JSON.stringify(ran)}\n`);
+  if (process.env['RANDOM_COUNT']) process.stderr.write(`random moves: ${JSON.stringify({ ...ran, byCheck })}\n`);
   if (SEEDS >= 24) expect(Math.min(...Object.values(ran))).toBeGreaterThan(0);
 });
 
@@ -531,12 +533,21 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { time
     const same = () =>
       (!all || !on(TRASH).some((m) => whereOnServer(m.name).length > 1)) &&
       paths().filter((p) => p !== all).every((p) => JSON.stringify(rows(p).map((m) => m.subject).sort()) === JSON.stringify(live(p).map((m) => m.name).sort()));
-    await waitFor('this PC and the server show the same', async () => {
+    const shown = async () => {
       if (engine.sessions.statuses()[0]?.state !== 'online') return false;
       gmailRules();
       for (const p of paths()) if (row(p) && p !== all) await engine.sessions.get(acc).syncFolderById(row(p)!.id).catch(() => undefined);
       return same();
-    }, 15_000).catch(() => {
+    };
+    // A copy that stays because the server does not let us delete it can be found by the app's own check for missing mail
+    // only (it runs 15 seconds after a sync; here it is off until now).
+    const early = keepsFirst && !(await waitFor('the same', shown, 2_000).then(() => true, () => false));
+    if (early) {
+      byCheck.push(seed);
+      engine.ctx.gapCheckDelayMs = 30;
+      engine.ctx.gapPauseMs = 1;
+    }
+    await waitFor('this PC and the server show the same', shown, 15_000).catch(() => {
       const show = (f: (p: string) => string[]) => Object.fromEntries(paths().map((p) => [p, f(p).sort()]));
       expect(show((p) => rows(p).map((m) => m.subject))).toEqual(show((p) => live(p).map((m) => m.name)));
     });

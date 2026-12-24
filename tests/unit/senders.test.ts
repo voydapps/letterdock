@@ -12,6 +12,7 @@ import type {
   UndoRes,
 } from '../../src/shared/ipc';
 import { PART } from '../../src/engine/messages/actionService';
+import { CleanupMail } from '../../src/engine/senders/cleanupMail';
 import { changedIds, FOLDERS, mulberry32, offlineMailbox, type OfflineMailbox } from '../fakes/offlineMailbox';
 
 const DAY = 86_400_000;
@@ -346,6 +347,16 @@ describe('the History', () => {
     expect(changedIds(before, box.state())).toEqual([]);
     expect((await history()).items).toMatchObject([{ restored: 1200, undone: true }]);
   });
+});
+
+it('Gmail: a mail with the label "Archive" is taken from there, not from All Mail: else it keeps the label', async () => {
+  fresh().addAccount('g', { gmail: true });
+  const { folders } = box.engine.ctx;
+  box.add('g', 'All Mail', news({ messageId: '<one@x>' }));
+  box.db.prepare("INSERT INTO folder (id, account_id, path, name, role, selectable) VALUES (900, 'g', 'Archive', 'Archive', 'archive', 1)").run();
+  expect(folders.row(900)!.id).toBeGreaterThan(box.folder('g', 'All Mail'));
+  const id = box.add('g', 'Archive', news({ messageId: '<one@x>' }));
+  expect(new CleanupMail(box.engine.ctx).of(NEWS).movable.map((m) => m.id)).toEqual([id]);
 });
 
 describe('senders.list', () => {

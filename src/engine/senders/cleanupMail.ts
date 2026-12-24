@@ -59,7 +59,8 @@ const RANK = "CASE WHEN f.role = 'inbox' THEN 0 WHEN f.role IS NULL THEN 1 WHEN 
 /** On Gmail a mark counts in every folder that shows the mail, also in one that a clean-up never touches (Sent). */
 const PLACES_OR_MARKED = `(${PLACES} OR ${MARKED})`;
 const HAS_TRASH = "EXISTS (SELECT 1 FROM folder t WHERE t.account_id = m.account_id AND t.role = 'trash')";
-const rank = (r: FolderRole | null): number => (r === 'inbox' ? 0 : r === null ? 1 : r === 'archive' || r === 'all' ? 2 : 3);
+/** (All Mail last: a label called "Archive" is a place where the user put the mail, and it must leave that.) */
+const rank = (r: FolderRole | null): number => (r === 'inbox' ? 0 : r === null ? 1 : r === 'archive' ? 2 : r === 'all' ? 2.5 : 3);
 
 const HOUR_MS = 3_600_000;
 

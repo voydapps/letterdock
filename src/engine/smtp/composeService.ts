@@ -1380,8 +1380,9 @@ export class ComposeService implements DraftsApi {
     // The server may hold a copy (also one that is still being uploaded or not linked yet): write
     // down that it must go, together with forgetting the draft, so a crash cannot separate them.
     // (Restored from a backup and not looked for yet: a copy there is from an earlier repair, and may be newer.)
-    const mayHaveCopy = !d.check_mid && (d.server_folder_id !== null || d.rev > 0);
+    // (Never saved but with known copies: it was thrown away or planned while "Send" was building the message.)
     const known = this.knownCopies(d);
+    const mayHaveCopy = !d.check_mid && (d.server_folder_id !== null || d.rev > 0 || known.size > 0);
     const row = this.localRow(d);
     this.repo.deleteDraft(d.draft_id);
     if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);

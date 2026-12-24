@@ -10,7 +10,7 @@ import { pruneToWindow } from '../../src/engine/imap/history';
 import { pruneThreadMids } from '../../src/engine/housekeeping';
 import { sweepAttachments } from '../../src/engine/messages/attachmentSweep';
 import { pruneBodyCache } from '../../src/engine/messages/bodyCache';
-import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
+import { createHarness, reuseIds, waitFor, type Harness } from '../fakes/engineHarness';
 import { PDF_TEXT, rawMessage, rawWithAttachments, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
 
@@ -196,6 +196,7 @@ describe('a message that is opened again while older downloads are removed', () 
       // The one whose folder is being deleted right now has to wait for that.
       await Promise.all(opening.filter((_p, i) => !path.endsWith(`${got[i]}`)));
     };
+    reuseIds(h);
     expect(await pruneToWindow(ctx, accountId, 30)).toBe(3);
     await Promise.all(opening);
     expect(got.some((id) => old.includes(id))).toBe(true); // (else this test proves nothing)

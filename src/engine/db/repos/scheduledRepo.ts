@@ -75,6 +75,13 @@ export class ScheduledRepo {
     );
   }
 
+  byDraft(draftId: string): ScheduledRow | null {
+    return (
+      (this.db.prepare('SELECT * FROM scheduled_send WHERE draft_id = ?').get(draftId) as ScheduledRow | undefined) ??
+      null
+    );
+  }
+
   list(accountId?: string): ScheduledRow[] {
     return (
       accountId

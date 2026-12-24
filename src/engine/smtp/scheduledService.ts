@@ -17,6 +17,7 @@ import type {
   ScheduledItem,
   ScheduledNextDue,
   ScheduleSendReq,
+  SendReq,
 } from '../../shared/ipc';
 import { MAX_SCHEDULED } from '../../shared/ipc';
 import { AppException, isDiskFull, toAppError } from '../../shared/errors';
@@ -159,6 +160,11 @@ export class ScheduledService implements SchedulerApi {
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not restore a cancelled scheduled message');
     }
     return { draftId, after: this.finishInDb(r) };
+  }
+
+  planOf(draftId: string): SendReq | null | undefined {
+    const r = this.repo.byDraft(draftId);
+    return r ? (metaOf(r)?.req ?? null) : undefined;
   }
 
   /** An account is going away: its scheduled messages and their files go with it. */
@@ -328,7 +334,10 @@ export class ScheduledService implements SchedulerApi {
     }
     const content = req.draft ?? this.compose.savedContent(req.draftId);
     if (!content) throw new AppException('NOT_FOUND', 'This draft is no longer available.');
+    return this.compose.order('plan', content, req.sendAt, () => this.plan(content, req.sendAt));
+  }
 
+  private async plan(content: SendReq, sendAt: number): Promise<ScheduledItem> {
     // Same checks as Send; builds the finished mail now (From, signature, quote, attachments).
     const { raw, meta } = await this.compose.buildForSchedule(content);
     const now = this.ctx.now();
@@ -340,7 +349,7 @@ export class ScheduledService implements SchedulerApi {
       ccJson: JSON.stringify(content.cc),
       snippet: makeSnippet(null, content.html),
       hasAttachments: content.attachmentTokens.length > 0,
-      sendAt: req.sendAt,
+      sendAt,
       createdAt: now,
       metaJson: JSON.stringify(meta),
       messageId: meta.messageId,

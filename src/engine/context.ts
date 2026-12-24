@@ -1,4 +1,4 @@
-import type { AppError, AppEvent, AppSettings } from '../shared/ipc';
+import type { AppError, AppEvent, AppSettings, SendReq } from '../shared/ipc';
 import type { Credential, OAuthSessionInfo } from '../shared/internal';
 import type { SignInGate } from './accounts/signInGate';
 import type { ContactService } from './contacts/contactService';
@@ -242,6 +242,8 @@ export interface SchedulerApi {
    * the message becomes a normal draft again. Returns that draft's id.
    */
   onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void };
+  /** The text that is scheduled for this draft (null: it is damaged), or undefined when nothing is. */
+  planOf(draftId: string): SendReq | null | undefined;
   /** Look for messages that are due now (an account came online, the network came back, the PC woke up). */
   recheck(): Promise<void>;
   /** The account is about to be removed. Returns what deletes its scheduled messages' files: call it when it is gone. */

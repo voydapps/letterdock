@@ -87,6 +87,8 @@ const SENT_CHECK_DELAYS_MS = [0, 15_000, 60_000, 5 * 60_000];
 /** Such a look could not be done (the connection broke, the server was busy): again after these pauses. */
 const SENT_LOOK_RETRY_MS = [2000, 5000, 15_000];
 /** The follow-up work of a sent message failed for a passing reason: try again after this. */
+const BEING_SENT = 'This message is already being sent. You can find it in the Outbox.';
+const PLANNED = 'This message is already scheduled. To change it, cancel the scheduled message first.';
 const FOLLOW_UP_RETRY_MS = 60_000;
 type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
 /** No step of an Outbox row waits longer than this (the longest pause is 5 minutes). */
@@ -111,6 +113,9 @@ function sameContent(a: SendReq | null, b: SendReq | null): boolean {
   };
   return a !== null && b !== null && key(a) === key(b);
 }
+
+/** As it is stored. */
+const cleaned = (r: SendReq): SendReq => ({ ...r, to: validOnly(r.to), cc: validOnly(r.cc), bcc: validOnly(r.bcc) });
 
 /** `p`, or undefined after `ms`. `p` itself keeps running. */
 export function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
@@ -168,6 +173,8 @@ export class ComposeService implements DraftsApi {
   private inflight = new Set<Promise<void>>();
   private stopped = false;
   /** Draft uploads: timers, running ones, and the upload state of drafts whose server copy is old. */
+  /** Orders ("Send", "Send later") that are being carried out, by draft. */
+  private readonly orders = new Map<string, { kind: 'send' | 'plan'; req: SendReq; sendAt: number | null; run: Promise<unknown> }>();
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pushing = new Set<string>();
   /** Uploads that are running, by account and Message-ID (a delete of the server copy waits for them). */
@@ -1562,8 +1569,38 @@ export class ComposeService implements DraftsApi {
     }
   }
 
+  /**
+   * "Send" or "Send later" (`sendAt`), once for each draft: two windows can show the same one. The same order at the
+   * same moment (a double click) gets the same answer. Another one is refused, so that its window keeps its text.
+   * After Undo, Cancel, or when it could not be sent, the draft can be sent again.
+   */
+  async order<T>(kind: 'send' | 'plan', req: SendReq, sendAt: number | null, run: () => Promise<T>): Promise<T> {
+    const now = this.orders.get(req.draftId);
+    if (now?.kind === kind && now.sendAt === sendAt && sameContent(now.req, req)) return now.run as Promise<T>;
+    if (now?.kind === 'send' || this.leaving(req.draftId)) throw new AppException('INVALID_INPUT', BEING_SENT);
+    if (now || this.ctx.scheduler?.planOf(req.draftId) !== undefined) throw new AppException('INVALID_INPUT', PLANNED);
+    const order = { kind, req, sendAt, run: run() };
+    this.orders.set(req.draftId, order);
+    try {
+      return await order.run;
+    } finally {
+      this.orders.delete(req.draftId);
+    }
+  }
+
+  /** Is a message of this draft on its way? (Not: refused, or perhaps sent. Then the user decides.) */
+  private leaving(draftId: string): boolean {
+    return this.repo
+      .listOutbox()
+      .some((r) => r.state !== 'failed' && r.settled !== 1 && parseColumn(outboxMeta, r.meta_json)?.req.draftId === draftId);
+  }
+
   /** `noDelay`: leave at once (system mail such as an unsubscribe request; no undo window). */
-  async send(req: SendReq, opts: { noDelay?: boolean } = {}): Promise<SendRes> {
+  send(req: SendReq, opts: { noDelay?: boolean } = {}): Promise<SendRes> {
+    return this.order('send', req, null, () => this.enqueue(req, opts));
+  }
+
+  private async enqueue(req: SendReq, opts: { noDelay?: boolean }): Promise<SendRes> {
     const { account, raw, meta } = await this.buildForSchedule(req);
     const delay = opts.noDelay ? 0 : Math.max(0, this.ctx.settings().undoSendDelayMs ?? 0);
     const now = this.ctx.now();
@@ -2141,8 +2178,7 @@ export class ComposeService implements DraftsApi {
       const d = this.repo.draft(meta.req.draftId);
       // The user may have gone on writing since (an unclear message can wait for days): that text stays.
       const written = parseContent(d?.content_json ?? null);
-      const sent = { ...meta.req, to: validOnly(meta.req.to), cc: validOnly(meta.req.cc), bcc: validOnly(meta.req.bcc) };
-      const draft = !d ? undefined : written && !sameContent(written, sent) ? this.rekeyInDb(d) : this.forgetInDb(d);
+      const draft = !d ? undefined : written && !sameContent(written, cleaned(meta.req)) ? this.rekeyInDb(d) : this.forgetInDb(d);
       const plan = this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'sent');
       const source = this.sourceOf(meta);
       if (source !== null) this.actions.markReplied(source, meta.mode === 'forward' ? 'forwarded' : 'answered');

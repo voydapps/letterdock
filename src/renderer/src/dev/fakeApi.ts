@@ -197,7 +197,7 @@ addFixture(
 <tr><td bgcolor="#0a66c2" style="background-color:#0a66c2;padding:24px;color:#ffffff;font-size:26px;font-weight:bold">Hollow Books Weekly</td></tr>
 <tr><td style="padding:24px;color:#333333;font-size:15px"><h2 style="color:#7a2e0e;margin:0 0 8px">Autumn picks for you</h2>
 <p style="color:#555555">Cozy reads for the first cold evenings. <a href="https://ok.example/books" style="color:#0a66c2">Browse the list</a>.</p>
-<p style="color:#999999;font-size:13px">Free delivery for members all week.</p>
+<p style="color:#999999;font-size:13px">Light gray helper text that is hard to read on white.</p>
 <img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHdpZHRoPSczMDAnIGhlaWdodD0nNjAnPjxyZWN0IHdpZHRoPSczMDAnIGhlaWdodD0nNjAnIGZpbGw9JyNmZmYnLz48dGV4dCB4PScxMCcgeT0nMzgnIGZpbGw9JyMwMDAnPkxvZ288L3RleHQ+PC9zdmc+" width="300" height="60" alt="Logo" style="display:block">
 <table cellpadding="0" cellspacing="0"><tr><td bgcolor="#e8590c" style="background-color:#e8590c;padding:10px 18px;border-radius:4px"><a href="https://ok.example/buy" style="color:#ffffff;text-decoration:none;font-weight:bold">Shop now</a></td></tr></table>
 </td></tr>
@@ -352,7 +352,7 @@ const settings: AppSettings = {
   suggestFromAllAccounts: true,
   groupConversations: false,
   shortcutPreset: 'outlook',
-  quickReplies: LIGHT
+  quickReplies: LIGHT || DEMO
     ? [
         { id: 'q1', name: 'Thanks, received', text: 'Thank you, I received it and will get back to you shortly.', accountId: null },
         { id: 'q2', name: 'Meeting reply', text: 'Thanks for the invitation.\nThursday works for me. See you then.', accountId: null },
@@ -2168,7 +2168,7 @@ export function installFakeApi(): void {
 const SCENARIOS = [
   'upToDate', 'upToDateOne', 'prefetch', 'syncing', 'syncingUnknown', 'syncingMany', 'error', 'errorMany', 'signIn', 'signInOne',
   'offline', 'online', 'pending', 'outboxSending', 'outboxQueued', 'outboxFailed', 'outboxMaybeSent', 'updateDownloading', 'updateReady',
-  'updateIdle', 'reset', 'longThread',
+  'updateIdle', 'reset', 'longThread', 'demoUnsubscribe',
 ];
 
 function setStatus(id: string, patch: Partial<AccountStatus>): void {
@@ -2220,10 +2220,16 @@ function runScenario(name: string): void {
     emit({ type: 'accounts:changed' });
   };
   // Outbox and update scenarios are overlays: they keep whatever the sync state is.
-  const overlay = name.startsWith('outbox') || name.startsWith('update');
+  const overlay = name.startsWith('outbox') || name.startsWith('update') || name === 'demoUnsubscribe';
   if (!overlay && name !== 'signIn' && name !== 'signInOne') calm();
   if (!overlay && name !== 'upToDateOne') only(accounts.map((a) => a.id));
   switch (name) {
+    case 'demoUnsubscribe': {
+      // The bakery newsletter of the demo gets an Unsubscribe button, for its website picture only.
+      const m = messages.find((x) => x.from?.name === 'Pinewood Bakery');
+      if (m) unsubKinds.set(m.id, 0);
+      break;
+    }
     case 'longThread': {
       // One conversation with 120 messages (Personal, Inbox): to look at the virtual list of cards.
       const inbox = folders.find((f) => f.accountId === 'a1' && f.role === 'inbox')!;

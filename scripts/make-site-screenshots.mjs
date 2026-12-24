@@ -145,7 +145,11 @@ shot({ name: 'offline', size: [1000, 700], theme: 'light', state: async (page) =
   await page.context().setOffline(true);
   await sleep(1200);
 } });
-shot({ name: 'email-dark', size: [1000, 700], theme: 'dark', state: (page) => openMessage(page, 'Pinewood Bakery', 1800) });
+// A narrower list: the bakery mail is 600 px wide and shall show whole.
+shot({ name: 'email-dark', size: [1000, 700], theme: 'dark', ui: { listW: 280 }, state: async (page) => {
+  await scenario(page, 'demoUnsubscribe');
+  await openMessage(page, 'Pinewood Bakery', 1800);
+} });
 shot({ name: 'image-privacy', size: [1000, 700], theme: 'light', state: (page) => openMessage(page, 'Northfield Library', 1800) });
 shot({ name: 'search', size: [1000, 700], theme: 'light', state: async (page) => {
   const box = page.getByPlaceholder(/Search/).first();
@@ -210,60 +214,23 @@ shot({ name: 'clean-up', size: [1000, 700], theme: 'light', state: async (page) 
   await page.mouse.move(5, 5);
 } });
 
-/** The light scenario's test mail has dev labels ("Fixture: ..."). Pictures show normal names and subjects instead. */
-const FIXTURE_TEXT = {
-  'Fixture Sender': 'Hollow Books',
-  'fixture@example.com': 'hello@hollowbooks.example',
-  'Fixture: Table with a Status column and a long URL': 'Your monthly statement',
-  'Flaky Mailer': 'Daily Grain',
-  'Maybe Fake': 'Prize Desk',
-  'Page Only': 'City Library',
-  'Fixture: plain text "Test"': 'Your order is on its way',
-  'Fixture: Gmail simple compose': 'Lunch on Friday?',
-  'Fixture: designed newsletter (white body, brand header)': 'Autumn issue: five things we liked',
-  'Fixture: designed newsletter': 'Autumn issue: five things we liked',
-  'Fixture: gradient / background-image newsletter': 'Weekend deals',
-  'Fixture: Trackers and a real picture': 'Photos from the trip',
-  'Fixture: Four trackers, no pictures': 'Sale ends tonight',
-  'Fixture: One hidden pixel': 'Your receipt',
-  'Fixture: Newsletter, one-click (verified)': 'Your Thursday digest',
-  'Fixture: Newsletter, one-click fails (fails)': 'Monthly offers',
-  'Fixture: Newsletter by email only (unknown sender)': 'Shop news',
-  'Fixture: Newsletter, web page only': 'This week at the library',
-  'Fixture: Newsletter with a failed sender check': 'You won a prize',
-  'Fixture: Newsletter you left before': 'Old news',
-};
-const cleanFixtures = (page) =>
-  page.evaluate((map) => {
-    const keys = Object.keys(map).sort((x, y) => y.length - x.length);
-    const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    for (let n = w.nextNode(); n; n = w.nextNode()) {
-      let t = n.nodeValue;
-      for (const k of keys) t = t.split(k).join(map[k]);
-      t = t.replace(/Fixture: /g, '');
-      // The initials in the circles belong to the old names.
-      t = { FS: 'HB', FM: 'DG', MF: 'PD', PO: 'CL' }[t] ?? t;
-      if (t !== n.nodeValue) n.nodeValue = t;
-    }
-  }, FIXTURE_TEXT);
-// 0.6.0 pictures (DESIGN-SPEC 3.13). They use the "light" scenario of the fake backend.
+// 0.6.0 pictures (DESIGN-SPEC 3.13), with the same demo mail as the others. Each opens a mail at the top of the list.
 // The Snooze menu, opened with the alarm-clock button of the reading toolbar. That button needs a reading pane of
 // 520 px or more (toolbarBits.tsx), so this picture is wider and has the sidebar collapsed.
-shot({ name: 'snooze', size: [1100, 700], theme: 'light', scenario: 'light', ui: { sidebarCollapsed: true, listW: 300 }, state: async (page) => {
-  await openMessage(page, 'designed newsletter', 1800);
+shot({ name: 'snooze', size: [1100, 700], theme: 'light', ui: { sidebarCollapsed: true, listW: 300 }, state: async (page) => {
+  await openMessage(page, 'Invoice #1187');
   await page.locator('#pane-reading .rtool button[aria-label="Snooze"]').click();
   await sleep(600);
-  await cleanFixtures(page);
   await page.mouse.move(5, 5);
 } });
 // A newsletter from a verified sender: the Unsubscribe button is in the header.
-shot({ name: 'unsubscribe', size: [1000, 700], theme: 'light', scenario: 'light', state: async (page) => {
-  await openMessage(page, 'Newsletter, one-click (verified)', 1800);
-  await cleanFixtures(page);
+shot({ name: 'unsubscribe', size: [1000, 700], theme: 'light', ui: { listW: 280 }, state: async (page) => {
+  await scenario(page, 'demoUnsubscribe');
+  await openMessage(page, 'Pinewood Bakery', 1800);
 } });
-// The compose window with the Quick replies menu open (3 fictional replies from the light scenario).
+// The compose window with the Quick replies menu open (3 made-up replies).
 shot({
-  name: 'quick-replies', size: [900, 650], theme: 'light', scenario: 'light', ready: '[contenteditable="true"]',
+  name: 'quick-replies', size: [900, 650], theme: 'light', ready: '[contenteditable="true"]',
   url: '/compose.html',
   hash: '#req=' + encodeURIComponent(JSON.stringify({ mode: 'new', accountId: 'a1', mailto: 'mailto:priya@example.com?subject=Slides%20for%20Thursday' })),
   state: async (page) => {

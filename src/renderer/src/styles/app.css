@@ -370,6 +370,8 @@ svg.i.fill {
   gap: 2px;
   /* A window too low for the whole rail (small window, notices above it): the rail scrolls, Settings stays. */
   overflow-y: auto;
+  scroll-padding-bottom: 53px; /* a focused tile does not stop behind the pinned Settings */
+  container-type: size;
   scrollbar-width: none;
 }
 .sidebar.drawer {
@@ -3377,8 +3379,8 @@ kbd {
   overflow-y: auto;
   overflow-x: hidden;
 }
-/* Lower than the smallest window (only with a zoomed view): one scroll for the whole rail, nothing pinned. */
-@media (max-height: 539px) {
+/* A rail lower than any full size window gives it (zoomed view, notices above): one scroll, nothing pinned. */
+@container (max-height: 359px) {
   .rail-accts {
     flex: 1 0 auto;
     overflow: visible;

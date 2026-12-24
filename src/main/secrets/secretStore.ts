@@ -1,7 +1,7 @@
 // Secrets live in ONE safeStorage-encrypted blob (DPAPI on Windows). No plaintext fallback.
 import { AppException } from '../../shared/errors';
 import type { SecretRecord } from '../../shared/internal';
-import { isLocked, isMissing, putAside, readPatiently, replaceFile } from '../safeFile';
+import { isMissing, isUnreadable, putAside, readPatiently, replaceFile } from '../safeFile';
 
 export interface SafeStorageLike {
   isEncryptionAvailable(): boolean;
@@ -14,7 +14,7 @@ export type SecretMap = Record<string, SecretRecord & Record<string, unknown>>;
 export class SecretStore {
   private data: SecretMap = {};
   /**
-   * What is in the file is not known (yet): it was locked, or Windows could not decrypt. Nothing may be written
+   * What is in the file is not known (yet): it could not be read, or Windows could not decrypt. Nothing may be written
    * then, or the passwords in it would be lost.
    */
   private unread = true;
@@ -39,7 +39,7 @@ export class SecretStore {
     }
   }
 
-  /** Read the file, if that did not work before. Throws while it is locked. */
+  /** Read the file, if that did not work before. Throws while that is not possible. */
   private read(): void {
     if (!this.unread || !this.safe.isEncryptionAvailable()) return;
     let raw: Buffer | null = null;
@@ -47,7 +47,7 @@ export class SecretStore {
       raw = readPatiently(this.file);
     } catch (e) {
       const code = (e as NodeJS.ErrnoException).code ?? 'unknown';
-      if (isLocked(e)) {
+      if (isUnreadable(e)) {
         if (!this.warned) this.warn(`the saved passwords cannot be read right now (${code})`);
         this.warned = true;
         throw new AppException('INTERNAL', 'Letterdock cannot read its saved passwords right now. Try again in a moment.', {
@@ -55,10 +55,7 @@ export class SecretStore {
           details: code,
         });
       }
-      if (!isMissing(e)) {
-        this.warn(`the saved passwords cannot be read (${code}); the file is kept as .corrupt`);
-        putAside(this.file);
-      }
+      if (!isMissing(e)) putAside(this.file);
     }
     if (raw) {
       let data: unknown = null;
@@ -76,7 +73,7 @@ export class SecretStore {
     this.unread = false;
   }
 
-  /** Throws (and does not say "no password") while the file is locked. */
+  /** Throws (and does not say "no password") while the file cannot be read. */
   get(key: string): SecretRecord | undefined {
     this.read();
     return this.data[key];

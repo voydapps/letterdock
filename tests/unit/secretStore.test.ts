@@ -30,15 +30,16 @@ const safe: SafeStorageLike = {
 const problem = (code: string) => Object.assign(new Error(`${code}: no luck`), { code });
 
 /** The file cannot be read or replaced, as when a virus scanner holds it. Returns the way back. */
-function lock(path: string): () => void {
+function lock(path: string | string[], code = 'EBUSY'): () => void {
+  if (typeof path === 'string') path = [path];
   const read = fs.readFileSync;
   const rename = fs.renameSync;
   const a = vi.spyOn(fs, 'readFileSync').mockImplementation(((p: string, ...r: unknown[]) => {
-    if (p === path) throw problem('EBUSY');
+    if (path.includes(p)) throw problem(code);
     return (read as (...x: unknown[]) => unknown)(p, ...r);
   }) as never);
   const b = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-    if (from === path || to === path) throw problem('EPERM');
+    if (path.includes(String(from)) || path.includes(String(to))) throw problem('EPERM');
     rename(from, to);
   });
   return () => {
@@ -180,4 +181,21 @@ describe('the settings', () => {
     expect(existsSync(`${path()}.tmp`)).toBe(false);
     expect(JSON.parse(readFileSync(path(), 'utf8'))).toMatchObject({ app: { theme: 'dark' } });
   });
+});
+
+it.each(['EBUSY', 'EIO', 'EMFILE', 'UNKNOWN'])('a file that cannot be read (%s) does not count as damaged', async (code) => {
+  await new SecretStore(file, safe).set('a', { password: 'one' } as never);
+  const settingsFile = join(dir, 'settings.json');
+  new SettingsStore(settingsFile).set({ undoSendDelayMs: 20_000 });
+  const back = lock([file, settingsFile], code);
+  const store = new SecretStore(file, safe);
+  await store.load();
+  expect(() => store.get('a')).toThrow(/right now/);
+  const settings = new SettingsStore(settingsFile);
+  expect(settings.wasReset).toBe(false);
+  back();
+  expect(store.get('a')).toMatchObject({ password: 'one' });
+  settings.set({ theme: 'dark' });
+  expect(new SettingsStore(settingsFile).get()).toMatchObject({ undoSendDelayMs: 20_000, theme: 'dark' });
+  expect(readdirSync(dir).filter((f) => f.endsWith('.corrupt'))).toEqual([]);
 });

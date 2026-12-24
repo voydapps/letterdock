@@ -3,7 +3,7 @@ import { MAX_QUICK_REPLIES, MAX_RECENT_COMMANDS, QUICK_REPLY_NAME_MAX, QUICK_REP
 import { AppException } from '../shared/errors';
 import { BUILT_IN_MICROSOFT_CLIENT_ID } from './buildConfig';
 import { isValidTenant } from './oauth/microsoft';
-import { isLocked, isMissing, putAside, readPatiently, replaceFile } from './safeFile';
+import { isMissing, isUnreadable, putAside, readPatiently, replaceFile } from './safeFile';
 
 export const DEFAULT_SETTINGS: AppSettings = {
   notifications: { enabled: true, mutedAccountIds: [], showPreview: true, sound: true },
@@ -108,10 +108,10 @@ export class SettingsStore {
   private file: StoredFile = { app: mergeSettings(undefined), oauth: { microsoft: { ...DEFAULT_OAUTH } } };
   /** Why settings.json could not be read at the start (the defaults are used then). For the log. */
   readonly loadError: string | null = null;
-  /** The file was damaged, so the defaults are used from now on. (A file that is only locked is read again.) */
+  /** The file was damaged, so the defaults are used from now on. (A file that only cannot be read right now is read again.) */
   readonly wasReset: boolean = false;
 
-  /** The file is there but was not read (locked): read it before a new one is written. */
+  /** The file is there but was not read: read it before a new one is written. */
   private unread = true;
 
   constructor(private readonly path: string) {
@@ -119,7 +119,7 @@ export class SettingsStore {
       this.read();
     } catch (e) {
       this.loadError = String((e as Error)?.message ?? e);
-      this.wasReset = !isLocked(e);
+      this.wasReset = !isUnreadable(e);
       // Damaged content will not get better, and it may hold what the user typed (quick replies!): keep it.
       if (e instanceof SyntaxError) {
         try {
@@ -158,7 +158,7 @@ export class SettingsStore {
     try {
       this.read();
     } catch (e) {
-      if (isLocked(e)) {
+      if (isUnreadable(e)) {
         throw new AppException('INTERNAL', 'Letterdock cannot read its settings file right now. Try again in a moment.', {
           retryable: true,
         });

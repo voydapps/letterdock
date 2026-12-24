@@ -6,8 +6,13 @@ const codeOf = (e: unknown): string => (e as NodeJS.ErrnoException | null)?.code
 
 export const isMissing = (e: unknown): boolean => codeOf(e) === 'ENOENT';
 
-/** Another program has the file open right now (a virus scanner, a backup). Its content may be fine. */
-export const isLocked = (e: unknown): boolean => ['EBUSY', 'EPERM', 'EACCES'].includes(codeOf(e));
+/**
+ * The file is there, but reading it failed (a virus scanner has it open, the drive has a problem). Its content may be
+ * fine: it is neither damaged nor may it be overwritten. (A folder with that name is no file and never will be.)
+ */
+export const isUnreadable = (e: unknown): boolean => codeOf(e) !== '' && codeOf(e) !== 'EISDIR' && !isMissing(e);
+
+const isLocked = (e: unknown): boolean => ['EBUSY', 'EPERM', 'EACCES'].includes(codeOf(e));
 
 /** A lock is mostly gone after a moment: wait up to 250 ms for it. */
 function patiently<T>(run: () => T): T {

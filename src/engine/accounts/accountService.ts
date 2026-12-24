@@ -15,6 +15,7 @@ import type {
 import { AppException, toAppError } from '../../shared/errors';
 import { domainOf, findProviderByDomain, findProviderByHost, resolveUsername } from '../../shared/providers';
 import type { EngineContext } from '../context';
+import { isDiskFull } from '../db/dbErrors';
 import { longTask } from '../longTask';
 import type { Credential } from '../../shared/internal';
 import { createImapClient } from '../imap/connectionPool';
@@ -223,7 +224,8 @@ export class AccountService {
     try {
       this.ctx.accounts.insert(account, this.ctx.now());
     } catch (e) {
-      await this.ctx.secrets.delete(account.id).catch(() => undefined);
+      await this.forgetSecret(account.id);
+      if (isDiskFull(e)) throw e; // has its own text
       throw new AppException('DB_ERROR', 'Could not save the account.', { details: String(e) });
     }
     this.sessions.addAndStart(account);
@@ -410,12 +412,19 @@ export class AccountService {
     this.ctx.contacts.removeAccount(accountId);
     if (hadRules) this.ctx.rules?.afterAccountRemoved(); // its rules went with it (cascade)
     this.ctx.pendingOps?.forgetAccount(accountId);
-    await this.ctx.secrets.delete(accountId).catch(() => undefined);
+    await this.forgetSecret(accountId);
     // A file that is open in another program stays for now; the clean-up job deletes it later.
     await rm(join(this.ctx.dataDir, 'attachments', accountId), { recursive: true, force: true }).catch(() => undefined);
     this.ctx.onAccountRemoved?.();
     this.ctx.hub.emit({ type: 'accounts:changed' });
     this.ctx.hub.changed({ removed: ids });
+  }
+
+  /** The account is gone either way; what is left behind must be in the log. */
+  private async forgetSecret(accountId: string): Promise<void> {
+    await this.ctx.secrets.delete(accountId).catch((e) => {
+      this.ctx.log.warn({ accountId, err: toAppError(e).code }, 'the saved password of a removed account could not be deleted');
+    });
   }
 
   reorder(orderedIds: string[]): void {

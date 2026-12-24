@@ -177,7 +177,7 @@ it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { 
       const mail = mails.get(m.name)!;
       Object.assign(mail, { chosen: true, at: to });
       // The user sees it and moves it out: whatever became of an Empty before that, from now on it must live.
-      if (to !== null && ![TRASH, 'Junk', 'Shopping', 'Shop'].includes(to)) mail.mayDie = false;
+      if (to !== null && to !== TRASH && to !== 'Junk') mail.mayDie = false;
     }
     if (token) steps.push({ token, from: new Map(list.map((m) => [m.id, m])) });
   };

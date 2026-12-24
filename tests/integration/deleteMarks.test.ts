@@ -152,3 +152,30 @@ describe('mail that is marked as deleted on the server, and the user moves it', 
     expect([on('Archive'), asked]).toEqual([['One'], 1]);
   });
 });
+
+describe('a server without MOVE: copy, then delete', () => {
+  const plugins = DEFAULT_PLUGINS.filter((p) => p !== 'MOVE');
+
+  it('the delete is refused for now: our mark goes, the one that another program just set stays', async () => {
+    await boot({ inbox: [mail('One'), mail('Two')], plugins });
+    // The copies are made, then the line drops. Another program marks one of the two. The next try is refused.
+    const copy = server.raw.getCommandHandler('UID COPY') as (...a: unknown[]) => void;
+    server.raw.setCommandHandler('UID COPY', ((conn: unknown, c: unknown, data: unknown, done: unknown) => {
+      copy(conn, c, data, done);
+      setMark('INBOX', 'Two');
+      server.dropConnections();
+    }) as never);
+    let refused = 0;
+    server.rejectNext(['UID EXPUNGE'], { code: 'UNAVAILABLE', times: 1e6, before: () => void refused++ });
+    await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'move', destFolderId: folder('Archive') });
+    await waitFor('refused twice', async () => {
+      await h.engine.actions.flush(acc);
+      return refused > 1;
+    });
+    await h.engine.actions.barrier(acc);
+    expect([on('INBOX'), marked('INBOX'), count()]).toEqual([['One', 'Two'], ['Two'], 2]);
+    server.allowCommands();
+    await sent();
+    expect([on('INBOX'), on('Archive'), marked('Archive')]).toEqual([[], ['One', 'Two'], []]);
+  });
+});

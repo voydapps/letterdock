@@ -2081,7 +2081,7 @@ export class ActionService implements PendingOpsApi {
                     const { op } = i;
                     this.showCopy(op.p);
                     const flags = flagsOf(i);
-                    op.p = { ...op.p, sent: { ...mark, ...(flags ? { flags } : {}) } };
+                    op.p = { ...op.p, sent: { ...mark, ...(flags ? { flags } : {}) }, marked: op.p.marked ?? false };
                     this.queue.persistPayload(op);
                   }
                 }),
@@ -2090,6 +2090,14 @@ export class ActionService implements PendingOpsApi {
                   for (const { op } of items) {
                     if (op.p.sent || op.p.half) continue;
                     op.p = { ...op.p, half: true };
+                    this.queue.persistPayload(op);
+                  }
+                }),
+              isOurs: ({ op }) => op.p.marked ?? (op.p.sent !== undefined || op.p.half === true),
+              setOurs: (items, marked) =>
+                this.queue.atomic(() => {
+                  for (const { op } of items) {
+                    op.p = { ...op.p, marked };
                     this.queue.persistPayload(op);
                   }
                 }),

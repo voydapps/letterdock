@@ -467,11 +467,16 @@ export async function moveMails<T extends MoveItem>(
     nowFlags(i: T, flags: string[]): void;
     /** The copies of these are in the target already, and now they are taken out of the source. Store that too. */
     beforeRemove(items: readonly T[]): void;
+    /** Was this one marked as deleted by us? And: these are now, or not any more (see `OurMarks`). */
+    isOurs(i: T): boolean;
+    setOurs(items: readonly T[], marked: boolean): void;
   },
 ): Promise<MoveResult<T>> {
   const res: MoveResult<T> = { of: new Map(), srcUv: null, destUv: null, rebuilt: false };
   const open = () => o.items.filter((i) => !res.of.has(i));
   const canMove = c.capabilities.has('MOVE');
+  const withUid = (uids: readonly number[]) => o.items.filter((i) => at.has(i) && uids.includes(at.get(i)!));
+  const ours: OurMarks = { has: (uid) => withUid([uid]).some((i) => o.isOurs(i)), set: (uids, marked) => o.setOurs(withUid(uids), marked) };
 
   // 1. Where are they now?
   const here = await locate(c, o.from, o.fromUv, o.items);
@@ -505,7 +510,7 @@ export async function moveMails<T extends MoveItem>(
     // A flag that was set since the copy was made is only on the first one: that one stays, and so does the copy.
     const flagged = await flaggedOf(twice);
     for (const i of flagged) res.of.set(i, { is: 'home', uid: at.get(i)!, why: 'flagged' });
-    if (flagged.size > 0) await unmark(c, [...flagged].map((i) => at.get(i)!)); // (from a try that broke off)
+    if (flagged.size > 0) await takeBack(c, [...flagged].map((i) => at.get(i)!), ours); // (from a try that broke off)
     const rest = twice.filter((i) => !flagged.has(i));
     if (rest.length > 0) {
       if (!(await bringFlags(rest, (i) => found.hits.get(i)!.uid))) return res;
@@ -718,12 +723,14 @@ export async function moveMails<T extends MoveItem>(
 
   /** The second half of "copy, then delete". A temporary problem throws: the mark says that the copy may be there. */
   async function remove(items: T[], copyOf: (i: T) => number | null, mark?: Mark): Promise<void> {
+    const live = await present(c, items.map((i) => at.get(i)!), true);
+    if (live.size > 0) ours.set([...live], true);
     clearCommandFailure(c);
     if (await c.messageDelete(toSequenceSet(items.map((i) => at.get(i)!)), { uid: true })) return;
     const e = refusal(c, o.what, takeCommandFailure(c), o.log);
     if (e.appError.retryable) {
       // (The user can still take the move back, and then it must not be marked.)
-      await unmark(c, items.map((i) => at.get(i)!));
+      await takeBack(c, items.map((i) => at.get(i)!), ours);
       throw e;
     }
     // Marked as deleted, only not taken away: then it is hidden there, here and in other programs.

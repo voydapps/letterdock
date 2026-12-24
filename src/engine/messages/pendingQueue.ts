@@ -62,6 +62,8 @@ export interface MovePayload extends MailPayload {
    * this cannot be cancelled here any more.
    */
   half?: true;
+  /** The first one was marked as deleted by us (imap/moveMails.ts, OurMarks). Not set: an older version did not write it down. */
+  marked?: boolean;
   /**
    * Set when the folder is not on this PC any more: its path on the server. From then on the ids above mean
    * nothing (SQLite gives them to new folders).

@@ -32,7 +32,7 @@ import { call } from '../../lib/api';
 import { LIST_KEEP_PLACE_EVENT, LIST_MOVE_EVENT } from '../../lib/shortcuts';
 import { endDrag, startDrag } from '../../lib/dnd';
 import { snoozeGroup } from '../../lib/snooze';
-import { dateRuns, groupRuns } from '../../lib/listGroups';
+import { dateRuns, groupRuns, stickyLabel } from '../../lib/listGroups';
 import { inText, rowWhenText, whenText } from '../../lib/schedule';
 import { allMuted, allPinned, canMute, canSnoozeRole, openSnoozeMenu, setMuted, setPinned, snoozeMenuEntries, unsnoozeMessages } from '../../lib/light';
 import { canPinHere } from '../../lib/pinRules';
@@ -377,15 +377,7 @@ export function MessageList({ className }: { className?: string }) {
   }, [pendingId, loading, items, idToFlat, virtualizer]);
 
   // Sticky group label: the group of the item at the top of the scroller.
-  const sticky = useMemo(() => {
-    if (scrollTop <= 0) return null;
-    const top = vItems.find((v) => v.end > scrollTop);
-    if (!top) return null;
-    const f = flat[top.index];
-    if (!f) return null;
-    if (f.type === 'header' && top.start >= scrollTop) return null;
-    return f.label;
-  }, [scrollTop, vItems, flat]);
+  const sticky = useMemo(() => stickyLabel(vItems, flat, scrollTop, GROUP_HEADING_H), [scrollTop, vItems, flat]);
 
   const onRowClick = useCallback(
     (e: RME, m: ListItem) => {

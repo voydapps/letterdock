@@ -154,6 +154,13 @@ describe('a save after "Send later"', () => {
     expect(await allOut()).toBe(1);
   });
 
+  it('while the message is being built is a real save: when it cannot be scheduled, the text is still there', async () => {
+    const mail = await newMail('Kept');
+    const nobody = { ...mail, to: [] };
+    expect(await Promise.all([answer(plan(nobody)), answer(save(nobody))])).toEqual([expect.stringMatching(/recipient/), 'ok']);
+    expect([drafts(), (await planned()).length]).toEqual([1, 0]);
+  });
+
   it('of another text is refused, so its window keeps the text', async () => {
     const mail = await newMail('Other');
     const other = { ...mail, html: '<p>More</p>' };

@@ -584,9 +584,28 @@ describe('a click has no place because other jobs are silent', () => {
         await quiet(END / 5);
       }
       await job;
-      expect(runs).toBe(2);
+      expect(runs).toBe(lane === 'background' ? 2 : 1); // the second one gets the time at once
       await Promise.all(clicks);
     }
+    await s.pool.close();
+  });
+
+  it('a server that answers late is remembered for a while; one that never answered is not', async () => {
+    const s = slowServer(1);
+    /** How often a job runs that needs `ms`, with a click behind it. `Infinity`: only the first time. */
+    const runsOf = async (ms: number) => {
+      let runs = 0;
+      const job = s.pool.run('sync', (c) => s.command(c, runs++ === 0 || ms < Infinity ? ms : 5));
+      await Promise.all([job, s.click()]);
+      return runs;
+    };
+    expect(await runsOf(Infinity)).toBe(2);
+    expect(await runsOf(END * 1.25)).toBe(2); // (the one before proves nothing about the server)
+    expect(await runsOf(END * 1.25)).toBe(1);
+    expect(await runsOf(END * 1.25)).toBe(1);
+    const mind = (s.pool as unknown as { slowest: { at: number } }).slowest;
+    mind.at -= 31 * 60_000;
+    expect(await runsOf(END * 1.25)).toBe(2);
     await s.pool.close();
   });
 

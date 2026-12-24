@@ -238,6 +238,9 @@ export interface JobStart {
 const jobStarts = new WeakMap<ImapFlow, JobStart>();
 export const jobStartOf = (c: ImapFlow): JobStart | undefined => jobStarts.get(c);
 
+/** So long after its last late answer a server counts as slow. */
+const SLOW_KEEP_MS = 30 * 60_000;
+
 /** `since` of a resting connection that may be dead (see `doubt`). */
 const DOUBTED = -Infinity;
 
@@ -272,6 +275,8 @@ export class WorkPool {
   /** The running jobs: their connection, and since when it gives nothing. */
   private running = new Map<Job, { client: ImapFlow; bytes: number; at: number; asked: boolean; ended: boolean }>();
   private lookTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The longest time that a sync or background job waited for an answer that did come, and when that was last so. */
+  private slowest = { ms: 0, at: -Infinity };
   /** When the user opened something last. */
   private userAt = -Infinity;
 
@@ -375,9 +380,9 @@ export class WorkPool {
     this.lookTimer = null;
     if (this.closed || this.running.size === 0) return;
     const now = performance.now();
-    for (const r of this.running.values()) {
+    for (const [job, r] of this.running) {
       const bytes = r.client.stats?.().received ?? 0;
-      if (bytes !== r.bytes) Object.assign(r, { bytes, at: now, asked: false });
+      if (bytes !== r.bytes) this.gotBytes(job, r, bytes, now);
     }
     const quiet = [...this.running].filter(([, r]) => now - r.at >= this.quiet.ms);
     const queued = this.queues.user.length > 0;
@@ -385,7 +390,7 @@ export class WorkPool {
     // read, and are done again (see `execute`). It may only be slow, so each time it gets twice as long as before.
     const click = this.active >= this.maxSize() ? this.queues.user.find((j) => !j.helped) : undefined;
     if (click) {
-      const hang = [...this.running].filter(([job, r]) => job.priority !== 'user' && !r.ended && now - r.at >= this.quiet.endMs * 2 ** (job.ends ?? 0));
+      const hang = [...this.running].filter(([job, r]) => job.priority !== 'user' && !r.ended && now - r.at >= this.timeFor(job, now));
       const [job, r] = hang.find(([j]) => j.priority === 'background') ?? hang[0] ?? [];
       if (job && r) {
         click.helped = true;
@@ -399,6 +404,24 @@ export class WorkPool {
     for (const [, r] of ask) r.asked = true;
     this.lookTimer = setTimeout(() => this.look(), this.quiet.ms / 5);
     if (ask.length > 0) this.quiet.ask();
+  }
+
+  private gotBytes(job: Job, r: { bytes: number; at: number; asked: boolean }, bytes: number, now: number): void {
+    const ms = now - r.at;
+    if (job.priority !== 'user' && ms >= this.quiet.endMs) {
+      this.slowest = { ms: now - this.slowest.at > SLOW_KEEP_MS ? ms : Math.max(ms, this.slowest.ms), at: now };
+    }
+    Object.assign(r, { bytes, at: now, asked: false });
+  }
+
+  /**
+   * How long this job may get nothing before it gives its place to a click. Twice as long after each end. On a server
+   * that was seen to answer late, at once as long as that takes: else every job is ended some times for nothing.
+   */
+  private timeFor(job: Job, now: number): number {
+    let ms = this.quiet.endMs * 2 ** (job.ends ?? 0);
+    if (now - this.slowest.at <= SLOW_KEEP_MS) while (ms <= this.slowest.ms) ms *= 2;
+    return ms;
   }
 
   private pump(): void {
@@ -443,7 +466,10 @@ export class WorkPool {
       this.running.set(job, { client, bytes: client.stats?.().received ?? 0, at: performance.now(), asked: false, ended: false });
       if (!this.lookTimer) this.look();
       const result = await job.run(client);
-      if (this.running.get(job)?.ended) throw poolClosed(); // (some commands answer "nothing" then, instead of an error)
+      const r = this.running.get(job);
+      const bytes = client.stats?.().received ?? 0;
+      if (r && bytes !== r.bytes) this.gotBytes(job, r, bytes, performance.now()); // (its last answer)
+      if (r?.ended) throw poolClosed(); // (some commands answer "nothing" then, instead of an error)
       job.resolve(result);
       this.giveBack(client);
     } catch (e) {

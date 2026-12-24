@@ -1861,8 +1861,9 @@ export class ComposeService implements DraftsApi {
     let draftId = plan?.draftId ?? null;
     if (!draftId && meta) {
       // A scheduled message that failed has no draft any more: make one, or its text would be lost.
+      // (Or there is a draft next to it: see reattachDraft.)
       const d = this.repo.draft(meta.req.draftId);
-      if (!d) {
+      if (!d || scheduledId !== undefined) {
         draftId = this.reattachDraft(meta);
       } else {
         draftId = d.draft_id;
@@ -1873,7 +1874,7 @@ export class ComposeService implements DraftsApi {
       }
     }
     // It may have been sent: what the user writes now is another message.
-    const again = draftId === null || row.maybe_sent !== 1 ? null : this.repo.draft(draftId);
+    const again = meta && row.maybe_sent === 1 ? this.repo.draft(meta.req.draftId) : null;
     const own = again && again.message_id === meta?.messageId ? this.rekeyInDb(again) : undefined;
     return {
       draftId,

@@ -188,6 +188,32 @@ describe('a newer draft next to a message that waits (versions before 0.9 could 
     expect(files()).toBe(0);
   });
 
+  it.each(['refused', 'perhaps sent'])('that came from the schedule and was %s: both texts stay, and each is a message of its own', async (how) => {
+    const old = { ...(await newMail('Twice')), html: '<p>1 planned</p>' };
+    const newer = { ...old, html: '<p>2 newer</p>' };
+    await save(old);
+    const mid = () => h.engine.ctx.db.prepare('SELECT message_id FROM draft_state WHERE draft_id = ?').pluck().get(old.draftId);
+    const first = mid();
+    const { id } = await plan(old);
+    // (An old version that stopped between the two steps: the draft still has the Message-ID of the plan.)
+    (h.engine.compose as unknown as { saveDraftNow(r: SendReq): void }).saveDraftNow(newer);
+    h.engine.ctx.db.prepare('UPDATE draft_state SET message_id = ? WHERE draft_id = ?').run(first, old.draftId);
+    if (how === 'refused') smtp.failNextData(1, 550);
+    else smtp.nextData('acceptThenDrop');
+    await call('scheduled.sendNow', { id });
+    await waitFor('failed', async () => (await outbox())[0]?.state === 'failed');
+    await h.engine.compose.drain();
+    const { draftId } = await call<{ draftId: string }>('outbox.cancel', { outboxId: (await outbox())[0]!.id });
+    expect(texts()).toEqual([{ id: draftId, html: old.html }, { id: old.draftId, html: newer.html }]);
+    expect(draftId).not.toBe(old.draftId);
+    if (how === 'perhaps sent') expect(mid()).not.toBe(first); // (servers drop a second mail with the same one)
+    const before = smtp.mails.length;
+    expect(await answer(send({ ...old, draftId }))).toBe('ok');
+    expect(await answer(send(newer))).toBe('ok');
+    await waitFor('both sent', () => smtp.mails.length === before + 2);
+    expect(new Set(smtp.mails.map((m) => m.parsed.messageId)).size).toBe(smtp.mails.length);
+  });
+
   it('with the same text: it stays one draft with one copy', async () => {
     const mail = await newMail('Same');
     const { id } = await plan(mail);

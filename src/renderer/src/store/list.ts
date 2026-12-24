@@ -65,7 +65,7 @@ export function conversationItem(row: ConversationRow, folderId: number): ListIt
     messageIdHeader: null,
     subject: row.latest.title,
     from: row.latest.from,
-    to: [],
+    to: row.latest.to ?? [],
     cc: [],
     date: row.latest.date,
     snippet: row.latest.snippet,
@@ -124,6 +124,9 @@ interface ListState {
   nextCursor: PageCursor | null;
   canLoadOlder: boolean;
   endReached: boolean;
+  /** The server had nothing to give yet, and the start is not reached: not asked again until the user wants it. */
+  olderPaused: boolean;
+  loadOlderAgain: () => Promise<void>;
   total: number | null;
   loading: boolean;
   loadingMore: boolean;
@@ -375,6 +378,11 @@ export const useList = create<ListState>((set, get) => ({
   nextCursor: null,
   canLoadOlder: false,
   endReached: false,
+  olderPaused: false,
+  loadOlderAgain: () => {
+    set({ olderPaused: false });
+    return get().loadMore();
+  },
   total: null,
   loading: false,
   loadingMore: false,
@@ -429,6 +437,7 @@ export const useList = create<ListState>((set, get) => ({
             nextCursor: null,
             canLoadOlder: false,
             endReached: false,
+            olderPaused: false,
             total: null,
             selectedIds: [],
             anchorId: null,
@@ -495,17 +504,20 @@ export const useList = create<ListState>((set, get) => ({
       }
       return;
     }
-    if (s.canLoadOlder && !s.endReached) {
+    if (s.canLoadOlder && !s.endReached && !s.olderPaused) {
       set({ loadingMore: true });
       try {
         let fetched = 0;
+        let reachedStart = true;
         for (const folderId of olderFolderIds(scope)) {
           const r = await call('sync.loadOlder', { folderId });
           fetched += r.fetched;
+          reachedStart &&= r.reachedStart;
         }
         if (mine !== seq) return;
         if (fetched === 0) {
-          set({ loadingMore: false, endReached: true });
+          // Nothing came: the end only when every folder says so.
+          set({ loadingMore: false, ...(reachedStart ? { endReached: true } : { olderPaused: true }) });
           return;
         }
         // Sender and Subject sorts page by a sort key the UI never builds, and oldest-first puts the
@@ -516,7 +528,9 @@ export const useList = create<ListState>((set, get) => ({
           const before = get().items.length;
           await get().refresh(PAGE);
           if (mine !== seq) return;
-          set((cur) => ({ loadingMore: false, ...(cur.items.length <= before ? { endReached: true } : {}) }));
+          // Nothing new shows (the Unread filter, for one): the end only when the server says so.
+          const nothing = reachedStart ? { endReached: true } : { olderPaused: true };
+          set((cur) => ({ loadingMore: false, ...(cur.items.length <= before ? nothing : {}) }));
           return;
         }
         const last = get().items[get().items.length - 1];
@@ -528,7 +542,8 @@ export const useList = create<ListState>((set, get) => ({
           items: [...get().items, ...fresh],
           nextCursor: res.nextCursor,
           canLoadOlder: res.canLoadOlderFromServer,
-          endReached: fresh.length === 0 && !res.nextCursor,
+          endReached: fresh.length === 0 && !res.nextCursor && reachedStart,
+          olderPaused: fresh.length === 0 && !res.nextCursor && !reachedStart,
           loadingMore: false,
         });
         set(syncAll(get()));

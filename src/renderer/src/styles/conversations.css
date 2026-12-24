@@ -24,7 +24,7 @@
   white-space: nowrap;
 }
 .cparts .cn .u {
-  font-weight: 600;
+  font-weight: 700;
 }
 /* The count never gets cut off; only the names are shortened. */
 .cparts .cc {
@@ -36,7 +36,7 @@
   color: var(--t3);
 }
 .row .snp .you {
-  color: var(--t3);
+  color: var(--t2);
 }
 
 /* ---------- stacked reading pane ---------- */
@@ -122,9 +122,18 @@
 }
 .chead:focus-visible {
   outline: none;
+  box-shadow: none;
+}
+html[data-kb] .chead:focus-visible {
   box-shadow:
     inset 0 0 0 2px var(--ring-o),
     inset 0 0 0 3px var(--ring-i);
+}
+@media (forced-colors: active) {
+  html[data-kb] .chead:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .chrow .addr-link {
   position: relative;
@@ -139,22 +148,9 @@
   border-radius: 50%;
   background: var(--accent);
 }
-.cav {
-  flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--accent-sub);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-size: 12px;
-  font-weight: 600;
-}
 .ccard.open .cav {
   width: 32px;
   height: 32px;
-  font-size: 13px;
 }
 .cmain {
   flex: 1;

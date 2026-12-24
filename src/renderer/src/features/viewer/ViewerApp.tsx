@@ -7,7 +7,7 @@ import { ContactPopoverHost } from '../../components/ContactPopover';
 import { Icon } from '../../components/Icon';
 import { MessageView } from '../reading/ReadingPane';
 import { MailDialogsHost } from '../dialogs/MailDialogs';
-import { useApp } from '../../store/app';
+import { neverUnread, useApp } from '../../store/app';
 import { useList } from '../../store/list';
 import { undoChanged, undoWithToken } from '../../store/undo';
 import { handleOutboxEvent } from '../../store/outbox';
@@ -170,7 +170,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
         // Focus by code is not keyboard focus: no ring until the user tabs back in (see .mbody iframe in app.css).
         el.setAttribute('data-autofocus', '');
         el.addEventListener('blur', () => el.removeAttribute('data-autofocus'), { once: true });
-        el.focus();
+        el.focus({ preventScroll: true }); // the window opens at the subject, not at the body
       }
       if (el || tries > 30) clearInterval(h);
     }, 100);
@@ -216,7 +216,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
           });
         case 'markUnread':
           return run(() => {
-            if (live) void applyToMessages([messageId], { type: 'markRead', read: false });
+            if (live && !(header && neverUnread(header.folderId))) void applyToMessages([messageId], { type: 'markRead', read: false });
           });
         case 'move':
           return run(() => {
@@ -237,7 +237,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [messageId, gone, left]);
+  }, [messageId, gone, left, header]);
 
   let content;
   if (load.status === 'loading' || (load.status === 'ready' && !header)) {

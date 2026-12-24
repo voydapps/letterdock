@@ -103,7 +103,7 @@ export function reportQueueFailure(e: Failed): void {
 export function reportDroppedChanges(e: Dropped): void {
   if (e.reason !== 'uidvalidity') return;
   toast(
-    `Some changes to ${accountName(e.accountId)} could not be sent, because the server rebuilt its mailbox.`,
+    `Some changes to ${accountName(e.accountId)} were not sent, because the server rebuilt its mailbox. Please make them again.`,
     { duration: 6000 },
   );
 }
@@ -131,7 +131,7 @@ export function cutOffText({ action, moved, gone, stayed }: SelectionCut, what =
     else parts.push(n(moved, 'was moved', 'were moved'));
   }
   if (gone > 0) parts.push(n(gone, 'was deleted for good', 'were deleted for good'));
-  return `${what} while it ${moved > 0 ? 'moved' : 'deleted'} messages: ${[...parts, `${stayed.toLocaleString('en-US')} stayed`].join(', ')}.`;
+  return `${what} while it ${moved > 0 ? 'moved' : 'deleted'} messages: ${[...parts, `${stayed.toLocaleString('en-US')} stayed`].join(', ')}. Select the rest again to finish.`;
 }
 
 /** After an undo that said "restored": the server did not have these where the undo took them from. */

@@ -248,6 +248,8 @@ export class PendingQueue {
   private byMsg = new Map<string, Map<number, PendingOp[]>>();
   /** Accounts that changed inside `atomic()`; null outside of it. */
   private dirty: Set<string> | null = null;
+  /** What `atomic()` took out: when it fails, the same objects come back (the one that is being sent counts its tries). */
+  private out: PendingOp[] = [];
 
   constructor(
     private readonly db: Db,
@@ -333,6 +335,7 @@ export class PendingQueue {
     } catch (e) {
       // The table went back to what it was: so does the list in memory.
       const known = new Map<number, PendingOp>();
+      for (const o of this.out) known.set(o.id, o);
       for (const l of this.ops.values()) for (const o of l) known.set(o.id, o);
       this.ops.clear();
       this.byMsg.clear();
@@ -340,6 +343,7 @@ export class PendingQueue {
       throw e;
     } finally {
       this.dirty = null;
+      this.out = [];
       for (const a of dirty) this.onChange(a);
     }
   }
@@ -534,6 +538,7 @@ export class PendingQueue {
     }
     if (l[lo] !== op) return; // removed before: its number may belong to another op by now
     l.splice(lo, 1);
+    if (this.dirty) this.out.push(op);
     this.deleteStmt ??= this.db.prepare('DELETE FROM pending_op WHERE id = ?');
     this.deleteStmt.run(op.id);
     const m = msgIdOf(op);

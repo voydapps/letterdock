@@ -32,7 +32,7 @@ export const DEFAULT_SORT: ListSort = { sort: 'date', direction: 'desc' };
 
 export type Page = 'mail' | 'settings';
 export type SettingsSection =
-  'accounts' | 'general' | 'appearance' | 'mail' | 'rules' | 'notifications' | 'keys' | 'shortcuts' | 'about';
+  'accounts' | 'general' | 'appearance' | 'reading' | 'writing' | 'privacy' | 'storage' | 'rules' | 'notifications' | 'shortcuts' | 'keys' | 'about';
 export type SettingsAnchor = 'quick-replies';
 export type Density = 'compact' | 'comfortable' | 'roomy';
 export type LayoutMode = 'wide' | 'medium' | 'narrow';
@@ -43,6 +43,8 @@ export const LIMITS = {
   readingMin: 360,
 };
 export const ROW_HEIGHT: Record<Density, number> = { compact: 56, comfortable: 68, roomy: 80 };
+/** Height of a date (or group) heading in the list, the same number as `.ghead` in app.css. */
+export const GROUP_HEADING_H = 32;
 
 export interface AddAccountRequest {
   initialEmail?: string;
@@ -120,6 +122,8 @@ interface UiState {
   page: Page;
   settingsSection: SettingsSection;
   settingsAccountId: AccountId | null;
+  /** Text of the "Search settings" field. Opening any page empties it. */
+  settingsQuery: string;
   /** A part of the settings page to scroll to and focus once (cleared by that part). */
   settingsAnchor: SettingsAnchor | null;
   view: View;
@@ -140,6 +144,8 @@ interface UiState {
   /** Which sync popover is open: the title bar button's or the status bar's. They never open together. */
   syncPopover: 'title' | 'bar' | null;
   searchFocusTick: number;
+  /** Ctrl+, : Settings takes the focus into its search field. */
+  focusSettings: boolean;
   /** Message to select once the list has it (from ui:openMessage). */
   pendingOpenMessageId: number | null;
   moveDialog: MessageId[] | null;
@@ -165,7 +171,8 @@ interface UiState {
   set: (p: Partial<UiState>) => void;
   setView: (v: View) => void;
   toggleExpanded: (id: AccountId, value?: boolean) => void;
-  openSettings: (section?: SettingsSection, accountId?: AccountId | null, anchor?: SettingsAnchor) => void;
+  /** 'mail' is the old name of Reading and Writing: the main process and the message windows still send it. */
+  openSettings: (section?: SettingsSection | 'mail', accountId?: AccountId | null, anchor?: SettingsAnchor) => void;
   closeSettings: () => void;
   startSearch: (query: string, accountId: AccountId | null) => void;
   exitSearch: () => void;
@@ -194,6 +201,7 @@ export const useUi = create<UiState>()(
       page: 'mail',
       settingsSection: 'accounts',
       settingsAccountId: null,
+      settingsQuery: '',
       settingsAnchor: null,
       view: { kind: 'all' },
       prevView: { kind: 'all' },
@@ -209,6 +217,7 @@ export const useUi = create<UiState>()(
       searchHint: false,
       syncPopover: null,
       searchFocusTick: 0,
+      focusSettings: false,
       pendingOpenMessageId: null,
       moveDialog: null,
       confirmPermanent: null,
@@ -236,9 +245,11 @@ export const useUi = create<UiState>()(
         set((s) => ({
           page: 'settings',
           drawerOpen: false,
-          settingsSection: section ?? s.settingsSection,
+          settingsSection:
+            section === 'mail' ? (anchor === 'quick-replies' ? 'writing' : 'reading') : (section ?? s.settingsSection),
           settingsAccountId: accountId === undefined ? null : accountId,
           settingsAnchor: anchor ?? null,
+          settingsQuery: '',
         })),
       closeSettings: () => set({ page: 'mail' }),
       startSearch: (query, accountId) =>

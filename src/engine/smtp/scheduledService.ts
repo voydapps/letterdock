@@ -7,8 +7,7 @@
 // Not sending twice: the row becomes 'sending' in the same transaction that makes the Outbox row. From
 // there on the Outbox decides, with the same rules as for any other message (see composeService.ts, "send &
 // outbox"), also after a crash.
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile, rm } from 'node:fs/promises';
 import type {
   Address,
   AppError,
@@ -18,9 +17,10 @@ import type {
   ScheduledItem,
   ScheduledNextDue,
   ScheduleSendReq,
+  SendReq,
 } from '../../shared/ipc';
 import { MAX_SCHEDULED } from '../../shared/ipc';
-import { AppException, toAppError } from '../../shared/errors';
+import { AppException, isDiskFull, toAppError } from '../../shared/errors';
 import type { EngineContext, SchedulerApi } from '../context';
 import { addressList, outboxMeta, parseColumn } from '../db/json';
 import { ScheduledRepo, type ScheduledRow } from '../db/repos/scheduledRepo';
@@ -91,9 +91,9 @@ export class ScheduledService implements SchedulerApi {
       } else if (never && now - r.send_at > HOLD_AFTER_MS) {
         // It never left and is a day late by now: back to the schedule, where it is held for the user.
         this.ctx.db.transaction(() => {
-          this.compose.dropRow(out);
           this.repo.update(r.id, { status: 'scheduled', outbox_id: null, sending_since: null });
-        })();
+          return this.compose.dropRow(out);
+        })()();
       } else {
         this.active.add(r.id);
         this.repo.update(r.id, { outbox_id: out.id });
@@ -130,11 +130,13 @@ export class ScheduledService implements SchedulerApi {
     scheduledId: number | undefined,
     result: 'sent' | 'failed' | 'unclear',
     error?: AppError,
-  ): void {
+  ): () => void {
     const row = scheduledId !== undefined ? this.repo.get(scheduledId) : this.repo.byOutbox(outboxId);
-    if (!row) return;
-    this.finish(row.id);
-    if (result === 'failed') {
+    if (!row) return () => undefined;
+    const after = this.finishInDb(row);
+    return () => {
+      after();
+      if (result !== 'failed') return;
       this.ctx.hub.emit({
         type: 'scheduled:failed',
         accountId: row.account_id,
@@ -142,30 +144,39 @@ export class ScheduledService implements SchedulerApi {
         outboxId,
         error: error ?? toAppError(new AppException('INTERNAL', 'Could not send the message.')),
       });
-    }
+    };
   }
 
-  onOutboxCancelled(scheduledId: number): string | null {
+  /** Runs in the transaction of the Outbox. `after`: to do when that is committed. */
+  onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void } {
     const r = this.repo.get(scheduledId);
-    if (!r) return null;
+    if (!r) return { draftId: null, after: () => undefined };
     let draftId: string | null = null;
     try {
       const meta = metaOf(r);
       if (meta) draftId = this.compose.reattachDraft(meta, r.send_at);
     } catch (e) {
+      if (isDiskFull(e)) throw e; // nothing is cancelled then
       this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not restore a cancelled scheduled message');
     }
-    this.finish(r.id);
-    return draftId;
+    return { draftId, after: this.finishInDb(r) };
+  }
+
+  planOf(draftId: string): SendReq | null | undefined {
+    const r = this.repo.byDraft(draftId);
+    return r ? (metaOf(r)?.req ?? null) : undefined;
   }
 
   /** An account is going away: its scheduled messages and their files go with it. */
-  async forgetAccount(accountId: string): Promise<void> {
-    for (const r of this.repo.list(accountId)) {
-      await rm(r.raw_path, { force: true }).catch(() => undefined);
-      await this.compose.dropPickedFiles(this.tokensOf(r));
-      this.active.delete(r.id);
-    }
+  forgetAccount(accountId: string): () => Promise<void> {
+    const rows = this.repo.list(accountId);
+    return async () => {
+      for (const r of rows) {
+        this.active.delete(r.id);
+        await rm(r.raw_path, { force: true }).catch(() => undefined);
+        await this.compose.dropPickedFiles(this.tokensOf(r));
+      }
+    };
   }
 
   recheck(): Promise<void> {
@@ -323,11 +334,14 @@ export class ScheduledService implements SchedulerApi {
     }
     const content = req.draft ?? this.compose.savedContent(req.draftId);
     if (!content) throw new AppException('NOT_FOUND', 'This draft is no longer available.');
+    return this.compose.order('plan', content, req.sendAt, () => this.plan(content, req.sendAt));
+  }
 
+  private async plan(content: SendReq, sendAt: number): Promise<ScheduledItem> {
     // Same checks as Send; builds the finished mail now (From, signature, quote, attachments).
     const { raw, meta } = await this.compose.buildForSchedule(content);
     const now = this.ctx.now();
-    const id = this.repo.insert({
+    const row = {
       accountId: content.accountId,
       draftId: content.draftId,
       subject: content.subject,
@@ -335,22 +349,18 @@ export class ScheduledService implements SchedulerApi {
       ccJson: JSON.stringify(content.cc),
       snippet: makeSnippet(null, content.html),
       hasAttachments: content.attachmentTokens.length > 0,
-      sendAt: req.sendAt,
+      sendAt,
       createdAt: now,
       metaJson: JSON.stringify(meta),
       messageId: meta.messageId,
-    });
-    const path = join(this.ctx.dataDir, 'scheduled', `${id}.eml`);
-    try {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, raw);
-    } catch (e) {
-      this.repo.delete(id);
-      throw new AppException('INTERNAL', 'Could not keep the message for later.', { details: String(e) });
-    }
-    this.repo.setRawPath(id, path);
-    // It is not a draft any more (and is never uploaded to the server Drafts folder).
-    this.compose.detachDraft(content.draftId);
+    };
+    // All or nothing. It is not a draft any more (and is never uploaded to the server Drafts folder).
+    const { id, after } = await this.compose.addRow(
+      raw,
+      (rawPath) => ({ id: this.repo.insert({ ...row, rawPath }), after: this.compose.detachDraft(content.draftId) }),
+      'scheduled',
+    );
+    after();
     this.changed();
     return this.toItem(this.require(id));
   }
@@ -383,8 +393,10 @@ export class ScheduledService implements SchedulerApi {
     }
     const meta = metaOf(r);
     if (!meta) throw new AppException('INTERNAL', DAMAGED);
-    const draftId = this.compose.reattachDraft(meta, r.send_at);
-    this.repo.delete(id);
+    const draftId = this.compose.toDraft(meta, () => {
+      this.repo.delete(id);
+      return this.compose.reattachDraft(meta, r.send_at);
+    });
     void rm(r.raw_path, { force: true }).catch(() => undefined);
     this.changed();
     return { draftId, sendAt: r.send_at };
@@ -406,11 +418,17 @@ export class ScheduledService implements SchedulerApi {
   /** The message has left (or failed for good): forget the plan and its file. */
   private finish(id: number): void {
     const r = this.repo.get(id);
-    if (!r) return;
-    this.active.delete(id);
-    this.repo.delete(id);
-    void rm(r.raw_path, { force: true }).catch(() => undefined);
-    this.changed();
+    if (r) this.finishInDb(r)();
+  }
+
+  /** The database part of `finish`. The caller runs what it returns when that is committed. */
+  private finishInDb(r: ScheduledRow): () => void {
+    this.repo.delete(r.id);
+    return () => {
+      this.active.delete(r.id);
+      void rm(r.raw_path, { force: true }).catch(() => undefined);
+      this.changed();
+    };
   }
 
   /** Unreadable data: the message stays in the list as failed, and the others go on. */

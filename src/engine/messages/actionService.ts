@@ -33,6 +33,7 @@ import { HeldOps, Resting, type OpPlaces } from './heldOps';
 import { Turns } from './turns';
 import { mailId, remember, rowKey, sameMail, type Remembered } from './identity';
 import { chunk, toSequenceSet } from '../imap/syncDiff';
+import { DISK_FULL_TEXT, isDiskFull } from '../db/dbErrors';
 import { MARKS_AT, readNote, writeNote } from '../db/folderNotes';
 import { fetchMails } from '../imap/findByMessageId';
 import { isTooMuch } from '../imap/errors';
@@ -1142,7 +1143,7 @@ export class ActionService implements PendingOpsApi {
           const folder = this.ctx.folders.row(folderId);
           const missing = folder ? mails.filter((m) => this.rowsLike(folder.id, m).length === 0) : [];
           if (!folder || missing.length === 0) return;
-          const { unsure, alike } = await session.run('sync', (c) => fetchMails(this.ctx, c, folder, missing));
+          const { unsure, alike } = await session.read((c) => fetchMails(this.ctx, c, folder, missing));
           this.forgetMarks(folderId, missing.filter((m) => !unsure.has(m) && !alike.has(m) && this.rowsLike(folderId, m).length === 0));
         })
         .catch((e) => {
@@ -1642,8 +1643,9 @@ export class ActionService implements PendingOpsApi {
         outcome = await this.executeBatch(accountId, batch);
       } catch (e) {
         // A bug or an unexpected failure: keep the changes, count the try, try again later.
-        this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'queued change failed');
-        this.queue.noteFailure(batch, String((e as Error)?.message ?? e));
+        const why = isDiskFull(e) ? DISK_FULL_TEXT : String((e as Error)?.message ?? e);
+        this.ctx.log.warn({ err: why }, 'queued change failed');
+        this.queue.noteFailure(batch, why);
         outcome = 'stalled';
       } finally {
         this.queue.setInFlight(batch, false);
@@ -2672,19 +2674,30 @@ export class ActionService implements PendingOpsApi {
    * mark is queued: it is sent after a move of that message that still waits, and after a restart.
    */
   markReplied(rowId: MessageId, kind: 'answered' | 'forwarded'): void {
+    this.atomic(() => this.repliedInDb(rowId, kind))?.();
+  }
+
+  atomic<T>(work: () => T): T {
+    return this.queue.atomic(work);
+  }
+
+  /** The database part of `markReplied`, for `atomic`. The caller runs what it returns when that is committed (not before). */
+  repliedInDb(rowId: MessageId, kind: 'answered' | 'forwarded'): (() => void) | undefined {
     const row = this.ctx.messages.row(rowId);
-    if (!row) return;
+    if (!row) return undefined;
     // The local mark is the source of truth for the list (DESIGN-SPEC 3.16): a server that refuses
     // the flag (Gmail and custom keywords) never clears it. `.eml` file replies have no row: no mark.
     this.ctx.messages.setFlagColumn([rowId], kind === 'answered' ? 'flag_answered' : 'flag_forwarded', true);
-    this.ctx.hub.changed({ folderIds: [row.folder_id], updated: [rowId] });
     this.queue.addRaw(row.account_id, 'replied', {
       msgId: row.id,
       ...remember(row),
       folderId: row.folder_id,
       flag: kind === 'answered' ? '\\Answered' : '$Forwarded',
     });
-    this.kick(row.account_id);
+    return () => {
+      this.ctx.hub.changed({ folderIds: [row.folder_id], updated: [rowId] });
+      this.kick(row.account_id);
+    };
   }
 
   /** Set the Answered / Forwarded flag. Best effort: a final refusal just drops the mark. */

@@ -147,7 +147,7 @@ export class ViewerWindows {
   }
 }
 
-function focusWindow(w: BrowserWindow): void {
+export function focusWindow(w: BrowserWindow): void {
   if (w.isMinimized()) w.restore();
   w.show();
   w.focus();

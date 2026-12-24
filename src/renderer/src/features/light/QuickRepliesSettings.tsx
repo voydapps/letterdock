@@ -1,4 +1,4 @@
-// Settings > Mail > QUICK REPLIES (DESIGN-SPEC 3.13.4). Loads when the Mail page opens; read only from settings.
+// Settings > Writing > QUICK REPLIES (DESIGN-SPEC 3.13.4). Loads when the Writing page opens; read only from settings.
 import { useEffect, useId, useRef, useState } from 'react';
 import { MAX_QUICK_REPLIES, QUICK_REPLY_NAME_MAX, QUICK_REPLY_TEXT_MAX, type QuickReply } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
@@ -104,7 +104,6 @@ export default function QuickRepliesSettings() {
           <Icon name="msg-text" size={24} />
           <b>No quick replies yet</b>
           <span>Save text you write often, like a thank-you or a meeting reply.</span>
-          <Button size="sm" onClick={() => setEditing('new')}>New quick reply</Button>
         </div>
       ) : (
         <ul className="qr-list" aria-labelledby="h-qr">

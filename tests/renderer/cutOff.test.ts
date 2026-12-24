@@ -13,19 +13,19 @@ const text = (action: SelectionCut['action'], moved: number, gone: number, staye
 
 it('the words', () => {
   expect(text('delete', 1240, 0, 1858)).toBe(
-    'Letterdock was closed while it moved messages: 1,240 are in Trash, 1,858 stayed.',
+    'Letterdock was closed while it moved messages: 1,240 are in Trash, 1,858 stayed. Select the rest again to finish.',
   );
   expect(text('delete', 1, 20, 3)).toBe(
-    'Letterdock was closed while it moved messages: 1 is in Trash, 20 were deleted for good, 3 stayed.',
+    'Letterdock was closed while it moved messages: 1 is in Trash, 20 were deleted for good, 3 stayed. Select the rest again to finish.',
   );
   expect(text('deletePermanent', 0, 1, 3)).toBe(
-    'Letterdock was closed while it deleted messages: 1 was deleted for good, 3 stayed.',
+    'Letterdock was closed while it deleted messages: 1 was deleted for good, 3 stayed. Select the rest again to finish.',
   );
   expect(text('spam', 7, 0, 3)).toBe(
-    'Letterdock was closed while it moved messages: 7 are in Spam, 3 stayed.',
+    'Letterdock was closed while it moved messages: 7 are in Spam, 3 stayed. Select the rest again to finish.',
   );
   expect(text('archive', 200, 0, 300)).toBe(
-    'Letterdock was closed while it moved messages: 200 were moved, 300 stayed.',
+    'Letterdock was closed while it moved messages: 200 were moved, 300 stayed. Select the rest again to finish.',
   );
 });
 
@@ -70,7 +70,7 @@ it('is said after the start, and when the engine started again, until the user c
   expect(lines()).toEqual([]);
   ready = true;
   await restarted();
-  const closed = 'Letterdock was closed while it moved messages: 5 are in Trash, 6 stayed.';
+  const closed = 'Letterdock was closed while it moved messages: 5 are in Trash, 6 stayed. Select the rest again to finish.';
   expect(lines()).toEqual([[closed, 0]]);
   await restarted();
   expect(lines()).toHaveLength(1);
@@ -78,7 +78,7 @@ it('is said after the start, and when the engine started again, until the user c
   cut = { action: 'delete', moved: 7, gone: 0, stayed: 8 };
   await restarted();
   expect(lines()[1]).toEqual([
-    'The mail engine stopped while it moved messages: 7 are in Trash, 8 stayed.',
+    'The mail engine stopped while it moved messages: 7 are in Trash, 8 stayed. Select the rest again to finish.',
     0,
   ]);
   await act(async () => root.unmount());

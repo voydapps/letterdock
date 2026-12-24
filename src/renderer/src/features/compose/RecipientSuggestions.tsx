@@ -2,10 +2,8 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { ContactSuggestion } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
-import { AccountBadge } from '../../components/ui';
+import { AccountBadge, Initials } from '../../components/ui';
 import { useApp } from '../../store/app';
-import { PALETTE } from '../../lib/colors';
-import { initials } from '../../lib/format';
 import { useAccountColor } from '../../lib/hooks';
 
 const DAY = 86_400_000;
@@ -41,12 +39,6 @@ export function highlight(text: string, query: string, kind: 'name' | 'address')
       {text.slice(at + q.length)}
     </>
   );
-}
-
-function hash(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0;
-  return Math.abs(h);
 }
 
 export function hintOf(c: ContactSuggestion, now = Date.now()): string {
@@ -124,7 +116,6 @@ export function RecipientSuggestions({
           const hint = other && !c.isOwn ? `From ${other.displayName}` : hintOf(c);
           const firstOther = !!other && !items.slice(0, i).some((x) => x.otherAccountId) && i > 0;
           const shownName = c.name ?? c.address;
-          const tint = PALETTE[hash(c.address) % PALETTE.length]!;
           const active = i === activeIndex;
           return (
             <div
@@ -143,9 +134,7 @@ export function RecipientSuggestions({
                 if (!active) onHover(i);
               }}
             >
-              <span className="rsug-av" style={{ ['--tint' as string]: tint.light }} aria-hidden="true">
-                {initials(shownName)}
-              </span>
+              <Initials name={shownName} />
               <span className="rsug-tx">
                 <span className="rsug-nm">{highlight(shownName, query, c.name ? 'name' : 'address')}</span>
                 {c.name ? <span className="rsug-ad">{highlight(c.address, query, 'address')}</span> : null}

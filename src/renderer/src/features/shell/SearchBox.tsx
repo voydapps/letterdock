@@ -3,6 +3,8 @@ import { Icon } from '../../components/Icon';
 import { IconButton } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useUi } from '../../store/ui';
+import { useList } from '../../store/list';
+import { focusList } from './useGlobalShortcuts';
 import { useAccountColor } from '../../lib/hooks';
 import { SEARCH_OPERATORS } from '../../lib/search';
 
@@ -11,6 +13,24 @@ const QUICK: { label: string; text: string }[] = [
   { label: 'Flagged', text: 'is:flagged' },
   { label: 'Has attachment', text: 'has:attachment' },
 ];
+
+/** The list takes the focus from the search box, when its rows are there. Not if the user went elsewhere. */
+function focusResults(): void {
+  const go = () =>
+    setTimeout(() => {
+      const at = document.activeElement;
+      if (!at || at === document.body || at.closest('#pane-list')) focusList();
+    }, 0);
+  // (After the list has started to load.)
+  setTimeout(() => {
+    if (!useList.getState().loading) return void go();
+    const off = useList.subscribe((s) => {
+      if (s.loading) return;
+      off();
+      go();
+    });
+  }, 0);
+}
 
 /** The title-bar search box with its dropdown (DESIGN-SPEC 3.8). */
 export function SearchBox({
@@ -50,6 +70,7 @@ export function SearchBox({
     setOpen(false);
     setHelp(false);
     inputRef.current?.blur();
+    focusResults();
   };
 
   const clear = () => {
@@ -103,6 +124,7 @@ export function SearchBox({
               setOpen(false);
               if (useUi.getState().view.kind === 'search') useUi.getState().exitSearch();
               inputRef.current?.blur();
+              focusResults();
             }
           }}
         />

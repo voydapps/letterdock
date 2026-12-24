@@ -3,7 +3,7 @@
 // mailbox mail, so the message window shows them with the same code. Nothing is written to a mailbox,
 // the database or the search index. A message lives until its window closes (`close`).
 import type { EmailAddress } from 'mailparser';
-import type { Account, Address, AttachmentInfo, EmlComposeMode, EmlMessage, MessageBody, MessageHeader } from '../../shared/ipc';
+import type { Address, AttachmentInfo, EmlComposeMode, EmlMessage, MessageBody, MessageHeader } from '../../shared/ipc';
 import { EML_ERROR_TEXT, EML_MAX_BYTES, EML_MAX_OPEN, hasMsgMagic, type EmlErrorCode } from '../../shared/emlErrors';
 import { AppException } from '../../shared/errors';
 import { displayFileName } from '../../shared/fileName';
@@ -329,9 +329,4 @@ export class EmlService {
         : [];
     return this.compose(e.message.body, mode, files);
   }
-}
-
-/** The account a reply from a file uses: the first one that is turned on (same as a new message). */
-export function defaultAccount(accounts: Account[]): Account | undefined {
-  return accounts.find((a) => a.enabled) ?? accounts[0];
 }

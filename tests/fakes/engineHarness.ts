@@ -141,6 +141,7 @@ export async function createHarness(
     prefetchGapMs: opts.prefetchGapMs ?? 0,
     prefetchPauseMs: opts.prefetchPauseMs,
     gapCheckDelayMs: opts.gapCheckDelayMs ?? 3_600_000,
+    snippetRepairDelayMs: 0,
     online: opts.online,
     appVersion: opts.appVersion,
     parseWorkerFile: opts.parseWorkerFile,

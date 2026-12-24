@@ -516,6 +516,7 @@ export class ConversationService {
         from: latest.from_addr
           ? { name: latest.from_name ?? undefined, address: latest.from_addr }
           : null,
+        to: rowToHeader(latest).to,
       },
       folderMessageIds,
       messageIds: msgs.map((m) => m.id),

@@ -11,7 +11,7 @@ import {
   stripDangerousTags,
 } from '../../src/main/print/printDocument';
 import { schemas } from '../../src/main/ipcSchemas';
-import { DEFAULT_VIEWER_SIZE, parseViewerSize, viewerHash } from '../../src/main/viewerState';
+import { viewerHash } from '../../src/main/viewerState';
 import { isMainChannel } from '../../src/shared/channels';
 
 describe('findMailtoArg', () => {
@@ -63,17 +63,8 @@ describe('computeMailtoStatus', () => {
 });
 
 describe('message window helpers', () => {
-  it('builds the hash and reads a saved size safely', () => {
+  it('builds the hash', () => {
     expect(viewerHash(42)).toBe('msg=42');
-    expect(parseViewerSize(null)).toEqual(DEFAULT_VIEWER_SIZE);
-    expect(parseViewerSize('not json')).toEqual(DEFAULT_VIEWER_SIZE);
-    expect(parseViewerSize('{"width":"x","height":5}')).toEqual(DEFAULT_VIEWER_SIZE);
-    expect(parseViewerSize('{"width":1000,"height":700,"maximized":true}')).toEqual({
-      width: 1000,
-      height: 700,
-      maximized: true,
-    });
-    expect(parseViewerSize('{"width":10,"height":99999}')).toMatchObject({ width: 480, height: 8000 });
   });
 });
 

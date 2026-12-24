@@ -100,6 +100,19 @@ const scopeOf = (folder: FolderRow, days: number): number => (folder.history_com
 const uidsHere = (ctx: EngineContext, folderId: number): Set<number> =>
   new Set(ctx.db.prepare('SELECT uid FROM message WHERE folder_id = ? AND uid > 0').pluck().all(folderId) as number[]);
 
+/**
+ * For "load older": the mail in the downloaded range (from `from` on) that is not here because of its date. Only
+ * mail that nobody asked for: refused mail is asked for elsewhere. The answer is for the UIDs of `server`, a list
+ * that the server gives later. Null: not a time to compare, see `changesWait`.
+ */
+export function leftForAge(ctx: EngineContext, folder: FolderRow, from: number): ((server: number[]) => number[]) | null {
+  if (folder.uidnext === null || changesWait(ctx, folder)) return null;
+  const to = folder.uidnext;
+  const n = readNote(ctx, folder);
+  const not = new Set([...uidsHere(ctx, folder.id), ...activeWaits(ctx, folder.id), ...uidsOf(n?.unseen ?? ''), ...uidsOf(n?.want ?? '')]);
+  return (server) => server.filter((u) => u >= from && u < to && !not.has(u));
+}
+
 /** Should this folder be checked? */
 export function gapCheckDue(ctx: EngineContext, folder: FolderRow, days: number): boolean {
   if (folder.uidvalidity === null || folder.uidnext === null) return false; // its first sync did not finish

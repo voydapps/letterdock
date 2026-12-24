@@ -296,6 +296,9 @@ export function scopeFilter(
   return { from: base, where: conds.join(' AND '), params };
 }
 
+/** kv key 'snippet_again:<message id>': the snippet of this message is to be read once more. */
+const AGAIN = 'snippet_again';
+
 export class MessageRepo {
   readonly ids: Ids;
   readonly threads: ThreadRepo;
@@ -521,6 +524,74 @@ export class MessageRepo {
     })();
   }
 
+  /**
+   * The next `span` messages after `afterId`: the last id of them (null: there are no more) and the ones whose
+   * list snippet has "&...;" in it. `canAsk`: without a body, and `snippetTodo` can give it to the backfill.
+   */
+  codedSnippetRows(
+    afterId: number,
+    span: number,
+  ): { last: number | null; rows: { id: number; folderId: number; snippet: string; cached: boolean; canAsk: boolean }[] } {
+    const { last } = this.db
+      .prepare('SELECT max(id) AS last FROM (SELECT id FROM message WHERE id > ? ORDER BY id LIMIT ?)')
+      .get(afterId, span) as { last: number | null };
+    if (last === null) return { last, rows: [] };
+    const rows = this.db
+      .prepare(
+        `SELECT id, folder_id AS folderId, snippet, body_state = 'cached' AS cached,
+                uid > 0 AND NOT (body_tries >= ? AND body_tries_version IS ?) AS canAsk
+           FROM message WHERE id > ? AND id <= ? AND snippet LIKE '%&%;%' ORDER BY id`,
+      )
+      .all(MAX_BODY_TRIES, this.appVersion, afterId, last) as {
+      id: number;
+      folderId: number;
+      snippet: string;
+      cached: number;
+      canAsk: number;
+    }[];
+    return { last, rows: rows.map((r) => ({ ...r, cached: r.cached === 1, canAsk: r.canAsk === 1 })) };
+  }
+
+  /**
+   * Replace the list snippet of a message without a body. An empty one is read by the backfill. `again`: the
+   * backfill reads this one once more, and until then the list shows these words (see `snippetsToReadAgain`).
+   */
+  rewriteBareSnippet(id: MessageId, snippet: string, again = false): void {
+    this.db.transaction(() => {
+      const done = this.db
+        .prepare("UPDATE message SET snippet = @s, snippet_checked = CASE WHEN @s = '' THEN 0 ELSE snippet_checked END WHERE id = @id AND body_state = 'none'")
+        .run({ s: snippet, id });
+      if (done.changes === 0) return;
+      this.db.prepare("UPDATE message_fts SET snippet = ? WHERE rowid = ? AND snippet <> ''").run(snippet, id);
+      if (again && snippet !== '') this.db.prepare(`INSERT OR REPLACE INTO kv (k, v) VALUES ('${AGAIN}:' || ?, '1')`).run(id);
+    })();
+  }
+
+  /** Rows of a folder that have a few words as snippet and are to be read once more. */
+  snippetsToReadAgain(folderId: FolderId, limit: number): { id: MessageId; uid: number }[] {
+    return this.db
+      .prepare(
+        `SELECT m.id, m.uid FROM kv CROSS JOIN message m ON m.id = CAST(substr(kv.k, ${AGAIN.length + 2}) AS INTEGER)
+         WHERE kv.k >= '${AGAIN}:' AND kv.k < '${AGAIN};' AND m.folder_id = ? AND m.uid > 0 AND m.body_state = 'none'
+         ORDER BY m.date_ms DESC, m.id DESC LIMIT ?`,
+      )
+      .all(folderId, limit) as { id: number; uid: number }[];
+  }
+
+  /**
+   * Forget the rows of `snippetsToReadAgain` that are gone, or have their body by now. For the backfill, not for
+   * the start of the app: it looks into the message table (when there are such rows at all).
+   */
+  tidySnippetsToReadAgain(): void {
+    if (this.db.prepare(`SELECT 1 FROM kv WHERE k >= '${AGAIN}:' AND k < '${AGAIN};' LIMIT 1`).get() === undefined) return;
+    this.db
+      .prepare(
+        `DELETE FROM kv WHERE k >= '${AGAIN}:' AND k < '${AGAIN};' AND NOT EXISTS
+           (SELECT 1 FROM message WHERE id = CAST(substr(kv.k, ${AGAIN.length + 2}) AS INTEGER) AND body_state = 'none')`,
+      )
+      .run();
+  }
+
   /** Newest rows of a folder that still have no snippet, no cached body and were never tried. */
   snippetTodo(folderId: FolderId, limit: number): { id: MessageId; uid: number }[] {
     return this.db
@@ -536,8 +607,12 @@ export class MessageRepo {
   /** Remember that these rows were tried, so the backfill never asks for them again. */
   markSnippetChecked(ids: MessageId[]): void {
     const upd = this.db.prepare('UPDATE message SET snippet_checked=1 WHERE id=?');
+    const once = this.db.prepare(`DELETE FROM kv WHERE k = '${AGAIN}:' || ?`);
     this.db.transaction(() => {
-      for (const id of ids) upd.run(id);
+      for (const id of ids) {
+        upd.run(id);
+        once.run(id);
+      }
     })();
   }
 

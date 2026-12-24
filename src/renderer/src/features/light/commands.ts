@@ -2,11 +2,12 @@
 // the box opens: no database query, no network. This file loads with the box (dynamic import).
 import type { Account, Folder, MessageHeader } from '../../../../shared/ipc';
 import type { IconName } from '../../components/Icon';
-import { useApp, accountInbox } from '../../store/app';
+import { useApp, accountInbox, canMarkRead } from '../../store/app';
 import { selectAllStep } from '../list/SelectAll';
 import { cleanUpRows, sendersOfRows } from '../../store/cleanup';
 import { targetIds, useList, type ListItem } from '../../store/list';
 import { useUi, type SettingsSection, type View } from '../../store/ui';
+import { MAIL_TEXT_SIZES } from '../../../../shared/ipc';
 import { useThemeState } from '../../lib/hooks';
 import { call } from '../../lib/api';
 import {
@@ -55,11 +56,14 @@ const SETTINGS_PAGES: [SettingsSection, string, string][] = [
   ['accounts', 'Accounts', ''],
   ['general', 'General', ''],
   ['appearance', 'Appearance', ''],
-  ['mail', 'Mail', ''],
+  ['reading', 'Reading', ''],
+  ['writing', 'Writing', ''],
+  ['privacy', 'Privacy', ''],
+  ['storage', 'Storage', ''],
   ['rules', 'Rules', ''],
   ['notifications', 'Notifications', ''],
-  ['keys', 'Advanced (sign-in keys)', ''],
   ['shortcuts', 'Shortcuts', ''],
+  ['keys', 'Advanced (sign-in keys)', ''],
   ['about', 'About', ''],
 ];
 
@@ -127,10 +131,11 @@ function messageCommands(): Command[] {
   add({ id: 'delete', label: 'Delete', icon: 'trash', hint: 'Delete', run: () => deleteMessages(ids) });
   add({ id: 'deletePermanent', label: 'Delete for good...', icon: 'trash', hint: 'Shift+Delete', run: () => deleteMessagesPermanently(ids) });
   if (sameAccount) add({ id: 'move', label: 'Move to...', icon: 'folder', hint: 'Ctrl+Shift+M', run: () => useUi.getState().set({ moveDialog: ids }) });
-  if (rows.some((r) => !r.seen)) {
+  const markable = canMarkRead(rows, ids);
+  if (markable && rows.some((r) => !r.seen)) {
     add({ id: 'markRead', label: 'Mark as read', icon: 'mail-open', hint: 'Ctrl+Q', run: () => void applyToMessages(ids, { type: 'markRead', read: true }) });
   }
-  if (rows.some((r) => r.seen)) {
+  if (markable && rows.some((r) => r.seen)) {
     add({ id: 'markUnread', label: 'Mark as unread', icon: 'unread', hint: 'Ctrl+U', run: () => void applyToMessages(ids, { type: 'markRead', read: false }) });
   }
   const flagged = rows.every((r) => r.flagged);
@@ -263,6 +268,13 @@ export function buildCommands(): Command[] {
   if (app.settings?.theme && app.settings.theme !== 'system') {
     out.push({ id: 'systemTheme', label: 'Use system theme', icon: 'gear', run: () => void useApp.getState().updateSettings({ theme: 'system' }) });
   }
+  const size = app.settings?.mailTextSize ?? 14;
+  const at = MAIL_TEXT_SIZES.indexOf(size);
+  const setSize = (mailTextSize: (typeof MAIL_TEXT_SIZES)[number]) => void useApp.getState().updateSettings({ mailTextSize });
+  const larger = MAIL_TEXT_SIZES[at + 1];
+  const smaller = MAIL_TEXT_SIZES[at - 1];
+  if (larger) out.push({ id: 'textLarger', label: 'Larger text in mails', icon: 'mail-open', run: () => setSize(larger) });
+  if (smaller) out.push({ id: 'textSmaller', label: 'Smaller text in mails', icon: 'mail-open', run: () => setSize(smaller) });
   const sidebarShown = ui.mode === 'wide' ? !ui.sidebarCollapsed : ui.drawerOpen;
   out.push({ id: 'sidebar', label: sidebarShown ? 'Hide sidebar' : 'Show sidebar', icon: 'panel-left-close', hint: 'Ctrl+B', run: toggleSidebar });
   out.push({

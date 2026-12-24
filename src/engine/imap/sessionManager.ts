@@ -8,6 +8,8 @@ import { DEFAULT_TIMINGS, type ConnTimings, type TimerHandle } from './connTimin
 
 const MAX_TOTAL_IDLE = 40; // "maxTotalConnections" in ARCHITECTURE 5.4 (IDLE slots)
 const MAX_CONCURRENT_WORK = 12;
+/** Of these, only for what a user waits for: work of many accounts at once must not hold up a click. */
+const WORK_FOR_USER = 2;
 
 export class SessionManager {
   private sessions = new Map<string, AccountSession>();
@@ -25,7 +27,7 @@ export class SessionManager {
   ) {
     this.t = { ...DEFAULT_TIMINGS, ...ctx.connTimings };
     this.shared = {
-      semaphore: new Semaphore(MAX_CONCURRENT_WORK),
+      semaphore: new Semaphore(MAX_CONCURRENT_WORK, WORK_FOR_USER),
       idleBudget: new IdleBudget(MAX_TOTAL_IDLE),
       power: { onBattery: false },
       net: { online },
@@ -212,6 +214,11 @@ export class SessionManager {
   /** The setting `prefetchDays` changed (read live from the settings): a bigger window starts at once. */
   prefetchSettingsChanged(): void {
     for (const s of this.sessions.values()) s.prefetchSettingsChanged();
+  }
+
+  /** Some list snippets are to be read again, and the backfill may have run already (SnippetRepair): read them now. */
+  readSnippetsAgain(): void {
+    for (const s of this.sessions.values()) s.readSnippetsAgain();
   }
 
   /** Test hook: start every account's background download without the start delay. */

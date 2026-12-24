@@ -8,6 +8,7 @@ import { resolveAccountColor } from './colors';
 import { call } from './api';
 import { handleOutboxEvent, useOutbox } from '../store/outbox';
 import { toast, toastError, useToasts } from '../store/toasts';
+import { handleNoticeEvent } from '../store/notices';
 import { useUpdates } from '../store/updates';
 import { useConvSignal } from '../store/conversations';
 import { undoChanged, useUndo } from '../store/undo';
@@ -16,6 +17,7 @@ import { showOffer, useCleanup, withdrawOffer } from '../store/cleanup';
 import { handleScheduledEvent, useScheduled } from '../store/scheduled';
 import { useSnooze } from '../store/snooze';
 import { handleRulesEvent, useRules } from '../store/rules';
+import { ACCENT_VARS, accentVars } from './accent';
 import { backOnlineText, foundMailText, notBackText, reportDroppedChanges, reportFolderConflict, reportQueueFailure, tellCutOff } from './queueFailures';
 
 // ---------- theme ----------
@@ -24,6 +26,23 @@ export const useThemeState = create<{ dark: boolean }>(() => ({ dark: false }));
 /** Applies data-theme from the Theme setting, following the system when set to "system". */
 export function useThemeEffect(): void {
   const theme = useApp((s) => s.settings?.theme ?? 'system');
+  const accent = useApp((s) => (s.settings?.useWindowsAccent ? s.settings.windowsAccent : undefined));
+  const dark = useThemeState((s) => s.dark);
+  useEffect(() => {
+    const root = document.documentElement;
+    // High contrast keeps the colours of Windows' own theme.
+    const forced = window.matchMedia('(forced-colors: active)');
+    const apply = () => {
+      const vars = accent && !forced.matches ? accentVars(accent, dark) : null;
+      for (const name of ACCENT_VARS) {
+        if (vars) root.style.setProperty(name, vars[name]);
+        else root.style.removeProperty(name);
+      }
+    };
+    apply();
+    forced.addEventListener('change', apply);
+    return () => forced.removeEventListener('change', apply);
+  }, [accent, dark]);
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const apply = () => {
@@ -135,6 +154,8 @@ export function useAppEvents(): void {
         );
       } else if (e.type === 'app:closing') {
         showClosing(e.sending, e.finishing === true);
+      } else if (e.type === 'ui:notice' || e.type === 'ui:noticeGone') {
+        handleNoticeEvent(e);
       } else if (e.type === 'ui:emlNotice') {
         // A .eml file opened from outside (Open with, double-click) could not be opened, or only the first 5 were.
         if (e.tone === 'error') toastError(e.message);

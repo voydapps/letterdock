@@ -15,6 +15,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
 } from 'electron';
 import type { Account, AppEvent, AppSettings, PrepareComposeReq } from '../shared/ipc';
 import type { EngineInit } from '../shared/internal';
@@ -23,6 +24,7 @@ import {
   isHiddenOnlyLaunch,
   loginItemOptions,
   mainCloseAction,
+  HIDDEN_ARG,
   shouldStartHidden,
 } from './background';
 import { AppTray } from './tray';
@@ -30,12 +32,14 @@ import { UnreadBadge, debugUnreadOverride, type BadgeWindowLike } from './unread
 import { HiconOverlay, loadNativeOverlay } from './taskbarOverlay';
 import { badgeStripPath, badgeStripsDir, stripCropRect } from './badgeStrips';
 import { QUIT_BUTTONS } from './quitGuard';
-import { QuitFlow } from './quitFlow';
+import { exitSoon, QuitFlow } from './quitFlow';
 import { relayUndoToMain } from './undoRelay';
 import { APP_NAME, readEnv, resolveAppUserModelId } from './buildConfig';
 import { createComposeWindow } from './composeWindow';
 import { EngineHost } from './engineHost';
 import { DbDialogs } from './dbDialogs';
+import { DiskFullNotice } from './diskNotice';
+import { statfs } from 'node:fs/promises';
 import { createEngineBridge } from './engineBridge';
 import { createMainHandlers } from './handlers';
 import { broadcast, registerIpc, waitForPendingSaves } from './ipcRouter';
@@ -47,15 +51,18 @@ import { createLogger, type Logger } from './logger';
 import { Notifier } from './notifications';
 import { buildToastXml } from './toast';
 import { resolveToastIcons, toastIconsDir } from './toastIcons';
-import { WindowsMode, toastIsDark } from './windowsTheme';
+import { WindowsMode, accentHex, toastIsDark } from './windowsTheme';
 import { onToastActivation, openFromToast } from './toastActions';
 import { MicrosoftOAuth } from './oauth/microsoft';
 import { OAuthService } from './oauth/service';
 import { APP_CSP } from '../shared/appCsp';
 import { TokenManager } from './oauth/tokenManager';
 import { SecretStore } from './secrets/secretStore';
+import { noticeWhenSeen, SETTINGS_RESET_NOTICE } from './startNotice';
 import { SettingsStore } from './settings';
+import { settingsArrived } from './settingsArrived';
 import { guardContents } from './navigation';
+import { OpenDrafts } from './openDrafts';
 import { useSafeWorkingDirectory } from './systemPaths';
 import { createMainWindow } from './window';
 import { AppUpdater, type UpdaterLike } from './updater';
@@ -63,7 +70,7 @@ import { findMailtoArg, mayRegisterWithWindows } from './mailto';
 import { findEmlArgs } from './emlArg';
 import { EmlOpener } from './emlOpener';
 import { cleanPrintTemp } from './print/printWindow';
-import { ViewerWindows } from './viewerWindow';
+import { focusWindow, ViewerWindows } from './viewerWindow';
 import { BoundsStore, COMPOSE_RULES } from './windowBounds';
 
 useSafeWorkingDirectory();
@@ -107,7 +114,7 @@ async function boot(): Promise<void> {
   Menu.setApplicationMenu(null); // the app has its own buttons; zoom keys are in navigation.ts
   nativeTheme.themeSource = settings.get().theme;
 
-  const secrets = new SecretStore(join(dataDir, 'secrets.bin'), safeStorage);
+  const secrets = new SecretStore(join(dataDir, 'secrets.bin'), safeStorage, (m) => log.warn(m));
   await secrets.load();
   if (!secrets.available) {
     log.error('safeStorage encryption is not available; passwords cannot be stored');
@@ -116,11 +123,11 @@ async function boot(): Promise<void> {
   // ---- remote image cache ----
   const imageCache = new ImageDiskCache(
     join(dataDir, 'image-cache'),
-    settings.get().imageCacheMaxMb * 1024 * 1024,
+    settings.careful().imageCacheMaxMb * 1024 * 1024,
   );
   const images = new ImageService({ cache: imageCache, log });
   protocol.handle(IMAGE_SCHEME, images.handle);
-  imageCache.setMaxAgeDays(settings.get().imageCacheMaxAgeDays);
+  imageCache.setMaxAgeDays(settings.careful().imageCacheMaxAgeDays);
   // Clean up (size cap and age) at startup, then about once a day. Runs in the background.
   const cleanImages = () =>
     void imageCache.trim().catch((e) => log.warn({ err: String(e) }, 'image cache cleanup failed'));
@@ -234,7 +241,7 @@ async function boot(): Promise<void> {
       tray.setClosing(true);
       for (const w of windows()) if (!w.isDestroyed()) w.hide();
     },
-    shutdownEngine: () => engine.shutdown(10_000),
+    shutdownEngine: (limitMs) => engine.shutdown(limitMs),
     dispose: () => {
       badge.dispose();
       tray.destroy();
@@ -289,6 +296,19 @@ async function boot(): Promise<void> {
     w.focus();
     if (messageId !== undefined) send({ type: 'ui:openMessage', messageId });
   };
+  // "Use Windows accent colour": every window hears about a new colour with the settings.
+  settings.accent = () => {
+    try {
+      return accentHex(systemPreferences.getAccentColor());
+    } catch {
+      return undefined;
+    }
+  };
+  if (process.platform === 'win32') {
+    systemPreferences.on('accent-color-changed', () => {
+      if (settings.get().useWindowsAccent) applySettingsChange({ useWindowsAccent: true });
+    });
+  }
   // Toast icons follow the Windows mode, not Letterdock's Theme setting.
   const windowsMode = new WindowsMode();
   if (process.platform === 'win32') {
@@ -364,6 +384,7 @@ async function boot(): Promise<void> {
       );
     });
   }
+  const diskNotice = new DiskFullNotice();
   const onEngineEvent = (e: AppEvent) => {
     send(e);
     if (e.type === 'notify:newMail') notifier.newMail(e.accountId, e.messages, e.archiveAvailable === true);
@@ -374,6 +395,18 @@ async function boot(): Promise<void> {
     else if (e.type === 'counts:changed') {
       tray.setUnread(e.unifiedInboxUnread);
       badge.onCounts(e.unifiedInboxUnread);
+    } else if (e.type === 'disk:full') {
+      const w = mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() ? mainWindow : null;
+      const message = diskNotice.next(w !== null);
+      if (message) {
+        w?.webContents.send('event', { type: 'ui:notice', id: 'diskFull', message } satisfies AppEvent);
+        diskNotice.watch(
+          () => statfs(dataDir).then((s) => s.bavail * s.bsize),
+          () => {
+            if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('event', { type: 'ui:noticeGone', id: 'diskFull' } satisfies AppEvent);
+          },
+        );
+      }
     } else if (e.type === 'engine:restarted') {
       emlRef?.forgetAll();
       readBadgeCounts();
@@ -411,7 +444,7 @@ async function boot(): Promise<void> {
     log,
     buildInit: (): EngineInit => ({
       dataDir,
-      settings: settings.get(),
+      settings: settings.careful(),
       appVersion: app.getVersion(),
       online: (engineOnline = net.isOnline()),
     }),
@@ -448,8 +481,11 @@ async function boot(): Promise<void> {
   const preload = join(__dirname, '../preload/index.js');
   const composeBounds = new BoundsStore(join(dataDir, 'compose-window-state.json'), COMPOSE_RULES);
   const composeWindows = new Set<BrowserWindow>();
+  const openDrafts = new OpenDrafts<BrowserWindow>();
   const openCompose = (req: PrepareComposeReq) => {
     if (quitFlow.leaving) return; // the engine is closing: it could not be saved any more
+    const open = openDrafts.find(req);
+    if (open) return focusWindow(open);
     const w = createComposeWindow({
       store: composeBounds,
       remember: () => settings.get().rememberComposeBounds,
@@ -462,7 +498,9 @@ async function boot(): Promise<void> {
     });
     appWindows.add(w);
     composeWindows.add(w);
+    openDrafts.opened(w, req);
     w.on('closed', () => {
+      openDrafts.closed(w);
       appWindows.delete(w);
       composeWindows.delete(w);
     });
@@ -506,7 +544,7 @@ async function boot(): Promise<void> {
     currentVersion: app.getVersion(),
     isPackaged: app.isPackaged,
     log,
-    autoCheckEnabled: () => settings.get().autoUpdateCheck,
+    autoCheckEnabled: () => settings.careful().autoUpdateCheck,
     // electron-updater makes its requests in this named session.
     resetNetwork: async () => {
       const ses = session.fromPartition('electron-updater', { cache: false });
@@ -569,6 +607,14 @@ async function boot(): Promise<void> {
         }
       }
       return false;
+    },
+    onDraft: (sender, draftId) => {
+      const w = [...composeWindows].find((c) => !c.isDestroyed() && c.webContents === sender);
+      const other = w && openDrafts.prepared(w, draftId);
+      if (!other) return;
+      // Another window shows this draft already. (Nothing was typed in the new one: it never showed the text.)
+      setImmediate(() => !w.isDestroyed() && w.destroy()); // (after its answer has left)
+      focusWindow(other);
     },
   });
 
@@ -641,9 +687,26 @@ async function boot(): Promise<void> {
       log.warn({ err: String(e) }, 'could not set the start-at-sign-in option');
     }
   }
-  applyLoginItem();
+  settings.whenRead(applyLoginItem); // (a default must not turn off what the user chose)
 
-  ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
+  // (A window that was shown cannot be taken back.)
+  if (trayOk && process.argv.includes(HIDDEN_ARG)) settings.waitABit();
+  const firstWindow = ensureMainWindow(shouldStartHidden(process.argv.slice(1), settings.get(), trayOk));
+  let firstLoaded = false;
+  firstWindow.webContents.once('did-finish-load', () => (firstLoaded = true));
+  settings.whenRead(() => {
+    if (settings.wasReset) noticeWhenSeen(firstWindow, { type: 'ui:notice', id: 'settingsReset', message: SETTINGS_RESET_NOTICE }, firstLoaded);
+    if (!settings.wasLate) return;
+    log.info('the settings can be read now');
+    void settingsArrived({
+      settings,
+      setTheme: (theme) => (nativeTheme.themeSource = theme),
+      imageCache,
+      engine,
+      log,
+      changed: () => applySettingsChange(null),
+    });
+  });
   readBadgeCounts();
 
   // mailto: links and .eml files. A second launch (the user clicked a link or opened a file while we
@@ -716,7 +779,15 @@ async function boot(): Promise<void> {
     app.quit();
   });
   updater.start();
+  let exiting = false;
   app.on('before-quit', (e) => {
+    if (quitFlow.done && !exiting) {
+      exiting = true;
+      exitSoon({
+        exit: () => setTimeout(() => app.exit(0), 100), // (the log writes its last line meanwhile)
+        warn: (m) => log.warn(m),
+      });
+    }
     if (quitFlow.done || sessionEnding) return;
     e.preventDefault();
     void quitFlow.run('quit').then((ok) => {

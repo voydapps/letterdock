@@ -2,14 +2,13 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { create } from 'zustand';
 import type { AccountId, Address, ContactInfo } from '../../../shared/ipc';
 import { Icon, type IconName } from './Icon';
-import { AccountBadge } from './ui';
+import { Initials, AccountBadge } from './ui';
 import { useApp } from '../store/app';
 import { useUi } from '../store/ui';
 import { toast, toastError } from '../store/toasts';
 import { asAppError, call } from '../lib/api';
 import { openCompose } from '../lib/actions';
 import { useAccountColor } from '../lib/hooks';
-import { initials } from '../lib/format';
 import { createRuleFromSender } from '../features/rules/ruleActions';
 import { cleanUpSender } from '../store/cleanup';
 import { showsForget } from '../lib/contactPopoverRules';
@@ -304,9 +303,7 @@ function Popover({ target }: { target: Target }) {
       onKeyDown={onKey}
     >
       <div className="cpop-head">
-        <span className="cpop-av" aria-hidden="true">
-          {initials(shownName)}
-        </span>
+        <Initials name={shownName} className="lg" />
         <div className="cpop-who">
           <div id={titleId} className="cpop-nm">
             {shownName}

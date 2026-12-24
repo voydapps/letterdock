@@ -734,7 +734,7 @@ export interface PlanOptions {
   now?: () => number;
 }
 
-const LIGHT_PADDING = 16;
+const LIGHT_PADDING = 0; // the mail starts at the same x as the subject and the toolbar (DESIGN-SPEC 0.9 C)
 
 function cardPlan(inp: PlanInput, reason?: string): RenderPlan {
   const doc = parseBody(inp.html);

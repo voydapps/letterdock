@@ -7,6 +7,7 @@ import type {
   ConversationRow,
   Folder,
   FolderId,
+  ListScope,
   MarkAllReadScope,
   UndoKind,
   MessageAction,
@@ -53,7 +54,7 @@ export function setLeaveHandler(fn: (info: LeaveInfo) => void): () => void {
   };
 }
 
-function folderById(id: FolderId): Folder | undefined {
+export function folderById(id: FolderId): Folder | undefined {
   return useApp.getState().folders.find((f) => f.id === id);
 }
 
@@ -358,6 +359,36 @@ function patchRows(ids: MessageId[], header: Partial<MessageHeader>, conv: (c: C
   }));
 }
 
+/**
+ * Delete or archive a conversation opened from a search result. There is no list row, so the views are named
+ * here (lib/foundScopes); in each the engine picks the messages as for "Delete conversation" in that list.
+ * One toast and one Undo for all of them.
+ */
+export async function actOnFoundConversation(threadId: string, scopes: ListScope[], action: { type: 'delete' | 'archive' }): Promise<void> {
+  const tokens: string[] = [];
+  let done = 0;
+  let count = 0;
+  let failed: string | null = null;
+  try {
+    for (const scope of scopes) {
+      const res = await call('conversations.act', { threadIds: [threadId], scope, action });
+      failed ??= res.failed[0]?.error.message ?? null;
+      done += res.succeeded.length;
+      if (res.undoToken) {
+        tokens.push(res.undoToken);
+        count += res.undoCount ?? res.messageCount;
+      }
+    }
+  } catch (e) {
+    failed = asAppError(e).message;
+  }
+  if (failed) toastError(failed);
+  if (tokens.length > 0) useUndo.getState().push({ tokens, count, kind: undoKindOf(action) });
+  else if (done > 0) toast(describe(action, done, action.type === 'delete'));
+  else if (!failed) toast(action.type === 'delete' ? 'There is nothing to delete here.' : 'There is nothing to archive here.');
+  void useList.getState().refresh();
+}
+
 async function applyToConversations(rows: ListItem[], action: MessageAction, opts: ApplyOptions = {}): Promise<boolean> {
   const list = useList.getState();
   const scope = list.scope;
@@ -592,6 +623,3 @@ export function openInWindow(m: MessageHeader): void {
   call('message.openWindow', { messageId: m.id }).catch((e) => toastError(asAppError(e).message));
 }
 
-export function describeError(e: unknown): string {
-  return asAppError(e).message;
-}

@@ -49,6 +49,8 @@ export default defineConfig({
   renderer: {
     root: resolve('src/renderer'),
     build: {
+      // The windows load smaller files and start sooner. Main and engine stay readable for the log.
+      minify: true,
       rollupOptions: {
         input: {
           index: resolve('src/renderer/index.html'),

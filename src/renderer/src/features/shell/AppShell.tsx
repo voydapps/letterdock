@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Sidebar } from '../sidebar/Sidebar';
 import { MessageList } from '../list/MessageList';
 import { ReadingPane } from '../reading/ReadingPane';
@@ -11,6 +12,23 @@ import { openIdOf, useList } from '../../store/list';
 
 // Loaded the first time the Senders page is opened.
 const SendersPage = lazy(() => import('../senders/SendersPage'));
+
+function SkipLink() {
+  return (
+    <a
+      href="#pane-list"
+      className="skip-link"
+      onClick={(e) => {
+        e.preventDefault();
+        // An empty list has no rows to stand on: then its first control takes the focus.
+        const list = document.getElementById('pane-list');
+        (list?.querySelector<HTMLElement>('[role=listbox]') ?? list?.querySelector<HTMLElement>('button, select, input'))?.focus();
+      }}
+    >
+      Skip to message list
+    </a>
+  );
+}
 
 export function MailPanes() {
   const mode = useUi((s) => s.mode);
@@ -25,6 +43,8 @@ export function MailPanes() {
   const scheduled = useUi((s) => s.view.kind === 'scheduled');
   const scheduledSelected = useScheduled((s) => s.selectedId !== null);
   const ref = useRef<HTMLDivElement>(null);
+  // App draws the slot before the title bar, and it is already in the page when the panes first mount.
+  const [skipSlot] = useState(() => document.getElementById('skip-slot'));
   const [width, setWidth] = useState(window.innerWidth);
 
   useEffect(() => {
@@ -67,9 +87,7 @@ export function MailPanes() {
 
   return (
     <div className="panes" ref={ref}>
-      <a href="#pane-list" className="skip-link" onClick={(e) => { e.preventDefault(); document.querySelector<HTMLElement>('#pane-list [role=listbox]')?.focus(); }}>
-        Skip to message list
-      </a>
+      {skipSlot && !senders && !outbox && !showReader ? createPortal(<SkipLink />, skipSlot) : null}
       {fullSidebar ? (
         <>
           <Sidebar variant="full" />

@@ -9,16 +9,27 @@ export function addressList(list: Address[]): string {
   return list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ');
 }
 
-export function initials(name: string): string {
-  const parts = name
-    .replace(/<.*>/, '')
-    .trim()
-    .split(/[\s._-]+/)
-    .filter(Boolean);
-  if (parts.length === 0) return '?';
-  const s =
-    parts.length === 1 ? parts[0]!.slice(0, 2) : parts[0]![0]! + parts[parts.length - 1]![0]!;
-  return s.toUpperCase();
+const initialsCache = new Map<string, string>();
+// Chinese, Japanese and Korean names get one character.
+const CJK = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/**
+ * Letters for the sender circle (DESIGN-SPEC 0.9 A). Takes the display name, or the address when there is no
+ * name. Text with "@" counts up to the "@". Returns '' when there is no letter or digit (the person icon shows).
+ */
+export function initials(text: string): string {
+  let out = initialsCache.get(text);
+  if (out !== undefined) return out;
+  const at = text.indexOf('@');
+  const words = (at < 0 ? text : text.slice(0, at)).normalize('NFC').match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu) ?? [];
+  const first = (w: string) => Array.from(w)[0]!;
+  if (words.length === 0) out = '';
+  else if (words.length === 1 || CJK.test(words[0]!)) out = first(words[0]!);
+  else out = first(words[0]!) + first(words[words.length - 1]!);
+  out = Array.from(out.toUpperCase()).slice(0, 2).join('');
+  if (initialsCache.size > 5000) initialsCache.clear();
+  initialsCache.set(text, out);
+  return out;
 }
 
 export function accountLetter(displayName: string, email: string): string {

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { notBackNow } from '../../src/engine/messages/actionService';
 import { Resting } from '../../src/engine/messages/heldOps';
 import type { AppEvent, ApplyActionRes, CleanupLogRes, CleanupUndoRes, JobProgress, UndoRes } from '../../src/shared/ipc';
+import { remember } from '../../src/engine/messages/identity';
 import { createHarness, reuseIds, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { DEFAULT_PLUGINS, rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer, type SeedMessage } from '../fakes/fakeImapServer';
 
@@ -2823,11 +2824,32 @@ describe('what the server did and did not say, and what the user takes back then
     await act([idOf('INBOX', 'One')], action);
     await waitFor('more tries than an unknown error gets', () => asked > 14);
     expect([count(), h!.eventsOfType('action:failed')]).toEqual([1, []]);
+    expect(h!.engine.sessions.get(acc).getStatus().pendingReason).toBe('Your disk is full. Free some space and try again.');
     full = false;
     await waitFor('sent', () => count() === 0);
     if (action.type === 'delete') expect([on('INBOX'), on('Trash')]).toEqual([[], ['One']]);
     else expect(flagsOn('INBOX', 'One')).toContain('\\Flagged');
     expect(h!.eventsOfType('action:failed')).toEqual([]);
+  });
+
+  it('a star waits until its mail is read again, and that cannot be written down at first: it is sent once', async () => {
+    await boot({ inbox: [mail('One')] });
+    const row = h!.engine.ctx.messages.row(idOf('INBOX', 'One'))!;
+    const actions = h!.engine.actions as unknown as { keepMarks(note: string, l: unknown[]): void; mailStored(f: unknown): void };
+    actions.keepMarks(`marks_wait:${row.folder_id}`, [{ mail: remember(row), col: 'flag_flagged', value: true }]);
+    h!.engine.ctx.messages.deleteById(row.id);
+    h!.engine.ctx.folders.resetSyncState(row.folder_id);
+    const stored = actions.mailStored.bind(actions);
+    actions.mailStored = (f) => {
+      stored(f);
+      throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
+    };
+    await sync('INBOX').catch(() => undefined);
+    expect([count(), here('INBOX')]).toEqual([0, []]);
+    actions.mailStored = stored;
+    await sync('INBOX');
+    await sent();
+    expect(flagsOn('INBOX', 'One')).toContain('\\Flagged');
   });
 
   it.each([['its old number is another mail now', ['New'], ['1', '1:2']], ['its number is free', [], ['1', '2']]])('a mail comes back into a folder whose rows are being checked (%s): it keeps its row, and nothing is checked twice without need', async (_what, first, questions) => {
@@ -2908,4 +2930,123 @@ describe('what the server did and did not say, and what the user takes back then
     expect(on('B')).toHaveLength(5);
     await waitFor('all of it is shown', () => here('B').length === 5);
   });
+});
+
+describe('the server builds the source folder anew in the middle of a move: the numbers are of other mail then', () => {
+  /** Run `fn` right before the server opens INBOX for writing for the `nth` time from now. */
+  function atSelect(nth: number, fn: () => void): () => boolean {
+    let seen = 0;
+    let done = false;
+    const hold = server!.holdCommands(['SELECT'], (c) => c.attributes?.[0]?.value === 'INBOX' && ++seen === nth);
+    waitFor('INBOX opened again', () => hold.held() > 0)
+      .then(() => {
+        fn();
+        done = true;
+        hold.release();
+      })
+      .catch(() => undefined); // (the test asks if it was done)
+    return () => done;
+  }
+  /** Another device takes this mail out of INBOX. */
+  const takeAway = (subject: string) => {
+    const { messages } = server!.raw.getMailbox('INBOX')!;
+    messages.splice(messages.findIndex((m) => subjectOf(m.raw) === subject), 1);
+  };
+  const others = () => [mail('Other 1'), mail('Other 2')];
+  /** No other mail was touched, and what is shown here is what the server has. */
+  async function nothingElse(trash: string[]): Promise<void> {
+    expect(on('INBOX')).toEqual(['Other 1', 'Other 2']);
+    expect(on('Trash')).toEqual(trash);
+    expect(server!.mailbox('INBOX').messages.flatMap((m) => m.flags)).not.toContain('\\Deleted');
+    await sync('INBOX');
+    await sync('Trash');
+    expect([here('INBOX'), here('Trash')]).toEqual([on('INBOX'), on('Trash')]);
+  }
+
+  for (const lack of [[], ['UIDPLUS'], ['MOVE'], ['MOVE', 'UIDPLUS']]) {
+    const plugins = DEFAULT_PLUGINS.filter((p) => !lack.includes(p));
+    const send = lack.includes('MOVE') ? 'UID COPY' : 'UID MOVE';
+    describe(lack.length > 0 ? `without ${lack.join(' and ')}` : 'with MOVE and UIDPLUS', () => {
+      it('while the app looks in the target for a mail that is gone', async () => {
+        const [one, two] = [mail('One'), mail('Two')];
+        await boot({ inbox: [one, two], plugins });
+        await offline();
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        takeAway('One');
+        const done = atSelect(2, () => server!.resetMailbox('INBOX', [...others(), two]));
+        await online();
+        await sent();
+        expect(done()).toBe(true);
+        await nothingElse(['Two']);
+      });
+
+      it('after the connection broke at the first try', async () => {
+        const [one, two] = [mail('One'), mail('Two')];
+        await boot({ inbox: [one, two], plugins });
+        let done = () => false;
+        server!.rejectNext([send], {
+          before: () => {
+            server!.dropConnections();
+            done = atSelect(2, () => server!.resetMailbox('INBOX', [...others(), one, two]));
+          },
+        });
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        await sent();
+        expect(done()).toBe(true);
+        await nothingElse(['One', 'Two']);
+      });
+
+      it('after the server refused, because one of the mails was gone', async () => {
+        const [one, two] = [mail('One'), mail('Two')];
+        await boot({ inbox: [one, two], plugins });
+        let done = () => false;
+        server!.rejectNext([send], {
+          before: () => {
+            takeAway('One');
+            done = atSelect(1, () => server!.resetMailbox('INBOX', [...others(), two]));
+          },
+        });
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        await sent();
+        expect(done()).toBe(true);
+        await nothingElse(['Two']);
+      });
+
+      it('together with a broken connection, before the command is done', async () => {
+        const [one, two] = [mail('One'), mail('Two')];
+        await boot({ inbox: [one, two], plugins });
+        server!.rejectNext([send], {
+          before: () => {
+            server!.resetMailbox('INBOX', [...others(), one, two]);
+            server!.dropConnections();
+          },
+        });
+        await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+        await sent();
+        await nothingElse(['One', 'Two']);
+      });
+
+      if (lack.includes('MOVE')) {
+        for (const later of [false, true]) {
+          it(`between the copy and the delete${later ? ', while the app looks for the copy' : ', together with a broken connection'}`, async () => {
+            const [one, two] = [mail('One'), mail('Two')];
+            await boot({ inbox: [one, two], plugins });
+            const rebuild = () => server!.resetMailbox('INBOX', [...others(), one, two]);
+            let done = () => true;
+            server!.rejectNext(['UID STORE'], {
+              before: () => {
+                if (later) done = atSelect(2, rebuild);
+                else rebuild();
+                server!.dropConnections();
+              },
+            });
+            await act([idOf('INBOX', 'One'), idOf('INBOX', 'Two')], { type: 'delete' });
+            await sent();
+            expect(done()).toBe(true);
+            await nothingElse(['One', 'Two']);
+          });
+        }
+      }
+    });
+  }
 });

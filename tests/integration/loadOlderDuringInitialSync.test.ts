@@ -69,6 +69,57 @@ describe('loadOlder during the first sync', () => {
     expect(h!.inboxMessages(a.id)).toHaveLength(RECENT + OLD);
   });
 
+  /** `old1`..: dated long ago, but with the highest numbers: somebody copied them into the folder later. */
+  async function startCopied(): Promise<{ acc: string; inboxId: number; subjects: () => string[]; more: () => Promise<{ fetched: number; reachedStart: boolean }> }> {
+    const now = Date.now();
+    const msg = (subject: string, days: number) => ({
+      raw: rawMessage({ subject, messageId: `<${subject}@fake.test>`, date: new Date(now - days * DAY) }),
+      internaldate: new Date(now - days * DAY),
+    });
+    server = await startFakeImap({ inbox: [msg('low1', 500), msg('new1', 2), msg('new2', 1), msg('old1', 400), msg('old2', 401), msg('old3', 402)] });
+    h = await createHarness(server, { prefetchGapMs: 0, gapCheckDelayMs: 3_600_000 });
+    const acc = (await h.addAccount({ syncDays: 30 })).id;
+    await waitForBootstrap(acc);
+    const inboxId = h.folderByRole(acc, 'inbox').id;
+    return {
+      acc,
+      inboxId,
+      subjects: () => h!.inboxMessages(acc).map((m) => m.subject).sort(),
+      more: () => h!.engine.handle('sync.loadOlder', { folderId: inboxId }) as Promise<{ fetched: number; reachedStart: boolean }>,
+    };
+  }
+
+  it('old mail that was copied into the folder later comes with "load older"', async () => {
+    const b = await startCopied();
+    expect(b.subjects()).toEqual(['new1', 'new2']);
+    expect(await b.more()).toEqual({ fetched: 4, reachedStart: true });
+    expect(b.subjects()).toEqual(['low1', 'new1', 'new2', 'old1', 'old2', 'old3']);
+    expect(h!.eventsOfType('notify:newMail' as never)).toEqual([]);
+  });
+
+  it('... also when there is nothing with a lower number', async () => {
+    const b = await startCopied();
+    const box = server!.mailbox('INBOX').messages;
+    box.splice(box.findIndex((m) => String(m.raw).includes('Subject: low1')), 1);
+    h!.engine.ctx.folders.saveSyncState(b.inboxId, { oldestSyncedUid: 1 });
+    const list = () => h!.engine.handle('messages.list', { scope: { kind: 'folder', folderId: b.inboxId }, limit: 50 }) as Promise<{ canLoadOlderFromServer: boolean }>;
+    expect((await list()).canLoadOlderFromServer).toBe(true);
+    expect(await b.more()).toEqual({ fetched: 3, reachedStart: true });
+    expect((await list()).canLoadOlderFromServer).toBe(false);
+  });
+
+  it('... but not mail that was moved away here, while the server does not know it yet', async () => {
+    const b = await startCopied();
+    server!.rejectNext(['UID MOVE', 'MOVE'], { times: 50, text: 'Server busy, try again later', code: 'UNAVAILABLE' });
+    const archive = h!.engine.ctx.folders.rowsForAccount(b.acc).find((f) => f.role !== 'inbox' && f.selectable === 1)!;
+    const id = h!.inboxMessages(b.acc).find((m) => m.subject === 'new2')!.id;
+    await h!.engine.handle('messages.apply', { messageIds: [id], action: { type: 'move', destFolderId: archive.id } });
+    expect(b.subjects()).toEqual(['new1']);
+    expect(h!.engine.sessions.get(b.acc).getStatus().pendingCount).toBe(1);
+    expect((await b.more()).fetched).toBe(1); // (only what has a lower number: now is no time to compare)
+    expect(b.subjects()).not.toContain('new2');
+  });
+
   it('without cursors it neither fetches nor claims the start of the mailbox', async () => {
     await start();
     const a = await h!.addAccount({ syncDays: 30 });
@@ -94,12 +145,14 @@ describe('loadOlder during the first sync', () => {
     await waitFor('no sync runs', () => h!.engine.sessions.get(accountId).getStatus().state === 'online');
   }
 
-  /** Count jobs that run at the same time on the account (sync and load older both use `run`). */
+  /** Count jobs that run at the same time on the account (sync and load older use `run`, or `read` for the user). */
   function watchRuns(accountId: string) {
     const session = h!.engine.sessions.get(accountId);
-    const orig = session.run.bind(session);
+    type Run = typeof session.run;
+    const run = session.run.bind(session);
+    const read = session.read.bind(session);
     const st = { cur: 0, max: 0, failNext: false };
-    (session as unknown as { run: typeof orig }).run = (async (prio, fn) => {
+    const watch = (orig: Run): Run => async (prio, fn) => {
       // Only the two folder writers count (not backfills, folder discovery, ...).
       if (!/loadOlder|syncFolder/.test(fn.toString())) return orig(prio, fn);
       st.cur++;
@@ -114,7 +167,10 @@ describe('loadOlder during the first sync', () => {
       } finally {
         st.cur--;
       }
-    }) as typeof orig;
+    };
+    session.run = watch(run);
+    const watched = watch((_prio, fn) => read(fn));
+    session.read = (fn) => watched('user', fn);
     return st;
   }
 

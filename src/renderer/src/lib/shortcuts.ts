@@ -15,6 +15,7 @@ export type ShortcutId =
   | 'addAccount'
   | 'search'
   | 'commandBox'
+  | 'settingsSearch'
   | 'openEml'
   | 'settings'
   | 'toggleSidebar'
@@ -112,6 +113,14 @@ export const SHORTCUTS: Shortcut[] = [
     gmail: { keys: '/', match: [k('/', { loose: true })] },
   },
   {
+    id: 'settingsSearch',
+    group: 'Global',
+    label: 'Search settings (in Settings)',
+    keys: 'Ctrl+F',
+    match: [], // the Settings page listens itself
+    external: true,
+  },
+  {
     id: 'commandBox',
     group: 'Global',
     label: 'Command box (type a command or a folder)',
@@ -141,7 +150,7 @@ export const SHORTCUTS: Shortcut[] = [
     keys: 'Shift+F6',
     match: [k('F6', { shift: true })],
   },
-  { id: 'syncAll', group: 'Global', label: 'Check all accounts for mail', keys: 'F9', match: [k('F9')] },
+  { id: 'syncAll', group: 'Global', label: 'Sync all accounts', keys: 'F9', match: [k('F9')] },
   { id: 'goAll', group: 'Global', label: 'Go to All inboxes', keys: 'Ctrl+1', match: [k('1', { ctrl: true })] },
   {
     id: 'goAccount',

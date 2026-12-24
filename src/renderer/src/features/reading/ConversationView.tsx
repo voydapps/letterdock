@@ -1,19 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import type { AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
+import type { FolderId, AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
 import { Icon } from '../../components/Icon';
-import { AccountBadge, Banner, Button, IconButton, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
-import { useApp } from '../../store/app';
+import { AccountBadge, Banner, Button, IconButton, Initials, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
+import { neverUnread, useApp } from '../../store/app';
 import { useList, type ListItem } from '../../store/list';
 import { useUi } from '../../store/ui';
 import { touches, useConvSignal } from '../../store/conversations';
 import { useAccountColor } from '../../lib/hooks';
-import { applyToMessages, applyToRealMessages, deleteMessages, editDraft, noteThreadRead, openCompose, openInWindow, roleOf, saveAsEml } from '../../lib/actions';
+import { actOnFoundConversation, applyToMessages, applyToRealMessages, deleteMessages, editDraft, folderById, noteThreadRead, openCompose, openInWindow, roleOf, saveAsEml } from '../../lib/actions';
+import { foundScopes } from '../../lib/foundScopes';
 import { printMessage } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
 import { CONV_MOVE_EVENT } from '../../lib/shortcuts';
-import { fullDate, initials, senderName } from '../../lib/format';
+import { fullDate, senderName } from '../../lib/format';
 import { toastError } from '../../store/toasts';
+import type { ColorToggle } from './colorChoice';
 import { CardBody, MessageView, SourceDialog, cleanUpEntry } from './ReadingPane';
 import { MutedNotice, RepliedNote } from './notices';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
@@ -115,6 +117,7 @@ export function ConversationView({
   scope,
   itemId,
   onBack,
+  foundIn,
 }: {
   threadId: string;
   accountId: string;
@@ -122,6 +125,8 @@ export function ConversationView({
   /** The list row of this conversation (toolbar actions use it). Absent when opened from a search result. */
   itemId?: number | null;
   onBack?: (() => void) | undefined;
+  /** The folder of the message the user found (search results only). */
+  foundIn?: FolderId | undefined;
 }) {
   const epoch = useApp((s) => s.epoch);
   const accounts = useApp((s) => s.accounts);
@@ -356,6 +361,10 @@ export function ConversationView({
   const flagged = row?.flagged ?? false;
   const seen = row?.seen ?? true;
   const canSnooze = !!row && canSnoozeRole(roleOf(row));
+  const found =
+    row || foundIn === undefined || !data
+      ? null
+      : foundScopes(accountId, { folderId: foundIn, role: folderById(foundIn)?.role }, data.messages.some((m) => m.folderRole === 'inbox' && !m.isDraft));
 
   const renderCard = (m: ConversationMessage, isLeaving: boolean): ReactNode => {
     const card = (
@@ -378,93 +387,107 @@ export function ConversationView({
 
   return (
     <>
-      <div className="rtool" role="toolbar" aria-label="Conversation actions" style={{ overflow: 'hidden' }} onKeyDown={toolbarKeys}>
-        {onBack ? (
-          <button type="button" className="tbtn" onClick={onBack}>
-            <Icon name="back" size={20} />
-            <span className="lbl">Back to message</span>
+      <div className="rtool" role="toolbar" aria-label="Conversation actions" onKeyDown={toolbarKeys}>
+        <div className="rtool-in">
+          {onBack ? (
+            <button type="button" className="tbtn back" title="Back to message" aria-label="Back to message" onClick={onBack}>
+              <Icon name="back" size={20} />
+              <span className="lbl">Back to message</span>
+            </button>
+          ) : null}
+          {row ? (
+            <>
+              <DeleteButton name="Delete conversation" disabled={gone} onClick={() => deleteMessages([row.id])} />
+              <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
+                <Icon name="archive" size={20} />
+              </button>
+              <span className="tsep" />
+            </>
+          ) : found && found.delete.length > 0 ? (
+            <>
+              <DeleteButton name="Delete conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, found.delete, { type: 'delete' })} />
+              {found.archive.length > 0 ? (
+                <button type="button" className="tbtn ico" title="Archive conversation" aria-label="Archive conversation" disabled={gone} onClick={() => void actOnFoundConversation(threadId, found.archive, { type: 'archive' })}>
+                  <Icon name="archive" size={20} />
+                </button>
+              ) : null}
+              <span className="tsep" />
+            </>
+          ) : null}
+          <button type="button" className="tbtn" title="Reply (Ctrl+R)" disabled={!data} onClick={() => reply('reply')}>
+            <Icon name="reply" size={20} />
+            <span className="lbl">Reply</span>
           </button>
-        ) : null}
-        {row ? (
-          <>
-            <DeleteButton name="Delete conversation" disabled={gone} onClick={() => deleteMessages([row.id])} />
-            <button type="button" className="tbtn ico" title="Archive conversation (E)" aria-label="Archive conversation" disabled={gone} onClick={() => void applyToMessages([row.id], { type: 'archive' })}>
-              <Icon name="archive" size={20} />
-            </button>
-            <span className="tsep" />
-          </>
-        ) : null}
-        <button type="button" className="tbtn" title="Reply (Ctrl+R)" disabled={!data} onClick={() => reply('reply')}>
-          <Icon name="reply" size={20} />
-          <span className="lbl">Reply</span>
-        </button>
-        <button type="button" className="tbtn" title="Reply all (Ctrl+Shift+R)" aria-label="Reply all" disabled={!data} onClick={() => reply('replyAll')}>
-          <Icon name="replyall" size={20} />
-          <span className="lbl">Reply all</span>
-        </button>
-        <button type="button" className="tbtn" title="Forward (Ctrl+F)" disabled={!data} onClick={() => reply('forward')}>
-          <Icon name="fwd" size={20} />
-          <span className="lbl">Forward</span>
-        </button>
-        {row ? (
-          <>
-            <span className="tsep fold" />
-            <button type="button" className="tbtn fold" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
-              <Icon name="folder" size={20} />
-              <span className="lbl">Move</span>
-              <Icon name="chev-d" />
-            </button>
-            {canSnooze ? (
+          <button type="button" className="tbtn" title="Reply all (Ctrl+Shift+R)" aria-label="Reply all" disabled={!data} onClick={() => reply('replyAll')}>
+            <Icon name="replyall" size={20} />
+            <span className="lbl">Reply all</span>
+          </button>
+          <button type="button" className="tbtn" title="Forward (Ctrl+F)" disabled={!data} onClick={() => reply('forward')}>
+            <Icon name="fwd" size={20} />
+            <span className="lbl">Forward</span>
+          </button>
+          {row ? (
+            <>
+              <span className="tsep fold" />
+              <button type="button" className="tbtn fold" title="Move conversation to... (Ctrl+Shift+M)" disabled={gone} onClick={() => useUi.getState().set({ moveDialog: [row.id] })}>
+                <Icon name="folder" size={20} />
+                <span className="lbl">Move</span>
+                <Icon name="chev-d" />
+              </button>
+              {canSnooze ? (
+                <button
+                  type="button"
+                  className="tbtn ico fold"
+                  title="Snooze (H)"
+                  aria-label="Snooze"
+                  aria-haspopup="menu"
+                  disabled={gone}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    openSnoozeMenu([row.id], r.left, r.bottom + 2);
+                  }}
+                >
+                  <Icon name="alarm" size={20} />
+                </button>
+              ) : null}
               <button
                 type="button"
-                className="tbtn ico fold"
-                title="Snooze (H)"
-                aria-label="Snooze"
+                className={`tbtn ico fold ${flagged ? 'flagged' : ''}`}
+                title={flagged ? 'Unflag conversation' : 'Flag conversation'}
+                aria-label={flagged ? 'Unflag conversation' : 'Flag conversation'}
+                aria-pressed={flagged}
+                disabled={gone}
+                onClick={() => void applyToMessages([row.id], { type: 'flag', flagged: !flagged })}
+              >
+                <Icon name="flag" size={20} filled={flagged} />
+              </button>
+              {row && neverUnread(row.folderId) ? null : (
+                <button
+                  type="button"
+                  className="tbtn ico fold"
+                  title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
+                  aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
+                  disabled={gone}
+                  onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
+                >
+                  <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
+                </button>
+              )}
+              <span style={{ marginLeft: 'auto' }} />
+              <button
+                type="button"
+                className="tbtn ico"
+                title="More"
+                aria-label="More actions"
                 aria-haspopup="menu"
                 disabled={gone}
-                onClick={(e) => {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  openSnoozeMenu([row.id], r.left, r.bottom + 2);
-                }}
+                onClick={(e) => openMenuAt(e.currentTarget, conversationMenu(row, toolbarFolded(e.currentTarget), canSnooze))}
               >
-                <Icon name="alarm" size={20} />
+                <Icon name="more" size={20} />
               </button>
-            ) : null}
-            <button
-              type="button"
-              className={`tbtn ico fold ${flagged ? 'flagged' : ''}`}
-              title={flagged ? 'Unflag conversation' : 'Flag conversation'}
-              aria-label={flagged ? 'Unflag conversation' : 'Flag conversation'}
-              aria-pressed={flagged}
-              disabled={gone}
-              onClick={() => void applyToMessages([row.id], { type: 'flag', flagged: !flagged })}
-            >
-              <Icon name="flag" size={20} filled={flagged} />
-            </button>
-            <button
-              type="button"
-              className="tbtn ico fold"
-              title={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
-              aria-label={seen ? 'Mark conversation as unread' : 'Mark conversation as read'}
-              disabled={gone}
-              onClick={() => void applyToMessages([row.id], { type: 'markRead', read: !seen })}
-            >
-              <Icon name={seen ? 'unread' : 'mail-open'} size={20} />
-            </button>
-            <span style={{ marginLeft: 'auto' }} />
-            <button
-              type="button"
-              className="tbtn ico"
-              title="More"
-              aria-label="More actions"
-              aria-haspopup="menu"
-              disabled={gone}
-              onClick={(e) => openMenuAt(e.currentTarget, conversationMenu(row, toolbarFolded(e.currentTarget), canSnooze))}
-            >
-              <Icon name="more" size={20} />
-            </button>
-          </>
-        ) : null}
+            </>
+          ) : null}
+        </div>
       </div>
       <div className="rbody conv-scroll" ref={scroller} onKeyDown={onKeyDown}>
         <div className="rin centered cstack">
@@ -579,12 +602,15 @@ function Card({
 }) {
   const h = m.header;
   const name = m.fromMe ? 'You' : senderName(h.from);
+  // Your own card shows the initials of your account, not of the word "You".
+  const ownName = useApp((s) => s.accounts.find((a) => a.id === h.accountId)?.displayName ?? '');
   const unread = !h.seen && !m.isDraft;
   const [details, setDetails] = useState(false);
   const ref = useRef<HTMLElement>(null);
   const markDelay = useApp((s) => s.settings?.markReadDelayMs ?? 1500);
   const [seenLocal, setSeenLocal] = useState(h.seen);
-  const isUnread = unread && !seenLocal;
+  // A card from Sent never looks unread; it opens and is marked as read like any other.
+  const isUnread = unread && !seenLocal && !neverUnread(h.folderId);
   // Keep the on-screen flag in step when the message changes elsewhere (Ctrl+U, a menu, another window).
   const [seenProp, setSeenProp] = useState(h.seen);
   if (seenProp !== h.seen) {
@@ -599,7 +625,7 @@ function Card({
     autoTimer.current?.cancel();
   }, [unread]);
 
-  // Mark as read once the open card is at least half visible (Settings > Mail > Mark a message as read).
+  // Mark as read once the open card is at least half visible (Settings > Reading > Mark a message as read).
   // This starts when the card opens, not when the unread flag changes, so "Mark as unread" stays.
   useEffect(() => {
     if (!open || held || markDelay < 0 || m.isDraft || !unreadRef.current) return;
@@ -645,6 +671,8 @@ function Card({
     };
   }, [open, held, markDelay, m.isDraft, h.id, threadId, scroller]);
 
+  // Filled by the open body; a closed card has no color choice.
+  const colorRef = useRef<ColorToggle | null>(null);
   const label = `Message from ${name}, ${cardDate(h.date)}, ${m.isDraft ? 'draft, ' : ''}${open ? 'expanded' : 'collapsed'}${isUnread ? ', unread' : ''}`;
   const activate = () => (m.isDraft ? editDraft(h.id) : onToggle());
   const onHeadKey = (e: RKE<HTMLButtonElement>) => {
@@ -678,7 +706,7 @@ function Card({
             onKeyDown={onHeadKey}
           />
           {isUnread ? <i className="ud" aria-hidden="true" /> : null}
-          <span className="cav" aria-hidden="true">{initials(name)}</span>
+          <Initials name={m.fromMe ? ownName : h.from?.name?.trim() || h.from?.address || ''} className="cav" />
           <span className="cmain">
             <span className="cl1">
               {open && !m.isDraft && !m.fromMe && h.from ? (
@@ -715,7 +743,7 @@ function Card({
               <IconButton icon="reply" label="Reply" size="sm" onClick={() => openCompose({ mode: 'reply', sourceMessageId: h.id })} />
               <IconButton icon="replyall" label="Reply all" size="sm" onClick={() => openCompose({ mode: 'replyAll', sourceMessageId: h.id })} />
               <IconButton icon="fwd" label="Forward" size="sm" onClick={() => openCompose({ mode: 'forward', sourceMessageId: h.id })} />
-              <IconButton icon="more" label="More actions for this message" size="sm" aria-haspopup="menu" onClick={(e) => openMenuAt(e.currentTarget, cardMenu(h, onSource, () => setSeenLocal(false)))} />
+              <IconButton icon="more" label="More actions for this message" size="sm" aria-haspopup="menu" onClick={(e) => openMenuAt(e.currentTarget, cardMenu(h, onSource, () => setSeenLocal(false), colorRef.current))} />
             </span>
           </div>
           {details ? (
@@ -730,7 +758,7 @@ function Card({
             </dl>
           ) : null}
           {h.draft ? null : <RepliedNote answered={h.answered} forwarded={h.forwarded} />}
-          <CardBody header={h} held={held} />
+          <CardBody header={h} held={held} colorRef={colorRef} />
         </div>
       </Collapsible>
       ) : null}
@@ -738,8 +766,8 @@ function Card({
   );
 }
 
-function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void): MenuEntry[] {
-  return [
+function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void, color: ColorToggle | null): MenuEntry[] {
+  const entries: MenuEntry[] = [
     {
       label: h.seen ? 'Mark as unread' : 'Mark as read',
       icon: h.seen ? 'unread' : 'mail-open',
@@ -753,6 +781,7 @@ function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void):
       },
     },
     { label: 'Print', icon: 'print', onSelect: () => void printMessage(h.id) },
+    ...(color ? [{ label: color.label, icon: color.icon, onSelect: color.run }] : []),
     { label: 'View source', onSelect: onSource },
     { label: 'Save as .eml...', icon: 'download', onSelect: () => void saveAsEml(h.id) },
     { label: 'Open in new window', icon: 'open-window', onSelect: () => openInWindow(h) },
@@ -771,6 +800,8 @@ function cardMenu(h: MessageHeader, onSource: () => void, onUnread: () => void):
       },
     },
   ];
+  // Sent and Drafts never look unread: the first entry is left out there.
+  return neverUnread(h.folderId) ? entries.slice(1) : entries;
 }
 
 /** "..." of the conversation toolbar. A narrow pane also gets the buttons it has no room for. */
@@ -786,11 +817,15 @@ function conversationMenu(row: ListItem, folded: boolean, canSnooze: boolean): M
         icon: 'flag',
         onSelect: () => void applyToMessages([row.id], { type: 'flag', flagged: !row.flagged }),
       },
-      {
-        label: row.seen ? 'Mark as unread' : 'Mark as read',
-        icon: row.seen ? 'unread' : 'mail-open',
-        onSelect: () => void applyToMessages([row.id], { type: 'markRead', read: !row.seen }),
-      },
+      ...(neverUnread(row.folderId)
+        ? []
+        : ([
+            {
+              label: row.seen ? 'Mark as unread' : 'Mark as read',
+              icon: row.seen ? 'unread' : 'mail-open',
+              onSelect: () => void applyToMessages([row.id], { type: 'markRead', read: !row.seen }),
+            },
+          ] as MenuEntry[])),
       ...(canSnooze
         ? ([{ label: 'Snooze', icon: 'alarm', hint: 'H', onSelect: () => undefined, children: snoozeMenuEntries([row.id]) }] as MenuEntry[])
         : []),

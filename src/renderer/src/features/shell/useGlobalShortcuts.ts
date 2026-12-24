@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { CONV_MOVE_EVENT, LIST_MOVE_EVENT, isPlainKey, isTypingTarget, matchShortcut, startsSequence, worksWhileTyping, type ShortcutId } from '../../lib/shortcuts';
-import { useApp, accountInbox, activePreset } from '../../store/app';
+import { useApp, accountInbox, activePreset, canMarkRead } from '../../store/app';
 import { openIdOf, targetIds, useList } from '../../store/list';
 import { selectAllStep } from '../list/SelectAll';
 import { useUi } from '../../store/ui';
@@ -21,7 +21,7 @@ const ANYWHERE_KEYS: ShortcutId[] = ['compose', 'search', 'goInbox', 'undo'];
 /** "g" then "i": how long the second key may take. */
 const SEQUENCE_MS = 1500;
 
-function focusList(): void {
+export function focusList(): void {
   const el =
     document.querySelector<HTMLElement>('#pane-list [role=listbox]') ?? document.querySelector<HTMLElement>('#pane-list');
   el?.focus();
@@ -139,7 +139,10 @@ export function useGlobalShortcuts(): void {
         case 'openEml':
           return run(pickEmlFiles);
         case 'settings':
-          return run(() => ui.openSettings());
+          return run(() => {
+            ui.openSettings();
+            ui.set({ focusSettings: true });
+          });
         case 'toggleSidebar':
           return run(toggleSidebar);
         case 'nextPane':
@@ -229,8 +232,10 @@ export function useGlobalShortcuts(): void {
         case 'archive':
           return run(() => void applyToMessages(ids, { type: 'archive' }));
         case 'markRead':
+          if (!canMarkRead(useList.getState().items, ids)) return;
           return run(() => void applyToMessages(ids, { type: 'markRead', read: true }));
         case 'markUnread':
+          if (!canMarkRead(useList.getState().items, ids)) return;
           return run(() => void applyToMessages(ids, { type: 'markRead', read: false }));
         case 'flag':
           return run(() => void applyToMessages(ids, { type: 'flag', flagged: !(first?.flagged ?? false) }));

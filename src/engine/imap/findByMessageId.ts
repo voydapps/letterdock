@@ -68,15 +68,13 @@ export async function fetchMails<T extends MailId>(
   }
   const { hits, unsure } = await findMails(client, wanted);
   const missing = [...hits.values()].map((h) => h.uid).filter((u) => ctx.messages.idAt(folder.id, u) === null);
-  let added = 0;
   for (const part of chunk(missing, 100)) {
     const { rows } = await fetchEach(client, part); // (one that is refused does not stop the others)
     const res = upsertFetched(ctx, folder, Number(mb.uidValidity), rows);
     learnContacts(ctx, res.added);
-    added += res.added.length;
+    ctx.folders.recomputeCounts(folder.id); // (the connection can end before the next part)
     ctx.hub.changed({ folderIds: [folder.id], added: res.added });
   }
-  if (added > 0) ctx.folders.recomputeCounts(folder.id);
   for (const [w, h] of hits) {
     if (h.otherSize && !h.other) alike.add(w);
     else if (ctx.messages.idAt(folder.id, h.uid) === null) unsure.add(w);

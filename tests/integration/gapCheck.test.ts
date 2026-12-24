@@ -293,3 +293,35 @@ describe('together with a repair and with a folder that has new numbers', () => 
     expect(subjects()).toEqual(['A', 'B', 'C', 'New', 'Old']);
   });
 });
+
+it('a busy day on a slow server: missing mail is found although the user clicks all the time', async () => {
+  // All times are a fortieth of the real ones: each search takes 25 s, and there is a click every 4 s.
+  const real = (sec: number) => (sec * 1000) / 40;
+  await boot({ inbox: [seed('A', 20), seed('B', 15), seed('C')] });
+  const search = imap!.raw.getCommandHandler('UID SEARCH');
+  await restart(lose('B'), {
+    gapCheckDelayMs: real(15),
+    connTimings: { openSilenceMs: real(5), readSilenceMs: real(20), backgroundLongMs: real(5) },
+  });
+  h.settings.maxWorkConnectionsPerAccount = 1;
+  if (!search) throw new Error('no search');
+  let asked = 0;
+  let answered = 0;
+  imap!.raw.setCommandHandler('UID SEARCH', (c, parsed, data, callback) => {
+    asked++;
+    setTimeout(() => {
+      if (!c.socket) return; // (it was closed meanwhile)
+      answered++;
+      search(c, parsed, data, callback);
+    }, real(25));
+  });
+  const clicks: Promise<unknown>[] = [];
+  const clicking = setInterval(() => void clicks.push(h.engine.sessions.get(acc).run('user', (c) => c.noop()).catch(() => undefined)), real(4));
+  try {
+    await waitFor('found again', () => subjects().includes('B'), real(600));
+    expect([asked, answered]).toEqual([2, 1]); // ended for a click once, and then it had more time
+  } finally {
+    clearInterval(clicking);
+  }
+  await Promise.all(clicks);
+}, 90_000);

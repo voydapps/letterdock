@@ -104,7 +104,7 @@ export interface AccountStatus {
    */
   pendingReason?: string;
   /**
-   * Background download of mail bodies (Settings > Mail). Only present while an initial backfill of
+   * Background download of mail bodies (Settings > Storage). Only present while an initial backfill of
    * more than 20 messages is running; absent for single new messages, when done, paused, offline or
    * stopped by the cache size limit. The status bar sums it over all accounts.
    */
@@ -272,6 +272,8 @@ export interface ConversationRow {
     date: EpochMs;
     fromMe: boolean;
     from: Address | null;
+    /** Recipients of that message, for the "To:" text and the initials of your own mail. */
+    to?: Address[];
   };
   /** The messages that are in the folder being viewed (what actions change). Oldest first. */
   folderMessageIds: MessageId[];
@@ -1494,6 +1496,10 @@ export interface LoadOlderRes {
 }
 
 // ---------- settings (non-secret) ----------
+/** "Text size in mails" (DESIGN-SPEC 0.9 H): Small, Normal, Large, Very large, Largest. */
+export const MAIL_TEXT_SIZES = [12, 14, 16, 18, 20] as const;
+export type MailTextSize = (typeof MAIL_TEXT_SIZES)[number];
+
 export interface AppSettings {
   notifications: {
     enabled: boolean;
@@ -1508,13 +1514,19 @@ export interface AppSettings {
   /** Offer to clean up a sender after three of its messages were deleted unopened (`cleanup:offer`). Default true. */
   offerCleanup: boolean;
   theme: 'system' | 'light' | 'dark';
+  /** How big mail looks when it is read. Default 14. The list, compose, sending and printing do not change. */
+  mailTextSize: MailTextSize;
+  /** Buttons, links and the selection take the Windows accent colour. Default false. */
+  useWindowsAccent: boolean;
+  /** Not stored: the Windows accent colour ('#rrggbb'), sent only while `useWindowsAccent` is on. */
+  windowsAccent?: string;
   startMinimizedToTray: boolean;
   closeToTray: boolean;
   launchAtLogin: boolean;
   /** Size cap (MB) of downloaded message bodies and attachments kept on this PC (50..100000). Oldest-opened are removed first; they download again when opened. */
   maxBodyCacheMB: number;
   /**
-   * Download new mail in the background (Settings > Mail): how far back, in days.
+   * Download new mail in the background (Settings > Storage): how far back, in days.
    * 0 = off, 7, 30 (default), 90, -1 = all mail. New mail is always downloaded unless this is 0.
    */
   prefetchDays: 0 | 7 | 30 | 90 | -1;
@@ -1522,7 +1534,11 @@ export interface AppSettings {
   imageCacheMaxMb: number;
   /** Cached images not shown for this many days are removed (7, 30 or 90; default 30). */
   imageCacheMaxAgeDays: number;
-  maxWorkConnectionsPerAccount: number; // 1..4
+  /**
+   * 1..4, besides the main connection. With 1, a click waits for the step that runs (a sync, a download), and a mail
+   * cannot be asked for over a second connection when the first one is silent. With 2 or more, one stays free.
+   */
+  maxWorkConnectionsPerAccount: number;
   verboseLogging: boolean;
   autoUpdateCheck: boolean; // section 0, item 7
   /** Undo-send delay in ms: 0 (off), 5000, 10000 or 30000. */
@@ -1934,6 +1950,12 @@ export type AppEvent =
    * counted once, all accounts together). Show one quiet line; this mail raises no notification.
    */
   | { type: 'mail:found'; count: number }
+  /** A folder could not be synced because the disk is full (each time it is tried). Main tells the user now and then. */
+  | { type: 'disk:full' }
+  /** A notice in the main window that stays until the user closes it (`id`: one of each at a time). */
+  | { type: 'ui:notice'; id: 'diskFull' | 'settingsReset'; message: string }
+  /** The reason for a notice is over: take it away. */
+  | { type: 'ui:noticeGone'; id: 'diskFull' }
   /**
    * An undo (of the toast or of the History) said that mail was restored, and the server did not have it any more when
    * the change was sent: `notBack` messages are not back. Show one quiet line.
@@ -1966,8 +1988,12 @@ export type AppEvent =
   | { type: 'rulesActivity:changed' }
   | ({ type: 'rules:progress' } & RulesProgress)
   | { type: 'outbox:changed' }
-  /** `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision. */
-  | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; error?: AppError }
+  /**
+   * `maybeSent` (with ok = false): the server did not confirm the message; it waits in the Outbox for a decision.
+   * `notLooked` (only with `maybeSent`): the user chose "Send again", but the Sent folder could not be searched for
+   * the first copy, so nothing was sent this time.
+   */
+  | { type: 'send:result'; outboxId: number; ok: boolean; maybeSent?: true; notLooked?: true; error?: AppError }
   | { type: 'update:status'; status: UpdateStatus }
   /**
    * Letterdock closes when `sending` messages have left (0: that is over, it stays open or closes now).

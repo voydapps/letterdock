@@ -21,6 +21,7 @@ describe('unreadable settings.json', () => {
       const { dir, path } = folder(content);
       const s = new SettingsStore(path);
       expect(s.loadError).not.toBeNull();
+      expect(s.wasReset).toBe(true);
       expect(s.get()).toEqual(DEFAULT_SETTINGS);
       expect(readFileSync(`${path}.corrupt`, 'utf8')).toBe(content);
       s.set({ theme: 'dark' });
@@ -52,7 +53,21 @@ describe('unreadable settings.json', () => {
 
   it('no file is a normal first start', () => {
     const { dir, path } = folder();
-    expect(new SettingsStore(path).loadError).toBeNull();
+    expect(new SettingsStore(path)).toMatchObject({ loadError: null, wasReset: false });
     expect(readdirSync(dir)).toEqual([]);
   });
+});
+
+it('of many damaged files the two newest are kept, and nothing of another file goes', async () => {
+  const { dir, path } = folder();
+  writeFileSync(join(dir, 'secrets.bin.corrupt'), 'other');
+  writeFileSync(join(dir, 'settings.json.old.corrupt.txt'), 'mine');
+  for (let i = 1; i <= 5; i++) {
+    writeFileSync(path, `{ damaged ${i}`);
+    expect(new SettingsStore(path).wasReset).toBe(true);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  const kept = readdirSync(dir).filter((f) => /^settings\.json(\.\d+(-\d+)?)?\.corrupt$/.test(f)).map((f) => readFileSync(join(dir, f), 'utf8'));
+  expect(kept.sort()).toEqual(['{ damaged 4', '{ damaged 5']);
+  expect(readdirSync(dir)).toEqual(expect.arrayContaining(['secrets.bin.corrupt', 'settings.json.old.corrupt.txt']));
 });

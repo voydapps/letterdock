@@ -122,7 +122,7 @@ export function EmlViewerApp({ token }: { token: string | null }) {
         // Focus by code is not keyboard focus: no ring until the user tabs back in (see .mbody iframe in app.css).
         el.setAttribute('data-autofocus', '');
         el.addEventListener('blur', () => el.removeAttribute('data-autofocus'), { once: true });
-        el.focus();
+        el.focus({ preventScroll: true }); // the window opens at the subject, not at the body
       }
       if (el || tries > 30) clearInterval(h);
     }, 100);

@@ -13,6 +13,7 @@ import {
 import { create } from 'zustand';
 import { Icon, type IconName } from './Icon';
 import { onColor } from '../lib/colors';
+import { initials } from '../lib/format';
 import { useToasts } from '../store/toasts';
 
 // ---------- buttons ----------
@@ -177,15 +178,23 @@ export function SelectField({
   label,
   children,
   className,
+  help,
+  helpId,
   ...rest
-}: SelectHTMLAttributes<HTMLSelectElement> & { label: string }) {
+}: SelectHTMLAttributes<HTMLSelectElement> & { label: string; help?: ReactNode; helpId?: string }) {
   const id = useId();
+  const hid = helpId ?? `${id}-help`;
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <select id={id} className={`inp ${className ?? ''}`} {...rest}>
+      <select id={id} className={`inp ${className ?? ''}`} aria-describedby={help ? hid : undefined} {...rest}>
         {children}
       </select>
+      {help ? (
+        <div className="hint" id={hid}>
+          {help}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -383,6 +392,7 @@ export function Dialog({
   titleSize,
   busy,
   initialFocus,
+  focusKey,
   hideClose,
   leading,
   className,
@@ -396,6 +406,8 @@ export function Dialog({
   busy?: boolean;
   /** CSS selector inside the dialog to focus first. Defaults to the first focusable field. */
   initialFocus?: string;
+  /** A dialog with steps: the focus is set again when this changes. */
+  focusKey?: string;
   hideClose?: boolean;
   leading?: ReactNode;
   className?: string;
@@ -409,7 +421,13 @@ export function Dialog({
   });
 
   useEffect(() => {
+    // (Declared before the focus effect: it must see where the focus was before the dialog.)
     const prev = document.activeElement as HTMLElement | null;
+    return () => {
+      if (prev && document.contains(prev)) prev.focus();
+    };
+  }, []);
+  useEffect(() => {
     const el = ref.current;
     if (el) {
       const target =
@@ -419,11 +437,8 @@ export function Dialog({
         el.querySelector<HTMLElement>(FOCUSABLE);
       target?.focus();
     }
-    return () => {
-      if (prev && document.contains(prev)) prev.focus();
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [focusKey]);
 
   // The button that had focus can leave (Stop turns into Close): Esc must still close the dialog.
   useEffect(() => {
@@ -918,5 +933,17 @@ export function ResizeHandle({
         e.preventDefault();
       }}
     />
+  );
+}
+
+/**
+ * The sender circle, one look for the whole app (DESIGN-SPEC 0.9 A). `name` is a display name or an address;
+ * without letters it shows the person icon. Decoration only: the text beside it says who it is.
+ */
+export function Initials({ name, className = '' }: { name: string; className?: string }) {
+  return (
+    <span className={`ini ${className}`} aria-hidden="true">
+      {initials(name) || <Icon name="person" />}
+    </span>
   );
 }

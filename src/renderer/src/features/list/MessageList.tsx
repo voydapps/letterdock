@@ -8,14 +8,15 @@ import {
   Button,
   EmptyState,
   IconButton,
+  Initials,
   Skeleton,
   openMenuAt,
   useMenu,
   type MenuEntry,
 } from '../../components/ui';
-import { useApp } from '../../store/app';
+import { neverUnread, useApp } from '../../store/app';
 import { useList, type ListItem } from '../../store/list';
-import { ROW_HEIGHT, defaultDirection, isUnified, useUi, type Density, type View } from '../../store/ui';
+import { GROUP_HEADING_H, ROW_HEIGHT, defaultDirection, isUnified, useUi, type Density, type View } from '../../store/ui';
 import { useAccountColor, useAccountMap } from '../../lib/hooks';
 import {
   applyToMessages,
@@ -47,6 +48,7 @@ import { countMessages } from '../../store/undo';
 import { cleanUpRows, cleanUpSender, senderOfRow, sendersOfRows } from '../../store/cleanup';
 import { canMakeRuleFrom, createRuleFromSender } from '../rules/ruleActions';
 import { ConversationParticipants, participantText } from './ConversationBits';
+import { allOf } from '../../lib/bulk';
 import { copyText } from '../../lib/clipboard';
 
 type Flat =
@@ -94,7 +96,8 @@ export function viewTitle(view: View, accounts: Account[], folders: Folder[]): s
 export function MessageList({ className }: { className?: string }) {
   const view = useUi((s) => s.view);
   const mode = useUi((s) => s.mode);
-  const unreadOnly = useUi((s) => s.unreadOnly);
+  // Sent and Drafts have no "Unread only": the filter chosen elsewhere does not count there.
+  const unreadOnly = useUi((s) => s.unreadOnly && !(s.view.kind === 'folder' && neverUnread(s.view.folderId)));
   const density = useUi((s) => s.density);
   const accounts = useApp((s) => s.accounts);
   const folders = useApp((s) => s.folders);
@@ -109,6 +112,7 @@ export function MessageList({ className }: { className?: string }) {
   const nextCursor = useList((s) => s.nextCursor);
   const canLoadOlder = useList((s) => s.canLoadOlder);
   const endReached = useList((s) => s.endReached);
+  const olderPaused = useList((s) => s.olderPaused);
   const selectedIds = useList((s) => s.selectedIds);
   const focusId = useList((s) => s.focusId);
   const selectMode = useList((s) => s.selectMode);
@@ -189,7 +193,7 @@ export function MessageList({ className }: { className?: string }) {
   const virtualizer = useVirtualizer({
     count: flat.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: (i) => (flat[i]?.type === 'header' ? 28 : rowH),
+    estimateSize: (i) => (flat[i]?.type === 'header' ? GROUP_HEADING_H : rowH),
     getItemKey: (i) => flat[i]?.key ?? i,
     overscan: 8,
   });
@@ -290,7 +294,28 @@ export function MessageList({ className }: { className?: string }) {
     return () => window.removeEventListener(LIST_MOVE_EVENT, onMove);
   }, [moveFocus]);
 
+  /** Shift+F10 or the Menu key: the right-click menu of the focused row (ticked rows, same rule as the mouse). */
+  const menuFromKey = () => {
+    const st = useList.getState();
+    const has = (id: number) => st.items.find((x) => x.id === id);
+    const m = has(st.focusId ?? st.selectedIds[0] ?? -1) ?? has(st.selectedIds[0] ?? -1);
+    const at = m ? idToFlat.get(m.id) : undefined;
+    if (!m || at === undefined) return;
+    virtualizer.scrollToIndex(at, { align: 'auto' });
+    // The row may only be drawn after the scroll.
+    requestAnimationFrame(() => {
+      const r = document.getElementById(`msg-${m.id}`)?.getBoundingClientRect();
+      if (r) onRowMenu(r.left + 52, r.bottom - 8, m);
+    });
+  };
+
   const onKeyDown = (e: RKE<HTMLDivElement>) => {
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      // Also stops the browser's own "contextmenu" event: one press, one menu.
+      e.preventDefault();
+      menuFromKey();
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const page = Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 400) / rowH) - 1);
     switch (e.key) {
@@ -377,26 +402,27 @@ export function MessageList({ className }: { className?: string }) {
     [],
   );
 
+  /** The row a right-click menu is about. Marking it opens nothing and ticks nothing. */
+  const [menuRow, setMenuRow] = useState<number | null>(null);
   const onRowMenu = useCallback((x: number, y: number, m: ListItem) => {
     const st = useList.getState();
-    // While rows are ticked the menu is about them, wherever it was opened.
-    if (st.boxMode && st.selectedIds.length > 0) {
+    const open = (entries: MenuEntry[]) => {
+      useMenu.getState().open(x, y, entries, { onClose: () => setMenuRow(null) });
+      setMenuRow(m.id);
+    };
+    // On a ticked (or selected) row the menu is about all of them; on any other row, about that row only.
+    const onPicked = st.selectedIds.includes(m.id);
+    if (st.boxMode && onPicked) {
       const ids = st.selectedIds;
-      const row = ids.includes(m.id) ? m : (st.items.find((x) => ids.includes(x.id)) ?? m);
       const count: MenuEntry = {
         label: st.all ? `${countMessages(st.all.snap.messages - st.all.excludedMessages)} selected` : `${ids.length} selected`,
         disabled: true,
         onSelect: () => undefined,
       };
-      useMenu.getState().open(x, y, [count, 'sep', ...messageMenu(row, ids)]);
+      open([count, 'sep', ...messageMenu(m, ids)]);
       return;
     }
-    if (st.selectMode) {
-      useMenu.getState().open(x, y, messageMenu(m, [m.id]));
-      return;
-    }
-    if (!st.selectedIds.includes(m.id)) st.selectOnly(m.id);
-    useMenu.getState().open(x, y, messageMenu(m, useList.getState().selectedIds));
+    open(messageMenu(m, onPicked && !st.selectMode ? st.selectedIds : [m.id]));
   }, []);
 
   const painting = useStripPaint(scrollRef);
@@ -405,6 +431,16 @@ export function MessageList({ className }: { className?: string }) {
     // A double click while ticking is two ticks, not "open".
     if (!useList.getState().selectMode) openInWindow(m);
   }, []);
+
+  // Date headings are not Tab stops, so the "..." menu folds and unfolds them for the keyboard.
+  const dateMenu = (): MenuEntry[] => {
+    const heads = flat.flatMap((f) => (f.type === 'header' && !f.pinned ? [f] : []));
+    const out: MenuEntry[] = [];
+    if (heads.some((h) => !h.collapsed))
+      out.push({ label: 'Collapse all dates', icon: 'chev-r', onSelect: () => setCollapsed((c) => ({ ...c, ...Object.fromEntries(heads.map((h) => [h.label, true])) })) });
+    if (heads.some((h) => h.collapsed)) out.push({ label: 'Expand all dates', icon: 'chev-d', onSelect: () => setCollapsed({}) });
+    return out.length ? ['sep', ...out] : out;
+  };
 
   const headerTitle = viewTitle(view, accounts, folders);
   const viewFolder = view.kind === 'folder' ? folderMap.get(view.folderId) : undefined;
@@ -431,11 +467,11 @@ export function MessageList({ className }: { className?: string }) {
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   return (
-    <section className={`list ${className ?? ''} ${useUiInactive() ? 'list-inactive' : ''}`} aria-label="Messages" id="pane-list">
+    <section className={`list ${className ?? ''} ${useUiInactive() ? 'list-inactive' : ''}`} aria-label="Messages" id="pane-list" tabIndex={-1}>
       {showSelectionBar ? (
         <SelectionBar count={selectedIds.length} ids={selectedIds} items={items} />
       ) : search ? (
-        <SearchHeader count={items.length} />
+        <SearchHeader count={items.length} dates={dateMenu().slice(1)} />
       ) : (
         <div className="lhead">
           {mode === 'narrow' ? <SidebarToggle className="lhead-toggle" /> : null}
@@ -455,7 +491,7 @@ export function MessageList({ className }: { className?: string }) {
             label="More list actions"
             size="sm"
             aria-haspopup="menu"
-            onClick={(e) => openMenuAt(e.currentTarget, listMenu(view, viewFolder, accounts, folderMap))}
+            onClick={(e) => openMenuAt(e.currentTarget, [...listMenu(view, viewFolder, accounts, folderMap), ...dateMenu()])}
           />
         </div>
       )}
@@ -538,6 +574,7 @@ export function MessageList({ className }: { className?: string }) {
               <button
                 type="button"
                 className="ghead"
+                tabIndex={-1}
                 style={{ borderBottom: '1px solid var(--border)' }}
                 onClick={() => {
                   setCollapsed((c) => ({ ...c, [sticky]: true }));
@@ -576,6 +613,7 @@ export function MessageList({ className }: { className?: string }) {
                       <button
                         type="button"
                         className="ghead"
+                        tabIndex={-1}
                         aria-expanded={!f.collapsed}
                         onClick={() => setCollapsed((c) => ({ ...c, [f.label]: !c[f.label] }))}
                       >
@@ -597,6 +635,7 @@ export function MessageList({ className }: { className?: string }) {
                       checked={selectedSet.has(f.msg.id) && (boxMode || selectedIds.length > 1)}
                       openOnly={boxMode && heldId === f.msg.id && !selectedSet.has(f.msg.id)}
                       focused={focusId === f.msg.id}
+                      target={menuRow === f.msg.id}
                       showBadge={showBadge}
                       showFolder={view.kind === 'sender'}
                       density={density}
@@ -614,7 +653,11 @@ export function MessageList({ className }: { className?: string }) {
             })}
           </div>
           <div className="list-foot" role="status">
-            {loadingMore || (hasMore && !endReached) ? (
+            {!loadingMore && olderPaused && hasMore && !nextCursor ? (
+              <button type="button" className="link" onClick={() => void useList.getState().loadOlderAgain()}>
+                Load older messages
+              </button>
+            ) : loadingMore || (hasMore && !endReached) ? (
               <>
                 <i className="spin" />
                 Loading older messages...
@@ -643,9 +686,10 @@ function useUiInactive(): boolean {
 
 // ---------- list header pieces ----------
 function FilterButton() {
-  const unreadOnly = useUi((s) => s.unreadOnly);
   const view = useUi((s) => s.view);
-  const disabled = view.kind === 'unread' || view.kind === 'flagged';
+  const own = view.kind === 'folder' && neverUnread(view.folderId);
+  const unreadOnly = useUi((s) => s.unreadOnly) && !own;
+  const disabled = view.kind === 'unread' || view.kind === 'flagged' || own;
   return (
     <button
       type="button"
@@ -733,7 +777,8 @@ function SelectionBar({ count, ids, items }: { count: number; ids: number[]; ite
     label: allFlagged ? 'Unflag' : 'Flag',
     run: () => void applyToMessages(ids, { type: 'flag', flagged: !allFlagged }),
   };
-  const extra = [spam, read, flag];
+  // Sent and Drafts never look unread, so there is nothing to mark there.
+  const extra = sel.length > 0 && sel.every((m) => m.draft || neverUnread(m.folderId)) ? [spam, flag] : [spam, read, flag];
   return (
     <div className="sel-bar" role="toolbar" aria-label="Actions for selected messages">
       <HeaderCheck />
@@ -790,7 +835,8 @@ function listMenu(
         return null;
     }
   };
-  const ms = markScope();
+  // Not in Sent and Drafts: nothing looks unread there, and on Gmail it would mark the Inbox copies too.
+  const ms = folder && (folder.role === 'sent' || folder.role === 'drafts') ? null : markScope();
   if (ms) out.push({ label: 'Mark all as read', icon: 'check', onSelect: () => void markAllRead(ms[0], ms[1]) });
   if (view.kind === 'folder' && folder?.selectable) {
     out.push({
@@ -974,6 +1020,8 @@ interface RowProps {
   /** Shown in the reading pane while other rows are ticked. */
   openOnly?: boolean;
   focused: boolean;
+  /** A right-click menu about this row is open. */
+  target: boolean;
   showBadge: boolean;
   /** "Mail from this sender": rows come from many folders. */
   showFolder?: boolean;
@@ -998,6 +1046,7 @@ export const MessageRow = memo(function MessageRow({
   checked = false,
   openOnly = false,
   focused,
+  target,
   showBadge,
   showFolder = false,
   density,
@@ -1014,6 +1063,10 @@ export const MessageRow = memo(function MessageRow({
   const outgoing = !conv && (folder?.role === 'sent' || folder?.role === 'drafts' || m.draft);
   // Half-typed text in an old draft ("To: dm") is not a recipient.
   const firstTo = outgoing ? m.to.find((a) => isValidEmail(a.address)) : undefined;
+  // Who the circle stands for: the sender; the recipient for your own mail; in a conversation the newest other sender.
+  const other = conv?.participants.find((p) => !p.isMe);
+  const person = other ?? (conv || outgoing ? (conv ? m.to.find((a) => isValidEmail(a.address)) : firstTo) : m.from);
+  const circle = person ? person.name?.trim() || person.address : '';
   const who = conv
     ? participantText(conv.participants)
     : outgoing
@@ -1024,12 +1077,13 @@ export const MessageRow = memo(function MessageRow({
   // The reply/forward mark is never shown in Sent or Drafts: those flags sit on the original message, not the sent copy.
   const inOutbound = folder?.role === 'sent' || folder?.role === 'drafts' || m.draft;
   const replied = inOutbound ? '' : repliedLabel(m.answered, m.forwarded);
+  const looksRead = m.seen || inOutbound;
   const date = listDate(m.date);
   const label = [
     m.snoozeReturnedAt ? 'Snoozed, back from snooze' : '',
     m.pinned ? 'Pinned' : '',
     m.muted ? 'Muted conversation' : '',
-    m.seen ? 'Read' : 'Unread',
+    looksRead ? 'Read' : 'Unread',
     m.flagged ? 'Flagged' : '',
     replied,
     m.hasAttachments ? 'Has attachment' : '',
@@ -1037,7 +1091,7 @@ export const MessageRow = memo(function MessageRow({
     .filter(Boolean)
     .join(', ');
   const aria = conv
-    ? `${m.snoozeReturnedAt ? 'Snoozed, back from snooze, ' : ''}${m.pinned ? 'Pinned, ' : ''}${m.muted ? 'Muted conversation, ' : ''}${m.seen ? 'Read' : 'Unread'}, ${m.flagged ? 'Flagged, ' : ''}${replied ? `${replied}, ` : ''}${m.hasAttachments ? 'Has attachment, ' : ''}conversation with ${who}, ${conv.count} messages${conv.unreadCount > 0 ? `, ${conv.unreadCount} unread` : ''}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${conv.latest.fromMe ? 'You: ' : ''}${m.snippet}`
+    ? `${m.snoozeReturnedAt ? 'Snoozed, back from snooze, ' : ''}${m.pinned ? 'Pinned, ' : ''}${m.muted ? 'Muted conversation, ' : ''}${looksRead ? 'Read' : 'Unread'}, ${m.flagged ? 'Flagged, ' : ''}${replied ? `${replied}, ` : ''}${m.hasAttachments ? 'Has attachment, ' : ''}conversation with ${who}, ${conv.count} messages${conv.unreadCount > 0 && !inOutbound ? `, ${conv.unreadCount} unread` : ''}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${conv.latest.fromMe ? 'You: ' : ''}${m.snippet}`
     : `${label}, from ${who}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${m.snippet}`;
   const youPrefix = conv?.latest.fromMe ? 'You: ' : '';
   const scopeWord = conv ? `conversation (${conv.count} messages)` : '';
@@ -1050,7 +1104,7 @@ export const MessageRow = memo(function MessageRow({
       aria-setsize={setsize}
       aria-label={openOnly ? `Open in the reading pane, not selected. ${aria}` : aria}
       aria-busy={m.draftSync === 'saving' ? true : undefined}
-      className={`row d-${density} ${m.seen ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''}`}
+      className={`row d-${density} ${looksRead ? '' : 'unread'} ${selected ? 'sel' : ''} ${openOnly ? 'open' : ''} ${focused ? 'focus' : ''} ${target ? 'ctx' : ''}`}
       onClick={(e) => onClick(e, m)}
       onDoubleClick={() => onOpen(m)}
       draggable
@@ -1076,7 +1130,7 @@ export const MessageRow = memo(function MessageRow({
         onMenu(e.clientX, e.clientY, m);
       }}
     >
-      {!m.seen ? <i className="ud" /> : null}
+      {!looksRead ? <i className="ud" /> : null}
       <span className="slot">
         <button
           type="button"
@@ -1094,10 +1148,11 @@ export const MessageRow = memo(function MessageRow({
         >
           <span className="box">{checked ? <Icon name="check" /> : null}</span>
         </button>
+        <Initials name={circle} />
       </span>
       <div className="l1">
         <span className={`snd ${conv ? 'conv' : ''}`} title={conv ? who : outgoing ? undefined : m.from?.address}>
-          {conv ? <ConversationParticipants conv={conv} /> : <Highlight text={who} terms={terms} />}
+          {conv ? <ConversationParticipants conv={conv} quiet={inOutbound} /> : <Highlight text={who} terms={terms} />}
         </span>
         <span className="ico">
           {replied ? (
@@ -1218,16 +1273,18 @@ export const MessageRow = memo(function MessageRow({
             void applyToMessages([m.id], { type: 'flag', flagged: !m.flagged });
           }}
         />
-        <IconButton
-          icon={m.seen ? 'unread' : 'mail-open'}
-          label={conv ? `Mark conversation as ${m.seen ? 'unread' : 'read'}` : m.seen ? 'Mark as unread' : 'Mark as read'}
-          size="sm"
-          tabIndex={-1}
-          onClick={(e) => {
-            e.stopPropagation();
-            void applyToMessages([m.id], { type: 'markRead', read: !m.seen });
-          }}
-        />
+        {inOutbound ? null : (
+          <IconButton
+            icon={m.seen ? 'unread' : 'mail-open'}
+            label={conv ? `Mark conversation as ${m.seen ? 'unread' : 'read'}` : m.seen ? 'Mark as unread' : 'Mark as read'}
+            size="sm"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.stopPropagation();
+              void applyToMessages([m.id], { type: 'markRead', read: !m.seen });
+            }}
+          />
+        )}
       </div>
     </div>
   );
@@ -1359,7 +1416,7 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
   const inJunk = sel.length > 0 && sel.every((x) => roleOf(x) === 'junk');
   const isDraft = m.draft || roleOf(m) === 'drafts';
   // Snooze, Pin and Mute take the rows they are given: not offered for "Select all" past the loaded rows.
-  const light = isDraft || st.all ? [] : lightEntries(m, ids, sel);
+  const light = isDraft || allOf(ids) ? [] : lightEntries(m, ids, sel);
   const folders = useApp.getState().folders;
   const recent = (useUi.getState().recentFolders[m.accountId] ?? [])
     .map((id) => folders.find((f) => f.id === id))
@@ -1403,11 +1460,15 @@ function messageMenu(m: ListItem, ids: number[]): MenuEntry[] {
     { label: 'Reply all', icon: 'replyall', hint: 'Ctrl+Shift+R', disabled: multi, onSelect: () => composeFrom('replyAll', m.id) },
     { label: 'Forward', icon: 'fwd', hint: 'Ctrl+F', disabled: multi, onSelect: () => composeFrom('forward', m.id) },
     'sep',
-    {
-      label: m.seen ? 'Mark as unread' : 'Mark as read',
-      icon: m.seen ? 'unread' : 'mail-open',
-      onSelect: () => void applyToMessages(ids, { type: 'markRead', read: !m.seen }),
-    },
+    ...(sel.every((x) => x.draft || neverUnread(x.folderId))
+      ? []
+      : ([
+          {
+            label: m.seen ? 'Mark as unread' : 'Mark as read',
+            icon: m.seen ? 'unread' : 'mail-open',
+            onSelect: () => void applyToMessages(ids, { type: 'markRead', read: !m.seen }),
+          },
+        ] as MenuEntry[])),
     {
       label: m.flagged ? 'Unflag' : 'Flag',
       icon: 'flag',

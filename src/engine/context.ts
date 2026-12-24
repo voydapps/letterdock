@@ -1,4 +1,4 @@
-import type { AppError, AppEvent, AppSettings } from '../shared/ipc';
+import type { AppError, AppEvent, AppSettings, SendReq } from '../shared/ipc';
 import type { Credential, OAuthSessionInfo } from '../shared/internal';
 import type { SignInGate } from './accounts/signInGate';
 import type { ContactService } from './contacts/contactService';
@@ -179,6 +179,11 @@ export interface PendingOpsApi {
   ): { path: string | null; uid: number | null; uv: number | null; sure: boolean; destPath: string | null; inFlight: boolean } | undefined;
   /** Which of these headers of a folder are mail whose move out of it waits (their uids). A move learns the new number. */
   leaving?(accountId: string, folderId: number, uv: number, rows: readonly HeaderInput[]): Set<number>;
+  /**
+   * A transaction in which waiting changes are added or taken out (`mailStored`, "answered"). The list in memory follows
+   * the database: when nothing is written, also because the disk is full, it is as it was before.
+   */
+  atomic?<T>(work: () => T): T;
   /** Mail of this folder was stored: is there some that had to be read again, and what the user put on it still waits? */
   mailStored?(folder: FolderRow): void;
   /** These folders are gone from the server; their rows are about to be removed. */
@@ -231,22 +236,25 @@ export interface SchedulerApi {
   /**
    * A message that came from a scheduled send is finished for the schedule: 'sent', 'failed' for good, or
    * 'unclear' (it may have been sent). The last two wait in the Outbox for the user.
+   * Runs in the transaction of the Outbox. Returns what to do when that is committed.
    */
   onOutboxFinished(
     outboxId: number,
     scheduledId: number | undefined,
     result: 'sent' | 'failed' | 'unclear',
     error?: AppError,
-  ): void;
+  ): () => void;
   /**
    * The user cancelled a scheduled message's Outbox row ("Undo send" / remove): the schedule is over,
    * the message becomes a normal draft again. Returns that draft's id.
    */
-  onOutboxCancelled(scheduledId: number): string | null;
+  onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void };
+  /** The text that is scheduled for this draft (null: it is damaged), or undefined when nothing is. */
+  planOf(draftId: string): SendReq | null | undefined;
   /** Look for messages that are due now (an account came online, the network came back, the PC woke up). */
   recheck(): Promise<void>;
-  /** The account is being removed: delete its scheduled messages' files. */
-  forgetAccount(accountId: string): Promise<void>;
+  /** The account is about to be removed. Returns what deletes its scheduled messages' files: call it when it is gone. */
+  forgetAccount(accountId: string): () => Promise<void>;
 }
 
 /** The rules, as the sync code sees them (implemented by RulesService). */

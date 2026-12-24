@@ -19,6 +19,7 @@ import { mulberry32 } from '../fakes/offlineMailbox';
 
 const NEWS = 'news@shop.example';
 const SEEDS = Number(process.env['RANDOM_SEEDS'] ?? 24);
+const FIRST = Number(process.env['RANDOM_FROM'] ?? 1);
 const STEPS = 14;
 let server: FakeImapServer | null = null;
 let h: Harness | null = null;
@@ -55,7 +56,7 @@ interface Step {
   from: Map<number, { name: string; path: string }>;
 }
 
-it.each(Array.from({ length: SEEDS }, (_, i) => i + 1))('random work %i', { timeout: 60_000 }, async (seed) => {
+it.each(Array.from({ length: SEEDS }, (_, i) => i + FIRST))('random work %i', { timeout: 60_000 }, async (seed) => {
   const rnd = mulberry32(seed * 104_729);
   const pick = <T>(l: readonly T[]): T => l[Math.floor(rnd() * l.length)]!;
   const some = <T>(l: readonly T[], share: number): T[] => l.filter(() => rnd() < share);

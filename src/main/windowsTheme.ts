@@ -18,6 +18,12 @@ export function toastIsDark(windowsDark: boolean | null, appDark: boolean): bool
   return windowsDark ?? appDark;
 }
 
+/** `systemPreferences.getAccentColor()` gives "rrggbbaa". Returns '#rrggbb', or undefined for anything else. */
+export function accentHex(raw: string): string | undefined {
+  const m = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(raw.trim());
+  return m ? `#${m[1]!.toLowerCase()}` : undefined;
+}
+
 export class WindowsMode {
   private dark: boolean | null = null;
   constructor(

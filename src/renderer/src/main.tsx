@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { installErrorReports } from './lib/errorReport';
+import { installKeyboardFlag } from './lib/keyboardFlag';
 import './styles/app.css';
 import './styles/mail-actions.css';
 import './styles/conversations.css';
@@ -17,6 +18,7 @@ async function start(): Promise<void> {
     installFakeApi();
   }
   installErrorReports('main');
+  installKeyboardFlag();
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ErrorBoundary>

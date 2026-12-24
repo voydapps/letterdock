@@ -256,6 +256,26 @@ describe('one growing toast', () => {
     expect(t.undo.useUndo.getState().steps.map((s) => s.tokens)).toEqual([['a-3', 'b-2'], ['c-1']]);
   });
 
+  it('a window of its own: the correction takes the place of "restored"', async () => {
+    const t = await setup();
+    // No growing toast here, as in the message window.
+    await act(async () => root!.unmount());
+    root = null;
+    await act(async () => void (await t.undo.undoWithToken('w-1')));
+    await act(async () =>
+      t.undo.undoChanged({ refused: [{ undoToken: 'w-1', count: 1, maybe: 0 }] }),
+    );
+    expect(t.toasts.getState().items).toHaveLength(1);
+    expect(t.toasts.getState().items[0]!.message).toBe(
+      'The message was not restored. It is still where it was moved to.',
+    );
+    // A copy the server kept takes the same place.
+    await act(async () => void (await t.undo.undoWithToken('w-2')));
+    await act(async () => t.undo.undoChanged({ copies: [{ undoToken: 'w-2', count: 1 }] }));
+    expect(t.toasts.getState().items).toHaveLength(1);
+    expect(t.toasts.getState().items[0]!.message).toContain('A copy also stays');
+  });
+
   it('the server kept a copy: the line says so, and nothing is offered again', async () => {
     const t = await setup();
     await t.push('a-3');

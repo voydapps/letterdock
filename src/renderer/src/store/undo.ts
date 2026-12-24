@@ -237,10 +237,15 @@ export function registerUndoHost(): () => void {
   };
 }
 
+/** Such a window shows one outcome: a correction takes the place of "restored". */
+let plain = 0;
+
 /** Put the outcome of an undo where the user can see it. */
 function showResult(result: UndoResult): void {
-  if (hosts === 0) toast(result.text, result.partial ? { duration: 0 } : {});
-  else useUndo.setState((c) => ({ shown: [], result, stamp: c.stamp + 1, announce: result.text }));
+  if (hosts === 0) {
+    useToasts.getState().dismiss(plain);
+    plain = toast(result.text, result.partial ? { duration: 0 } : {});
+  } else useUndo.setState((c) => ({ shown: [], result, stamp: c.stamp + 1, announce: result.text }));
 }
 
 /** What was taken back last, by token: the server may still refuse it. */

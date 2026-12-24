@@ -28,6 +28,8 @@
   --flag: #c42b1c;
   --scrim: rgba(0, 0, 0, 0.3);
   --mark: #fff3a3;
+  --av-bg: #e6e6e6;
+  --av-text: #424242;
   --e1: 0 1px 2px rgba(0, 0, 0, 0.1);
   --e2: 0 4px 12px rgba(0, 0, 0, 0.14);
   --e3: 0 8px 28px rgba(0, 0, 0, 0.2), 0 0 2px rgba(0, 0, 0, 0.12);
@@ -67,10 +69,12 @@
   --flag: #ff7b6e;
   --scrim: rgba(0, 0, 0, 0.55);
   --mark: #5c4b00;
+  --av-bg: #474747;
+  --av-text: #ececec;
   --e1: 0 1px 2px rgba(0, 0, 0, 0.4);
   --e2: 0 4px 12px rgba(0, 0, 0, 0.5);
   --e3: 0 8px 28px rgba(0, 0, 0, 0.6), 0 0 2px rgba(0, 0, 0, 0.4);
-  --ring-o: #ffffff;
+  --ring-o: #479ef5;
   --ring-i: #0b0b0b;
 }
 
@@ -143,6 +147,12 @@ svg.i.fill {
     0 0 0 1px var(--ring-i),
     0 0 0 3px var(--ring-o);
 }
+/* Text in a dialog that only takes the focus so that Enter does not cancel: no ring around it. */
+#acct-wait:focus-visible,
+#acct-steps:focus-visible {
+  box-shadow: none;
+}
+
 .inset-focus:focus-visible {
   box-shadow:
     inset 0 0 0 2px var(--ring-o),
@@ -168,9 +178,14 @@ svg.i.fill {
   color: var(--on-accent);
   padding: 6px 12px;
   border-radius: 4px;
+  -webkit-app-region: no-drag; /* it sits over the title bar */
 }
 .skip-link:focus {
   top: 4px;
+}
+.empty p.tip {
+  font-size: 12px;
+  color: var(--t2);
 }
 
 /* ---------- app frame ---------- */
@@ -281,6 +296,22 @@ svg.i.fill {
 .search input::placeholder {
   color: var(--t3);
 }
+/* Why changes wait (sync popover): the raw text of the last try stays behind "Details". */
+.wait-why {
+  overflow-wrap: anywhere;
+}
+.wait-why summary {
+  width: fit-content;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.wait-why p {
+  margin: 4px 0 0;
+  max-height: 96px;
+  overflow: auto;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .sdrop {
   position: absolute;
   top: 32px;
@@ -379,6 +410,7 @@ svg.i.fill {
   box-shadow: none;
 }
 .list {
+  container: list / inline-size;
   flex: none;
   background: var(--bg-surface);
   display: flex;
@@ -751,6 +783,14 @@ svg.i.fill {
 :root[data-theme='dark'] .abadge {
   color: #1a1a1a;
 }
+/* High contrast drops background colours: draw the square around the account letter. */
+@media (forced-colors: active) {
+  .abadge,
+  .badge {
+    border: 1px solid CanvasText;
+    line-height: 14px;
+  }
+}
 .rail-tile {
   position: relative;
   width: 36px;
@@ -814,6 +854,57 @@ svg.i.fill {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Search results: the title stays whole. The count stays for screen readers (the status bar shows it too). */
+@container list (max-width: 400px) {
+  .lhead .cnt-note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+/* With the "..." button there, the count needs more room before it can show. */
+@container list (max-width: 450px) {
+  .lhead:has(.sclear) .cnt-note {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+/* Search results with the "..." menu in a smaller list: "Clear" moves into the menu so the title stays whole. */
+@container list (max-width: 379px) {
+  .lhead .btn.sclear {
+    display: none;
+  }
+}
+/* A narrow list: the header buttons move closer, so the name of the view still fits. */
+@container list (max-width: 320px) {
+  .lhead {
+    gap: 2px;
+    padding: 0 4px 0 16px;
+  }
+  .lhead .tbtn {
+    gap: 4px;
+    padding: 0 6px;
+  }
+  .lhead .tbtn svg {
+    display: none;
+  }
+  .lhead:has(select.sortsel) h2 {
+    font-size: 14px;
+  }
+  .lhead select.sortsel {
+    width: 92px;
+    padding: 0;
+  }
+  .lhead .btn {
+    padding: 0 4px;
+    min-width: 0;
+  }
 }
 .lbar {
   height: 2px;
@@ -898,12 +989,14 @@ svg.i.fill {
 }
 .ghead {
   position: relative;
-  height: 28px;
+  height: 32px;
+  padding-top: 4px;
   background: var(--bg-alt);
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 12px;
+  padding-right: 12px;
+  padding-left: 12px;
   font-size: 12px;
   line-height: 16px;
   font-weight: 600;
@@ -924,14 +1017,14 @@ svg.i.fill {
 .row {
   position: relative;
   height: 100%;
-  padding: 8px 12px 8px 44px;
+  padding: 8px 12px 8px 52px;
   cursor: default;
   outline: none;
 }
 .row::after {
   content: '';
   position: absolute;
-  left: 12px;
+  left: 52px;
   right: 0;
   bottom: 0;
   height: 1px;
@@ -963,16 +1056,13 @@ svg.i.fill {
   height: 36px;
   margin-top: -18px;
 }
-.row.focus {
-  box-shadow:
-    inset 0 0 0 2px var(--ring-o),
-    inset 0 0 0 3px var(--ring-i);
+/* The row an open right-click menu is about: marked, not opened. An outline also shows in forced colours. */
+.row.ctx {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
-.msg-scroll:not(:focus-within) .row.focus,
-.msg-scroll:not(:focus) .row.focus {
-  box-shadow: none;
-}
-.msg-scroll:focus .row.focus {
+/* The ring of the list row shows only while the keyboard is in use (lib/keyboardFlag.ts). */
+html[data-kb] .msg-scroll:focus .row.focus {
   box-shadow:
     inset 0 0 0 2px var(--ring-o),
     inset 0 0 0 3px var(--ring-i);
@@ -980,19 +1070,19 @@ svg.i.fill {
 .row .ud {
   position: absolute;
   left: 4px;
-  top: 14px;
+  top: 18px;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--accent);
 }
-/* The tick strip: the whole left 44px of a row ticks; the box is drawn where it always was. */
+/* The tick strip: the whole left 52px of a row ticks. The initials circle sits there; the box takes its place. */
 .row .slot {
   position: absolute;
   left: 0;
   top: 0;
   bottom: 0;
-  width: 44px;
+  width: 52px;
 }
 .row .slot .cb {
   position: absolute;
@@ -1016,7 +1106,7 @@ svg.i.fill {
 }
 .row .slot .cb .box {
   position: absolute;
-  left: 24px;
+  left: 22px;
   top: 14px;
   opacity: 0;
   transition: opacity 0.1s;
@@ -1028,9 +1118,63 @@ svg.i.fill {
 }
 /* A ticked box stays visible without hover: it says what the actions will apply to. */
 .row .slot .cb.checked .box,
-.row:hover .slot .cb .box,
 .select-mode .row .slot .cb .box {
   opacity: 1;
+}
+/* The circle and the box swap with no movement: box on hover, on a ticked row, and on every row while ticking. */
+.row .slot .ini {
+  position: absolute;
+  left: 16px;
+  top: 8px;
+  pointer-events: none;
+}
+.row .slot .cb.checked ~ .ini,
+.select-mode .row .slot .ini {
+  visibility: hidden;
+}
+@media (hover: hover) {
+  .row:hover .slot .cb .box {
+    opacity: 1;
+  }
+  .row:hover .slot .ini {
+    visibility: hidden;
+  }
+}
+.row.sel .ini {
+  box-shadow: inset 0 0 0 1px var(--ctrl);
+}
+.row.d-roomy .slot .ini,
+.row.d-compact .slot .ini {
+  top: 14px;
+}
+.row.d-roomy .slot .cb .box,
+.row.d-compact .slot .cb .box {
+  top: 20px;
+}
+/* One sender circle for the whole app (DESIGN-SPEC 0.9 A). Grey for everyone: colour means the account. */
+.ini {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--av-bg);
+  color: var(--av-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+}
+.ini.lg {
+  width: 40px;
+  height: 40px;
+  font-size: 14px;
+}
+@media (forced-colors: active) {
+  .ini {
+    border: 1px solid CanvasText;
+    color: CanvasText;
+  }
 }
 .row .slot .cb:hover .box {
   border-color: var(--accent);
@@ -1076,7 +1220,7 @@ svg.i.fill {
   flex: 1;
 }
 .lhead .hcheck {
-  margin-right: -12px;
+  margin: 0 -2px;
 }
 .lhead-toggle + .hcheck {
   margin-left: -4px;
@@ -1128,6 +1272,7 @@ svg.i.fill {
   font-size: 12px;
   color: var(--t3);
   flex: none;
+  white-space: nowrap;
 }
 .row .ico {
   color: var(--t3);
@@ -1141,6 +1286,8 @@ svg.i.fill {
 }
 .row .sub2 {
   height: 18px;
+  font-size: 13px;
+  line-height: 18px;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1154,14 +1301,32 @@ svg.i.fill {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Compact (56px): two lines only, vertically centred. The snippet is hidden; the badge sits at the end of line 2. */
-.row.d-compact {
-  padding-top: 10px;
-  padding-bottom: 8px;
+/* The three lines are 20 + 18 + 16px (DESIGN-SPEC 0.9 B). Row heights stay 56 / 68 / 80px. */
+.row.d-comfortable {
+  padding-top: 6px;
+  padding-bottom: 6px;
 }
+.row.d-comfortable .snp {
+  margin-top: 2px;
+}
+.row.d-roomy {
+  padding-top: 12px;
+  padding-bottom: 10px;
+}
+.row.d-roomy .sub2,
+.row.d-roomy .snp {
+  margin-top: 2px;
+}
+.row.d-roomy .ud,
 .row.d-compact .ud {
-  top: 16px;
+  top: 24px;
 }
+/* Compact (56px): two lines only. The snippet is hidden; the badge sits at the end of line 2. */
+.row.d-compact {
+  padding-top: 9px;
+  padding-bottom: 9px;
+}
+
 .row .snp {
   align-items: center;
   height: 16px;
@@ -1189,14 +1354,15 @@ svg.i.fill {
 .row .tm {
   font-variant-numeric: tabular-nums;
 }
-.row.unread .snd,
+/* Sender, subject and preview are three levels: unread sender 700, unread subject and time 600. */
+.row.unread .snd {
+  font-weight: 700;
+  color: var(--t1);
+}
 .row.unread .sub2,
 .row.unread .tm {
   font-weight: 600;
   color: var(--t1);
-}
-.row:not(.unread) .sub2 {
-  color: var(--t2);
 }
 .row .hov {
   position: absolute;
@@ -1229,9 +1395,6 @@ svg.i.fill {
 .hov .ibtn {
   width: 28px;
   height: 26px;
-}
-.list-flag-hover {
-  opacity: 0;
 }
 mark {
   background: var(--mark);
@@ -1282,7 +1445,7 @@ mark {
   container-type: inline-size;
 }
 .sel-bar .hcheck {
-  margin-right: -4px;
+  margin: 0 -4px 0 -2px;
 }
 .sel-bar .cntl {
   font-weight: 600;
@@ -1333,21 +1496,56 @@ mark {
   }
 }
 .skel-row {
-  padding: 10px 12px 10px 40px;
+  position: relative;
+  padding: 10px 12px 10px 52px;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+.skel-row::before {
+  content: '';
+  position: absolute;
+  left: 16px;
+  top: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--hover);
+}
+.skel-row.sch {
+  padding-left: 16px;
+}
+.skel-row.sch::before {
+  display: none;
+}
 
 /* ---------- reading ---------- */
+/* The toolbar lines up with the mail (DESIGN-SPEC 0.9 C): the same side padding, the same room for a scroll bar
+   (.rbody below) and the same centred 760px column, so a scroll bar or a wide mail never moves a button. */
 .rtool {
-  height: 44px;
+  height: 48px;
   flex: none;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  scrollbar-gutter: stable both-edges;
+}
+.rtool-in {
+  width: 100%;
+  max-width: 760px;
+  height: 100%;
+  margin: 0 auto;
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border);
+  container: rtool / inline-size;
+}
+/* The first button's icon sits on the left edge of the subject; a last icon button reaches the right edge. */
+.rtool-in > .tbtn:first-child {
+  margin-left: -10px;
+}
+.rtool-in > .tbtn.ico:last-child {
+  margin-right: -6px;
 }
 .tbtn {
   height: 32px;
@@ -1386,6 +1584,15 @@ mark {
   --rbody-pb: 32px;
   padding: 20px 24px var(--rbody-pb);
   min-height: 0;
+  scrollbar-gutter: stable both-edges;
+}
+/* A narrow reading pane or window. */
+@container (max-width: 599px) {
+  .rtool,
+  .rbody {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
 }
 .rin {
   max-width: 760px;
@@ -1407,17 +1614,6 @@ mark {
 .rhead {
   display: flex;
   gap: 12px;
-}
-.rhead .av {
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--accent-sub);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-weight: 600;
-  flex: none;
 }
 .rhead .who {
   flex: 1;
@@ -1443,6 +1639,21 @@ mark {
   text-align: right;
   line-height: 16px;
   flex: none;
+}
+/* Narrow: the date gets its own line, so the name and address are not squeezed. */
+@container (max-width: 479px) {
+  .rhead {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .rhead .who {
+    flex-basis: calc(100% - 52px);
+  }
+  .rhead .dt {
+    flex-basis: 100%;
+    padding-left: 52px;
+    text-align: left;
+  }
 }
 .rdetails {
   margin-top: 6px;
@@ -1569,7 +1780,6 @@ mark {
   border: 0;
   display: block;
   background: #fff;
-  border-radius: 8px;
   color-scheme: light;
 }
 /* The viewer focuses the message body box (.mbody) by code when a window opens, so the arrow keys
@@ -1592,7 +1802,6 @@ mark {
 /* Dark theme: Simple mail and the dark transform sit on the pane itself (DESIGN-SPEC 3.6.1). */
 .mbody iframe.themed {
   background: transparent;
-  border-radius: 0;
   color-scheme: dark;
 }
 /* Original colors on a light "paper" card. The frame has no min-height; the card wraps it. */
@@ -1602,9 +1811,6 @@ mark {
   border-radius: 8px;
   overflow: hidden;
   margin: 0 0 16px;
-}
-.mcard iframe {
-  border-radius: 0;
 }
 .mtoggle {
   display: flex;
@@ -1718,10 +1924,6 @@ mark {
 .achip .z {
   font-size: 12px;
   line-height: 16px;
-  color: var(--t3);
-}
-.tag-sm {
-  font-size: 12px;
   color: var(--t3);
 }
 
@@ -2296,6 +2498,79 @@ select.inp {
   gap: 2px;
   overflow: auto;
 }
+.snav .srow {
+  height: 34px;
+  gap: 8px;
+}
+.snav .sback {
+  margin-bottom: 8px;
+}
+.snav .spage {
+  display: none;
+}
+.snav .ssearch {
+  height: 32px;
+  flex: none;
+  margin-bottom: 8px;
+}
+.scount {
+  color: var(--t2);
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.sresults {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sresult {
+  width: 100%;
+  min-height: 56px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+.sresult:hover {
+  background: var(--hover);
+}
+.sresult b {
+  font-size: 14px;
+  font-weight: 600;
+}
+.sresult span {
+  font-size: 12px;
+  color: var(--t2);
+}
+/* The setting the search jumped to. */
+.scont [data-setting].found {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+  border-radius: 4px;
+  animation: found-fade 1.5s ease-in forwards;
+}
+@keyframes found-fade {
+  70% {
+    outline-color: var(--accent);
+  }
+  100% {
+    outline-color: transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .scont [data-setting].found {
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  .scont [data-setting].found,
+  .sresult:hover,
+  .sresult:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}
 .scont {
   flex: 1;
   overflow: auto;
@@ -2326,6 +2601,37 @@ select.inp {
 .sin p.lead {
   color: var(--t2);
   margin-bottom: 8px;
+}
+/* One setting = a control and its help text right under it; the same space after each one. */
+.sin .field,
+.sin .set {
+  margin-bottom: 16px;
+}
+.sin .set .field {
+  margin-bottom: 0;
+}
+.sin .set .field + .field {
+  margin-top: 16px;
+}
+.sin .set p.hint,
+.sin .set .field-ok {
+  margin-top: 4px;
+}
+.sin .set .rad-hint,
+.sin .set p.indent {
+  margin: 0 0 0 28px;
+}
+.sin .set .sw + .rad-hint {
+  margin-left: 50px; /* under the label of the switch */
+}
+.sin .set .rad-hint + .rad {
+  margin-top: 8px;
+}
+.sin p.hint.set-lead {
+  margin: 0 0 8px;
+}
+.sin .set .snz-times .field {
+  margin-top: 0;
 }
 .arow {
   display: flex;
@@ -2436,6 +2742,20 @@ table.keys td:first-child {
   width: 220px;
   white-space: nowrap;
 }
+/* Tighter rows on the Settings page, so the whole table is at most two screens (DESIGN-SPEC 0.9 G). */
+.sin table.keys td {
+  padding-top: 1px;
+  padding-bottom: 1px;
+  line-height: 18px;
+}
+.sin table.keys kbd {
+  line-height: 14px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.sin table.keys th.kgroup {
+  padding-top: 8px;
+}
 .kalt,
 .kseq,
 .kpart {
@@ -2531,7 +2851,7 @@ kbd {
   transition: opacity 0.15s;
 }
 .field-ok {
-  margin: -8px 0 12px;
+  margin-top: 4px;
 }
 .btn-row {
   display: flex;
@@ -2586,6 +2906,9 @@ kbd {
   max-width: none;
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .vload {
   margin: auto;
@@ -2689,10 +3012,6 @@ kbd {
   padding: 48px 24px;
   max-width: 560px;
   margin: 0 auto;
-}
-.ctx-note {
-  font-size: 12px;
-  color: var(--t3);
 }
 
 /* ---------- status bar (DESIGN-SPEC 4.8) ---------- */
@@ -2922,6 +3241,14 @@ kbd {
   .row.open {
     outline: 1px dashed Highlight;
   }
+  .row .ud {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+  html[data-kb] .msg-scroll:focus .row.focus {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
   .btn.primary {
     forced-color-adjust: none;
     background: ButtonText;
@@ -2929,19 +3256,30 @@ kbd {
   }
 }
 
-/* Delete keeps its word at every width. */
-@container (max-width: 699px) {
+/* Folding, by the width of the button row. Delete (and "Edit draft") keep their words at every width. */
+@container rtool (max-width: 759px) {
+  .rtool .back .lbl {
+    display: none;
+  }
+}
+@container rtool (max-width: 739px) {
+  .rtool-in.draft .lbl:not(.keep) {
+    display: none;
+  }
+}
+@container rtool (max-width: 629px) {
   .rtool .lbl:not(.keep) {
     display: none;
   }
 }
-@container (max-width: 719px) {
-  .vwin .rtool .lbl:not(.keep) {
+/* A draft has one word more ("Edit draft"), so its row folds earlier. */
+@container rtool (max-width: 559px) {
+  .rtool-in.draft .fold {
     display: none;
   }
 }
 /* Narrow: Move, Snooze, Flag and Read are in "More". */
-@container (max-width: 519px) {
+@container rtool (max-width: 479px) {
   .rtool .fold {
     display: none;
   }
@@ -2953,8 +3291,47 @@ kbd {
   .snav {
     width: 140px;
   }
+  /* "Search settings" and the clear button both fit in the narrow column. */
+  .snav .ssearch {
+    padding: 0 4px;
+    font-size: 13px;
+  }
   .scont {
     padding: 16px;
+  }
+}
+
+/* Narrow Settings: no side column, a bar on top. */
+@media (max-width: 599px) {
+  .sbody {
+    flex-direction: column;
+  }
+  .snav {
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    overflow: visible;
+    border-bottom: 1px solid var(--border);
+  }
+  .snav .srow {
+    display: none;
+  }
+  .snav .sback {
+    display: flex;
+    width: auto;
+    margin: 0;
+  }
+  .snav .spage {
+    display: block;
+    flex: 1;
+    width: auto;
+    min-width: 140px;
+  }
+  .snav .ssearch {
+    flex: 1 0 100%;
+    margin: 0;
   }
 }
 
@@ -3121,17 +3498,6 @@ kbd {
   align-items: center;
   gap: 10px;
   padding: 0 8px 8px;
-}
-.cpop-av {
-  flex: none;
-  width: 40px;
-  height: 40px;
-  border-radius: 50%;
-  background: var(--accent-sub);
-  color: var(--accent);
-  display: grid;
-  place-items: center;
-  font-weight: 600;
 }
 .cpop-who {
   min-width: 0;

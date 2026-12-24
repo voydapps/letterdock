@@ -20,8 +20,10 @@ import { ContactPopoverHost } from './components/ContactPopover';
 import { useApp } from './store/app';
 import { useUi } from './store/ui';
 import { UpdateBanner } from './features/shell/UpdateBanner';
+import { Notices } from './features/shell/Notices';
 import { StatusBar, useStatusBarVisible } from './features/shell/StatusBar';
 import { useAppEvents, useLayoutModeEffect, useThemeEffect } from './lib/hooks';
+import { loadErrorNotice } from './lib/loadError';
 
 export function App() {
   useThemeEffect();
@@ -44,22 +46,24 @@ export function App() {
 
   let body: ReactNode;
   if (!loaded) body = <div className="wel" aria-busy="true"><i className="spin big" /></div>;
-  else if (loadError)
+  else if (loadError) {
+    const notice = loadErrorNotice(loadError);
     body = (
       <div className="err-boundary">
         <Banner
-          tone="danger"
+          tone={notice.tone}
           actions={
             <>
-              <Button size="sm" onClick={() => void useApp.getState().loadAll()}>Retry</Button>
+              {notice.retry ? <Button size="sm" onClick={() => void useApp.getState().loadAll()}>Retry</Button> : null}
               <button type="button" className="link" onClick={() => void window.api.invoke('app.openLogs')}>Open log folder</button>
             </>
           }
         >
-          Letterdock can&apos;t read its data. {loadError.message}
+          {notice.text}
         </Banner>
       </div>
     );
+  }
   else if (page === 'settings')
     body = (
       <Suspense fallback={<div className="wel" aria-busy="true"><i className="spin big" /></div>}>
@@ -71,8 +75,11 @@ export function App() {
 
   return (
     <div className={`app ${statusBar ? 'has-sbar' : ''} ${toastOn ? 'has-toast' : ''}`}>
+      {/* "Skip to message list" lands here, before everything else (MailPanes fills it). */}
+      <div id="skip-slot" />
       <TitleBar />
       <UpdateBanner />
+      <Notices />
       {body}
       <UndoDock />
       {statusBar ? <StatusBar /> : null}

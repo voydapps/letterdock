@@ -1,5 +1,5 @@
 import { Icon } from '../../components/Icon';
-import { Button, EmptyState } from '../../components/ui';
+import { Button, EmptyState, IconButton, openMenuAt, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useList } from '../../store/list';
 import { useUi } from '../../store/ui';
@@ -19,7 +19,7 @@ export async function runServerSearch(): Promise<void> {
 }
 
 /** Header of the results view: title, count, sort, Clear, and the "search in" account chips. */
-export function SearchHeader({ count }: { count: number }) {
+export function SearchHeader({ count, dates }: { count: number; dates: MenuEntry[] }) {
   const search = useList((s) => s.search);
   const sort = useList((s) => s.searchSort);
   const accounts = useApp((s) => s.accounts);
@@ -29,7 +29,7 @@ export function SearchHeader({ count }: { count: number }) {
     useUi.getState().startSearch(search.query, accountId);
   return (
     <>
-      <div className="lhead">
+      <div className="lhead lsearch">
         <HeaderCheck />
         <h2 title={`Results for "${search.query}"`}>Search results</h2>
         <span className="cnt-note" role="status">
@@ -44,9 +44,19 @@ export function SearchHeader({ count }: { count: number }) {
           <option value="rank">Best match</option>
           <option value="date">Newest first</option>
         </select>
-        <Button size="sm" variant="subtle" onClick={() => useUi.getState().exitSearch()}>
+        <Button size="sm" variant="subtle" className={dates.length ? 'sclear' : undefined} onClick={() => useUi.getState().exitSearch()}>
           Clear
         </Button>
+        {/* Date headings are not Tab stops: this folds and unfolds them ("Newest first" only). */}
+        {dates.length ? (
+          <IconButton
+            icon="more"
+            label="More list actions"
+            size="sm"
+            aria-haspopup="menu"
+            onClick={(e) => openMenuAt(e.currentTarget, [...dates, 'sep', { label: 'Clear search', icon: 'x', onSelect: () => useUi.getState().exitSearch() }])}
+          />
+        ) : null}
       </div>
       {accounts.length > 1 ? (
         <div className="schips" role="group" aria-label="Search in">

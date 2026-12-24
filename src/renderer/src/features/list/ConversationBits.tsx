@@ -40,13 +40,13 @@ export function participantText(list: ConversationParticipant[]): string {
  * "Anna, Bob, me +2 (3)": names with an unread message are bold; the count never gets cut off,
  * only the names are shortened with an ellipsis.
  */
-export function ConversationParticipants({ conv }: { conv: ConversationRow }) {
+export function ConversationParticipants({ conv, quiet = false }: { conv: ConversationRow; quiet?: boolean }) {
   const v = participantView(conv.participants);
   return (
     <span className="cparts">
       <span className="cn">
         {v.shown.map((s, i) => (
-          <span key={i} className={s.unread ? 'u' : undefined}>
+          <span key={i} className={s.unread && !quiet ? 'u' : undefined}>
             {s.label}
             {i < v.shown.length - 1 ? ', ' : ''}
           </span>

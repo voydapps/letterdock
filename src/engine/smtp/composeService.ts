@@ -4,7 +4,7 @@
 // real SMTP send after the undo-send delay. outbox.cancel inside that window is "Undo send".
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import type {
   Account,
   Address,
@@ -22,7 +22,7 @@ import type {
   SendReq,
   SendRes,
 } from '../../shared/ipc';
-import { AppException, makeError, toAppError } from '../../shared/errors';
+import { isDiskFull, AppException, makeError, toAppError } from '../../shared/errors';
 import { replaceControlChars } from '../../shared/safety';
 import { findProviderByHost } from '../../shared/providers';
 import { isValidEmail } from '../accounts/autodiscover';
@@ -36,6 +36,7 @@ import type { FetchedLike } from '../imap/parse';
 import { answered, upsertFetched } from '../imap/syncFolder';
 import type { SessionManager } from '../imap/sessionManager';
 import { toSequenceSet } from '../imap/syncDiff';
+import { deletingFiles, usingFiles } from '../messages/attachmentFiles';
 import { makeSnippet, safeFileName } from '../messages/bodyUtils';
 import type { ActionService } from '../messages/actionService';
 import { rowKey } from '../messages/identity';
@@ -86,6 +87,8 @@ const SENT_CHECK_DELAYS_MS = [0, 15_000, 60_000, 5 * 60_000];
 /** Such a look could not be done (the connection broke, the server was busy): again after these pauses. */
 const SENT_LOOK_RETRY_MS = [2000, 5000, 15_000];
 /** The follow-up work of a sent message failed for a passing reason: try again after this. */
+const BEING_SENT = 'This message is already being sent. You can find it in the Outbox.';
+const PLANNED = 'This message is already scheduled. To change it, choose Cancel send in Scheduled first.';
 const FOLLOW_UP_RETRY_MS = 60_000;
 type AppendRefusal = Error & { responseStatus?: string; serverResponseCode?: string; responseText?: string };
 /** No step of an Outbox row waits longer than this (the longest pause is 5 minutes). */
@@ -99,6 +102,7 @@ const ORPHAN_FILE_MS = 24 * 3600 * 1000;
 
 const NOT_CONFIRMED = 'The connection to the mail server was lost before it confirmed the message.';
 const NOT_CONFIRMED_CLOSED = 'Letterdock closed before the mail server confirmed the message.';
+const NOT_LOOKED = 'Letterdock could not look into your Sent folder, so it was not sent again.';
 const DAMAGED = 'This message is damaged and cannot be sent. Delete it and write it again.';
 
 /** The same message? (Addresses and attachments are cleaned the same way on both sides.) */
@@ -109,6 +113,9 @@ function sameContent(a: SendReq | null, b: SendReq | null): boolean {
   };
   return a !== null && b !== null && key(a) === key(b);
 }
+
+/** As it is stored. */
+const cleaned = (r: SendReq): SendReq => ({ ...r, to: validOnly(r.to), cc: validOnly(r.cc), bcc: validOnly(r.bcc) });
 
 /** `p`, or undefined after `ms`. `p` itself keeps running. */
 export function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
@@ -155,12 +162,19 @@ export class ComposeService implements DraftsApi {
   private accepted = new Set<number>();
   /** How often the Sent folder was searched for a message that may have been sent (`failed`: could not look, in a row). */
   private checks = new Map<number, { looks: number; failed: number }>();
+  /**
+   * Unclear messages that may be sent again although nobody can look into Sent: the user was told that and chose
+   * "Send again" once more, or a look before an earlier try did not find them. Until sent, or failed for good.
+   */
+  private sendAnyway = new Set<number>();
   /** OAuth sends that were refused once and get one try with a brand-new access token. */
   private forceRefresh = new Set<number>();
   private refreshTried = new Set<number>();
   private inflight = new Set<Promise<void>>();
   private stopped = false;
   /** Draft uploads: timers, running ones, and the upload state of drafts whose server copy is old. */
+  /** Orders ("Send", "Send later") that are being carried out, by draft. */
+  private readonly orders = new Map<string, { kind: 'send' | 'plan'; req: SendReq; sendAt: number | null; run: Promise<unknown> }>();
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pushing = new Set<string>();
   /** Uploads that are running, by account and Message-ID (a delete of the server copy waits for them). */
@@ -276,14 +290,17 @@ export class ComposeService implements DraftsApi {
     // After a repair of the database files without a row can be the only copy of a message: they are moved
     // aside by db/open.ts. As long as that did not work, delete nothing.
     if (this.ctx.db.prepare('SELECT 1 FROM kv WHERE k = ?').get(REPAIR_LOOSE_KEY)) return;
-    const used = new Set(this.repo.listOutbox().map((r) => basename(r.raw_path)));
-    // The file of a message is written before its row: a crash in between leaves a file without a row.
-    const dir = join(this.ctx.dataDir, 'outbox');
-    for (const name of await readdir(dir).catch(() => [] as string[])) {
-      if (used.has(name)) continue;
-      const file = join(dir, name);
-      const st = await stat(file).catch(() => null);
-      if (st && Date.now() - st.mtimeMs > ORPHAN_FILE_MS) await rm(file, { force: true }).catch(() => undefined);
+    // A file is written before its row: a crash in between leaves a file (for the compose window: a folder) without one.
+    for (const folder of ['outbox', 'scheduled', 'compose'] as const) {
+      const dir = join(this.ctx.dataDir, folder);
+      for (const name of await readdir(dir).catch(() => [] as string[])) {
+        const path = join(dir, name);
+        const st = await stat(path).catch(() => null);
+        if (!st || Date.now() - st.mtimeMs <= ORPHAN_FILE_MS) continue;
+        await deletingFiles(path, async () => {
+          if (!this.repo.ownedFiles(folder).has(name)) await rm(path, { recursive: true, force: true });
+        });
+      }
     }
   }
 
@@ -305,11 +322,7 @@ export class ComposeService implements DraftsApi {
     if (st.size > MAX_ATTACHMENT_BYTES) {
       throw new AppException('INVALID_INPUT', `"${name}" is larger than 25 MB.`);
     }
-    const dir = join(this.ctx.dataDir, 'compose', randomUUID());
-    await mkdir(dir, { recursive: true });
-    const dest = join(dir, safeFileName(name, 'attachment'));
-    await copyFile(path, dest);
-    return this.insertFile(dest, name, st.size, contentType);
+    return this.storeFile(name, st.size, contentType, (dest) => copyFile(path, dest));
   }
 
   async attachData(req: AttachDataReq): Promise<DraftAttachment> {
@@ -317,11 +330,23 @@ export class ComposeService implements DraftsApi {
       throw new AppException('INVALID_INPUT', `"${req.filename}" is larger than 25 MB.`);
     }
     const name = this.cleanName(req.filename);
+    return this.storeFile(name, req.data.byteLength, req.contentType, (dest) => writeFile(dest, req.data));
+  }
+
+  /** The file in its own folder, then its row. Both or nothing. */
+  private storeFile(name: string, size: number, contentType: string, write: (dest: string) => Promise<void>): Promise<DraftAttachment> {
     const dir = join(this.ctx.dataDir, 'compose', randomUUID());
-    await mkdir(dir, { recursive: true });
-    const dest = join(dir, safeFileName(name, 'attachment'));
-    await writeFile(dest, req.data);
-    return this.insertFile(dest, name, req.data.byteLength, req.contentType);
+    return usingFiles(dir, async () => {
+      try {
+        await mkdir(dir, { recursive: true });
+        const dest = join(dir, safeFileName(name, 'attachment'));
+        await write(dest);
+        return this.insertFile(dest, name, size, contentType);
+      } catch (e) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        throw e;
+      }
+    });
   }
 
   private insertFile(
@@ -359,8 +384,7 @@ export class ComposeService implements DraftsApi {
     for (const a of src.attachments) {
       if (a.inline) continue;
       try {
-        const prepared = await this.messages.prepareAttachment(a.id);
-        out.push(await this.registerFile(prepared.path, prepared.filename, prepared.contentType));
+        out.push(await this.messages.withAttachment(a.id, (f) => this.registerFile(f.path, f.filename, f.contentType)));
       } catch (e) {
         this.ctx.log.warn({ err: toAppError(e).code }, 'could not copy an attachment for forward');
       }
@@ -382,7 +406,7 @@ export class ComposeService implements DraftsApi {
       // A draft we wrote ourselves opens from the saved text (full formatting, attachments).
       const own = this.repo.draftByRow(req.draftMessageId);
       if (own && parseContent(own.content_json)) return this.reopen(own.draft_id);
-      return this.fromServerDraft(req.draftMessageId);
+      return this.fromServerDraft(req.draftMessageId, own?.draft_id);
     }
 
     const mode = req.mode;
@@ -579,8 +603,11 @@ export class ComposeService implements DraftsApi {
     this.repo.setPausedSendAt(draftId, null);
   }
 
-  /** Edit a draft message from a Drafts folder. Formatting is reduced to text (safe by design). */
-  private async fromServerDraft(messageId: MessageId): Promise<ComposeDraft> {
+  /**
+   * Edit a draft message from a Drafts folder. Formatting is reduced to text (safe by design).
+   * `opened`: it was opened before and not saved since. It stays that draft, so a window that still shows it is found.
+   */
+  private async fromServerDraft(messageId: MessageId, opened?: string): Promise<ComposeDraft> {
     const row = this.ctx.messages.row(messageId);
     if (!row) throw new AppException('NOT_FOUND', 'The draft is no longer available.');
     const folder = this.ctx.folders.row(row.folder_id);
@@ -589,7 +616,10 @@ export class ComposeService implements DraftsApi {
     }
     const account = this.requireAccount(row.account_id);
     const src = await this.messages.get(row.id);
-    const draftId = randomUUID();
+    const attachments = await this.forwardAttachments(src);
+    const before = opened === undefined ? null : this.repo.draft(opened);
+    if (before && parseContent(before.content_json)) return this.reopen(before.draft_id); // saved meanwhile
+    const draftId = before?.draft_id ?? randomUUID();
     const draft = this.createDraft(
       draftId,
       account,
@@ -600,12 +630,12 @@ export class ComposeService implements DraftsApi {
         bcc: src.bcc,
         subject: src.header.subject,
         html: `<div>${textToHtml(quotableText(src))}</div>`,
-        attachments: await this.forwardAttachments(src),
+        attachments,
       },
       null,
       src.inReplyTo,
       src.references,
-      src.header.messageIdHeader ?? undefined,
+      before?.message_id ?? src.header.messageIdHeader ?? undefined,
     );
     // This session now owns the draft: older sessions with the same Message-ID are stale.
     const mine = this.repo.draft(draftId)!;
@@ -706,6 +736,15 @@ export class ComposeService implements DraftsApi {
    */
   saveDraft(req: SendReq): Promise<SaveDraftRes> {
     try {
+      // A late save, or one from a second window: a draft next to the plan could be sent as well.
+      const order = this.orders.get(req.draftId);
+      const planned = this.ctx.scheduler?.planOf(req.draftId);
+      const plan = planned === undefined && order?.kind === 'plan' ? order.req : planned;
+      if (plan !== undefined) {
+        if (!sameContent(cleaned(req), plan && cleaned(plan))) throw new AppException('INVALID_INPUT', PLANNED);
+        // (Not scheduled yet: that can still fail, so it is saved. When it works, the draft goes.)
+        if (planned !== undefined) return Promise.resolve({ savedAt: this.ctx.now() });
+      }
       return Promise.resolve(this.saveDraftNow(req));
     } catch (e) {
       return Promise.reject(e);
@@ -834,7 +873,7 @@ export class ComposeService implements DraftsApi {
     }
   }
 
-  /** Set the upload state of a draft (row, memory and UI). */
+  /** Set the upload state of a draft (row, memory and UI). Never a reason to stop the upload (full disk). */
   private setSync(d: DraftStateRow, state: DraftSyncState | null): void {
     this.trackSync(d.draft_id, d.account_id, state);
     const cur = this.repo.draft(d.draft_id);
@@ -842,7 +881,12 @@ export class ComposeService implements DraftsApi {
     if (!row) return;
     const want = state === 'saved' ? null : state;
     if (row.draft_sync === want) return;
-    this.ctx.messages.setDraftSync([row.id], want);
+    try {
+      this.ctx.messages.setDraftSync([row.id], want);
+    } catch (e) {
+      this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not store the upload state of a draft');
+      return;
+    }
     this.ctx.hub.changed({ folderIds: [row.folder_id], updated: [row.id] });
   }
 
@@ -864,7 +908,10 @@ export class ComposeService implements DraftsApi {
     const t = setTimeout(() => {
       this.pushTimers.delete(draftId);
       const p: Promise<void> = this.pushDraft(draftId)
-        .catch(() => undefined)
+        .catch((e) => {
+          this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the upload of a draft broke off; trying again');
+          this.schedulePush(draftId, Math.max(0, this.ctx.draftRetryMs ?? DRAFT_RETRY_MS));
+        })
         .finally(() => this.inflight.delete(p));
       this.inflight.add(p);
     }, delay);
@@ -883,9 +930,10 @@ export class ComposeService implements DraftsApi {
       const key = copyKey(d.account_id, d.message_id);
       if (!this.pushRuns.has(key)) {
         this.pushRuns.set(key, p);
-        void p.finally(() => {
+        const over = () => {
           if (this.pushRuns.get(key) === p) this.pushRuns.delete(key);
-        });
+        };
+        void p.then(over, over);
       }
     }
     return p;
@@ -1314,54 +1362,65 @@ export class ComposeService implements DraftsApi {
    * draft of its own. Only our own copies are deleted.
    */
   private rekeyDraft(d: DraftStateRow): void {
+    this.ctx.db.transaction(() => this.rekeyInDb(d))()();
+  }
+
+  /** The database part of `rekeyDraft`. The caller runs what it returns when that is committed (not before). */
+  private rekeyInDb(d: DraftStateRow): () => void {
     const account = this.ctx.accounts.get(d.account_id);
-    if (!account) return;
+    if (!account) return () => undefined;
     const messageId = generateMessageId(account.email);
     const row = this.localRow(d);
     const folder = this.ctx.folders.rowByRole(d.account_id, 'drafts');
     const known = this.knownCopies(d);
-    this.ctx.db.transaction(() => {
-      if (row) {
-        this.ctx.messages.replaceMessageId(row.id, messageId);
-        // Its copy on the server is deleted: the row has no place there until the upload.
-        if (row.uid > 0 && row.folder_id === folder?.id) this.ctx.messages.relocate(row.id, row.folder_id, -row.id);
-      }
-      this.repo.upsertDraft({ ...d, message_id: messageId, server_folder_id: null, server_dirty: folder ? 1 : 0, rev: d.rev + 1 });
-      this.repo.setKnownCopies(d.draft_id, []);
-      if (d.server_folder_id !== null || d.rev > 0) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
-      this.repo.releaseOldCopy(d.account_id, d.message_id);
-    })();
+    if (row) {
+      this.ctx.messages.replaceMessageId(row.id, messageId);
+      // Its copy on the server is deleted: the row has no place there until the upload.
+      if (row.uid > 0 && row.folder_id === folder?.id) this.ctx.messages.relocate(row.id, row.folder_id, -row.id);
+    }
+    this.repo.upsertDraft({ ...d, message_id: messageId, server_folder_id: null, server_dirty: folder ? 1 : 0, rev: d.rev + 1 });
+    this.repo.setKnownCopies(d.draft_id, []);
+    if (d.server_folder_id !== null || d.rev > 0) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
+    this.repo.releaseOldCopy(d.account_id, d.message_id);
     const next = this.repo.draft(d.draft_id)!;
     const content = parseContent(next.content_json);
-    if (!folder || !content) return;
+    if (!folder || !content) return () => undefined;
     this.showLocal(next, content, account, folder, this.canUpload(account) ? 'saving' : 'queued');
-    this.schedulePush(d.draft_id, Math.max(0, this.ctx.draftPushDelayMs ?? DRAFT_PUSH_DELAY_MS));
-    void this.purgeServerDrafts(d.account_id);
+    return () => {
+      this.schedulePush(d.draft_id, Math.max(0, this.ctx.draftPushDelayMs ?? DRAFT_PUSH_DELAY_MS));
+      void this.purgeServerDrafts(d.account_id);
+    };
   }
 
   /** Delete the draft state and its row in the local Drafts folder. */
   private forgetLocal(d: DraftStateRow): void {
-    const t = this.pushTimers.get(d.draft_id);
-    if (t) clearTimeout(t);
-    this.pushTimers.delete(d.draft_id);
+    this.ctx.db.transaction(() => this.forgetInDb(d))()();
+  }
+
+  /** The database part of `forgetLocal`. The caller runs what it returns when that is committed (not before). */
+  private forgetInDb(d: DraftStateRow): () => void {
     // The server may hold a copy (also one that is still being uploaded or not linked yet): write
     // down that it must go, together with forgetting the draft, so a crash cannot separate them.
     // (Restored from a backup and not looked for yet: a copy there is from an earlier repair, and may be newer.)
-    const mayHaveCopy = !d.check_mid && (d.server_folder_id !== null || d.rev > 0);
+    // (Never saved but with known copies: it was thrown away or planned while "Send" was building the message.)
     const known = this.knownCopies(d);
-    this.ctx.db.transaction(() => {
-      this.repo.deleteDraft(d.draft_id);
-      if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
-      this.repo.releaseOldCopy(d.account_id, d.message_id);
-    })();
-    if (mayHaveCopy) void this.purgeServerDrafts(d.account_id);
-    this.trackSync(d.draft_id, d.account_id, null);
+    const mayHaveCopy = !d.check_mid && (d.server_folder_id !== null || d.rev > 0 || known.size > 0);
     const row = this.localRow(d);
+    this.repo.deleteDraft(d.draft_id);
+    if (mayHaveCopy) this.repo.addTombstone(d.account_id, d.message_id, this.ctx.now(), known);
+    this.repo.releaseOldCopy(d.account_id, d.message_id);
     if (row) {
       this.ctx.messages.deleteById(row.id);
       this.ctx.folders.recomputeCounts(row.folder_id);
-      this.ctx.hub.changed({ folderIds: [row.folder_id], removed: [row.id] });
     }
+    return () => {
+      const t = this.pushTimers.get(d.draft_id);
+      if (t) clearTimeout(t);
+      this.pushTimers.delete(d.draft_id);
+      if (mayHaveCopy) void this.purgeServerDrafts(d.account_id);
+      this.trackSync(d.draft_id, d.account_id, null);
+      if (row) this.ctx.hub.changed({ folderIds: [row.folder_id], removed: [row.id] });
+    };
   }
 
   /**
@@ -1502,14 +1561,20 @@ export class ComposeService implements DraftsApi {
   }
 
   /** Write the finished message, then its row (`insert` runs in one transaction). */
-  private async addRow(raw: Buffer, insert: (rawPath: string) => number): Promise<number> {
-    const rawPath = join(this.ctx.dataDir, 'outbox', `${randomUUID()}.eml`);
+  addRow<T>(raw: Buffer, insert: (rawPath: string) => T, folder: 'outbox' | 'scheduled' = 'outbox'): Promise<T> {
+    const rawPath = join(this.ctx.dataDir, folder, `${randomUUID()}.eml`);
+    return usingFiles(rawPath, () => this.writeRow(rawPath, raw, insert, folder));
+  }
+
+  private async writeRow<T>(rawPath: string, raw: Buffer, insert: (rawPath: string) => T, folder: 'outbox' | 'scheduled'): Promise<T> {
     try {
       await mkdir(dirname(rawPath), { recursive: true });
       await writeFile(rawPath, raw, { flush: true });
     } catch (e) {
       await rm(rawPath, { force: true }).catch(() => undefined);
-      throw new AppException('INTERNAL', 'Could not queue the message.', { details: String(e) });
+      if (isDiskFull(e)) throw e; // has its own text
+      const text = folder === 'outbox' ? 'Could not queue the message.' : 'Could not keep the message for later.';
+      throw new AppException('INTERNAL', text, { details: String(e) });
     }
     try {
       return this.ctx.db.transaction(() => insert(rawPath))();
@@ -1519,8 +1584,38 @@ export class ComposeService implements DraftsApi {
     }
   }
 
+  /**
+   * "Send" or "Send later" (`sendAt`), once for each draft: two windows can show the same one. The same order at the
+   * same moment (a double click) gets the same answer. Another one is refused, so that its window keeps its text.
+   * After Undo, Cancel, or when it could not be sent, the draft can be sent again.
+   */
+  async order<T>(kind: 'send' | 'plan', req: SendReq, sendAt: number | null, run: () => Promise<T>): Promise<T> {
+    const now = this.orders.get(req.draftId);
+    if (now?.kind === kind && now.sendAt === sendAt && sameContent(now.req, req)) return now.run as Promise<T>;
+    if (now?.kind === 'send' || this.leaving(req.draftId)) throw new AppException('INVALID_INPUT', BEING_SENT);
+    if (now || this.ctx.scheduler?.planOf(req.draftId) !== undefined) throw new AppException('INVALID_INPUT', PLANNED);
+    const order = { kind, req, sendAt, run: run() };
+    this.orders.set(req.draftId, order);
+    try {
+      return await order.run;
+    } finally {
+      this.orders.delete(req.draftId);
+    }
+  }
+
+  /** Is a message of this draft on its way? (Not: refused, or perhaps sent. Then the user decides.) */
+  private leaving(draftId: string): boolean {
+    return this.repo
+      .listOutbox()
+      .some((r) => r.state !== 'failed' && r.settled !== 1 && parseColumn(outboxMeta, r.meta_json)?.req.draftId === draftId);
+  }
+
   /** `noDelay`: leave at once (system mail such as an unsubscribe request; no undo window). */
-  async send(req: SendReq, opts: { noDelay?: boolean } = {}): Promise<SendRes> {
+  send(req: SendReq, opts: { noDelay?: boolean } = {}): Promise<SendRes> {
+    return this.order('send', req, null, () => this.enqueue(req, opts));
+  }
+
+  private async enqueue(req: SendReq, opts: { noDelay?: boolean }): Promise<SendRes> {
     const { account, raw, meta } = await this.buildForSchedule(req);
     const delay = opts.noDelay ? 0 : Math.max(0, this.ctx.settings().undoSendDelayMs ?? 0);
     const now = this.ctx.now();
@@ -1569,12 +1664,12 @@ export class ComposeService implements DraftsApi {
 
   /**
    * Scheduling takes the message out of Drafts (local row and server copy). The picked files stay:
-   * the schedule uses them for Edit / Cancel.
+   * the schedule uses them for Edit / Cancel. Call it in the transaction that adds the schedule, and what it
+   * returns after that: a message that is planned and still a draft would be sent twice.
    */
-  detachDraft(draftId: string): void {
+  detachDraft(draftId: string): () => void {
     const d = this.repo.draft(draftId);
-    if (!d) return;
-    this.forgetLocal(d);
+    return d ? this.forgetInDb(d) : () => undefined;
   }
 
   /** A cancelled schedule is a normal draft again: shown in Drafts and uploaded in the background. */
@@ -1620,7 +1715,7 @@ export class ComposeService implements DraftsApi {
   }): Promise<number> {
     const now = this.ctx.now();
     const meta: OutboxMeta = { ...a.meta, scheduledId: a.scheduledId };
-    const id = await this.addRow(a.raw, (rawPath) => {
+    const { id, after } = await this.addRow(a.raw, (rawPath) => {
       const outboxId = this.repo.insertOutbox({
         accountId: a.accountId,
         subject: a.subject,
@@ -1632,10 +1727,11 @@ export class ComposeService implements DraftsApi {
         lastError: a.lastError,
       });
       a.link(outboxId);
-      return outboxId;
+      // (In one step: a row that only waits here would be sent.)
+      return { id: outboxId, after: a.unclear ? this.unclearInDb(outboxId, a.scheduledId, NOT_CONFIRMED_CLOSED) : null };
     });
-    if (a.unclear) {
-      this.setUnclear(this.repo.outbox(id)!, NOT_CONFIRMED_CLOSED);
+    if (after) {
+      after();
     } else {
       this.ctx.hub.emit({ type: 'outbox:changed' });
       this.schedule(id, now);
@@ -1653,13 +1749,26 @@ export class ComposeService implements DraftsApi {
     return out;
   }
 
-  /** Take a row out of the Outbox that the server certainly does not have. */
-  dropRow(row: OutboxRow): void {
-    const t = this.timers.get(row.id);
-    if (t) clearTimeout(t);
-    this.timers.delete(row.id);
+  /** Take a row out of the Outbox that the server certainly does not have. Run what it returns after the commit. */
+  dropRow(row: OutboxRow): () => void {
     this.repo.deleteOutbox(row.id);
-    void rm(row.raw_path, { force: true }).catch(() => undefined);
+    return () => {
+      const t = this.timers.get(row.id);
+      if (t) clearTimeout(t);
+      this.timers.delete(row.id);
+      void rm(row.raw_path, { force: true }).catch(() => undefined);
+    };
+  }
+
+  /** `work` takes a message out of the Outbox or the schedule and makes it a draft again: all of it, or nothing. */
+  toDraft<T>(meta: OutboxMeta | null, work: () => T): T {
+    try {
+      return this.ctx.db.transaction(work)();
+    } catch (e) {
+      const id = meta?.req.draftId;
+      if (id !== undefined && !this.repo.draft(id)) this.trackSync(id, meta!.req.accountId, null);
+      throw e;
+    }
   }
 
   /** Forget picked files (their schedule is gone). */
@@ -1715,13 +1824,22 @@ export class ComposeService implements DraftsApi {
     if (row.state === 'sending' || (row.state === 'queued' && this.running.has(id))) {
       throw new AppException('CANCELLED', 'The message is already being sent.');
     }
-    this.checks.delete(id);
-    this.dropRow(row);
-    this.ctx.hub.emit({ type: 'outbox:changed' });
     const meta = parseColumn(outboxMeta, row.meta_json);
+    const res = this.toDraft(meta, () => ({ dropped: this.dropRow(row), ...this.draftOf(row, meta) }));
+    res.dropped();
+    res.after();
+    this.checks.delete(id);
+    this.sendAnyway.delete(id);
+    this.ctx.hub.emit({ type: 'outbox:changed' });
+    return { draftId: res.draftId };
+  }
+
+  /** The draft of a message that is taken out of the Outbox. */
+  private draftOf(row: OutboxRow, meta: OutboxMeta | null): { draftId: string | null; after: () => void } {
     const scheduledId = meta?.scheduledId ?? parseColumn(outboxLink, row.meta_json)?.scheduledId;
     // A scheduled message that was cancelled on its way: the schedule is over, it is a draft again.
-    let draftId = scheduledId === undefined ? null : (this.ctx.scheduler?.onOutboxCancelled(scheduledId) ?? null);
+    const plan = scheduledId === undefined ? undefined : this.ctx.scheduler?.onOutboxCancelled(scheduledId);
+    let draftId = plan?.draftId ?? null;
     if (!draftId && meta) {
       // A scheduled message that failed has no draft any more: make one, or its text would be lost.
       const d = this.repo.draft(meta.req.draftId);
@@ -1737,8 +1855,14 @@ export class ComposeService implements DraftsApi {
     }
     // It may have been sent: what the user writes now is another message.
     const again = draftId === null || row.maybe_sent !== 1 ? null : this.repo.draft(draftId);
-    if (again && again.message_id === meta?.messageId) this.rekeyDraft(again);
-    return { draftId };
+    const own = again && again.message_id === meta?.messageId ? this.rekeyInDb(again) : undefined;
+    return {
+      draftId,
+      after: () => {
+        plan?.after();
+        own?.();
+      },
+    };
   }
 
   private requireOutbox(id: number): OutboxRow {
@@ -1839,8 +1963,8 @@ export class ComposeService implements DraftsApi {
     const scheduledId = parseColumn(outboxLink, row.meta_json)?.scheduledId;
     this.ctx.db.transaction(() => {
       this.repo.updateOutbox(row.id, { state: 'failed', last_error: DAMAGED });
-      this.ctx.scheduler?.onOutboxFinished(row.id, scheduledId, 'failed', makeError('INTERNAL', DAMAGED));
-    })();
+      return this.ctx.scheduler?.onOutboxFinished(row.id, scheduledId, 'failed', makeError('INTERNAL', DAMAGED));
+    })()?.();
     this.ctx.hub.emit({ type: 'outbox:changed' });
     this.ctx.hub.emit({ type: 'send:result', outboxId: row.id, ok: false, error: makeError('INTERNAL', DAMAGED) });
   }
@@ -1849,10 +1973,21 @@ export class ComposeService implements DraftsApi {
     const id = row.id;
     const meta = parseColumn(outboxMeta, row.meta_json);
     if (!meta) return this.setAside(row);
-    if (row.maybe_sent === 1 && (await this.sent.has(row.account_id, meta.messageId)) === true) {
-      this.ctx.log.info({ outboxId: id }, 'not sent again: the message is in the Sent folder');
-      this.setAccepted(id, null);
-      return this.finishSent(id, meta, { note: null, announce: true, lookFirst: true });
+    if (row.maybe_sent === 1) {
+      const there = await this.sent.has(row.account_id, meta.messageId);
+      if (there === true) {
+        this.ctx.log.info({ outboxId: id }, 'not sent again: the message is in the Sent folder');
+        this.setAccepted(id, null);
+        return this.finishSent(id, meta, { note: null, announce: true, lookFirst: true });
+      }
+      // (Without a Sent folder there is nothing to look into, today or later.)
+      if (there === null && !this.sendAnyway.has(id) && this.ctx.folders.rowByRole(row.account_id, 'sent')) {
+        this.ctx.log.info({ outboxId: id }, 'not sent again yet: could not look into the Sent folder');
+        this.setUnclear(row, NOT_LOOKED);
+        this.sendAnyway.add(id);
+        return;
+      }
+      this.sendAnyway.add(id);
     }
     this.repo.updateOutbox(id, { state: 'sending', data_at: null }); // maybe_sent stays until it is accepted
     this.ctx.hub.emit({ type: 'outbox:changed' });
@@ -1895,6 +2030,7 @@ export class ComposeService implements DraftsApi {
   /** Write down that the server has the message. If even that fails, the row stays 'sending' and is never sent again. */
   private setAccepted(id: number, note: string | null): void {
     this.accepted.add(id);
+    this.sendAnyway.delete(id);
     try {
       this.repo.updateOutboxDurable(id, { state: 'sent', accepted_at: this.ctx.now(), maybe_sent: 0, last_error: note });
     } catch (e) {
@@ -1904,15 +2040,28 @@ export class ComposeService implements DraftsApi {
 
   /** The message may have been sent. Nothing is sent again by itself; the Sent folder is searched a few times. */
   private setUnclear(row: OutboxRow, reason: string): void {
-    const scheduledId = parseColumn(outboxLink, row.meta_json)?.scheduledId;
-    this.ctx.db.transaction(() => {
-      this.repo.updateOutbox(row.id, { state: 'failed', maybe_sent: 1, last_error: reason });
-      this.ctx.scheduler?.onOutboxFinished(row.id, scheduledId, 'unclear');
-    })();
-    this.ctx.hub.emit({ type: 'outbox:changed' });
-    this.ctx.hub.emit({ type: 'send:result', outboxId: row.id, ok: false, maybeSent: true, error: makeError('TIMEOUT', reason) });
-    this.checks.delete(row.id);
-    this.schedule(row.id, this.ctx.now());
+    this.ctx.db.transaction(() => this.unclearInDb(row.id, parseColumn(outboxLink, row.meta_json)?.scheduledId, reason))()();
+  }
+
+  /** The database part of `setUnclear`. The caller runs what it returns when that is committed (not before). */
+  private unclearInDb(id: number, scheduledId: number | undefined, reason: string): () => void {
+    this.repo.updateOutbox(id, { state: 'failed', maybe_sent: 1, last_error: reason });
+    const plan = this.ctx.scheduler?.onOutboxFinished(id, scheduledId, 'unclear');
+    return () => {
+      plan?.();
+      this.ctx.hub.emit({ type: 'outbox:changed' });
+      this.ctx.hub.emit({
+        type: 'send:result',
+        outboxId: id,
+        ok: false,
+        maybeSent: true,
+        ...(reason === NOT_LOOKED ? { notLooked: true as const } : {}),
+        error: makeError('TIMEOUT', reason),
+      });
+      this.checks.delete(id);
+      this.sendAnyway.delete(id);
+      this.schedule(id, this.ctx.now());
+    };
   }
 
   /** Is an unclear message in the Sent folder? Then it was sent. */
@@ -1932,6 +2081,7 @@ export class ComposeService implements DraftsApi {
     this.checks.set(row.id, c);
     if (there === null) {
       if (!this.online(row.account_id)) return; // `flush` starts anew when the account is back
+      // (It does so too when the server takes logins again after it refused them for a while.)
       // Nobody has looked, so it is not one of the tries. (But when it never works, it must end.)
       const pause = (this.ctx.sentLookRetryMs ?? SENT_LOOK_RETRY_MS)[c.failed];
       if (pause !== undefined) {
@@ -1949,8 +2099,9 @@ export class ComposeService implements DraftsApi {
     const meta = parseColumn(outboxMeta, row.meta_json);
     if (!meta) {
       // It was sent, and nothing is left that could be done with it.
-      this.ctx.scheduler?.onOutboxFinished(row.id, parseColumn(outboxLink, row.meta_json)?.scheduledId, 'sent');
-      this.dropRow(row);
+      const scheduledId = parseColumn(outboxLink, row.meta_json)?.scheduledId;
+      const after = this.ctx.db.transaction(() => [this.ctx.scheduler?.onOutboxFinished(row.id, scheduledId, 'sent'), this.dropRow(row)])();
+      for (const run of after) run?.();
       return;
     }
     // The app stopped before it could say that some addresses were refused: say it now.
@@ -1999,7 +2150,7 @@ export class ComposeService implements DraftsApi {
     }
     if (!settled) {
       if (o.note) this.repo.updateOutbox(id, { last_error: null }); // said once is enough
-      return this.schedule(id, this.ctx.now() + FOLLOW_UP_RETRY_MS);
+      return this.schedule(id, this.ctx.now() + (this.ctx.outboxRetryMs ?? FOLLOW_UP_RETRY_MS));
     }
     await this.checkpoint('settled');
     row = this.repo.outbox(id);
@@ -2032,30 +2183,30 @@ export class ComposeService implements DraftsApi {
   }
 
   /**
-   * Everything a sent message changes on this PC, all or nothing. The changes that also live in memory
-   * (the queue of server changes, the contacts index) come last: a rollback does not undo those.
+   * Everything a sent message changes on this PC, all or nothing, also in the queue of server changes. Files, timers, events and the contacts follow when it is all written down.
    */
   private settle(row: OutboxRow, meta: OutboxMeta): void {
-    this.ctx.db.transaction(() => {
+    const after = this.actions.atomic(() => {
       this.repo.updateOutbox(row.id, { state: 'sent', accepted_at: row.accepted_at ?? this.ctx.now(), settled: 1 });
       const d = this.repo.draft(meta.req.draftId);
       // The user may have gone on writing since (an unclear message can wait for days): that text stays.
       const written = parseContent(d?.content_json ?? null);
-      const sent = { ...meta.req, to: validOnly(meta.req.to), cc: validOnly(meta.req.cc), bcc: validOnly(meta.req.bcc) };
-      if (d && written && !sameContent(written, sent)) this.rekeyDraft(d);
-      else if (d) this.forgetLocal(d);
-      this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'sent');
+      const draft = !d ? undefined : written && !sameContent(written, cleaned(meta.req)) ? this.rekeyInDb(d) : this.forgetInDb(d);
+      const plan = this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'sent');
       const source = this.sourceOf(meta);
-      if (source !== null) this.actions.markReplied(source, meta.mode === 'forward' ? 'forwarded' : 'answered');
-      // The people we wrote to become the best autocomplete suggestions at once. (The mark keeps the
-      // Sent-folder copy that arrives later from being counted a second time.)
-      try {
-        if (meta.req.draftId.startsWith('unsub-')) this.ctx.contacts.ignoreSent(row.account_id, meta.messageId);
-        else this.ctx.contacts.recordSent(row.account_id, [...meta.req.to, ...meta.req.cc, ...meta.req.bcc], meta.messageId);
-      } catch (e) {
-        this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'contacts update failed');
-      }
-    })();
+      const mark = source === null ? undefined : this.actions.repliedInDb(source, meta.mode === 'forward' ? 'forwarded' : 'answered');
+      return [plan, draft, mark];
+    });
+    for (const run of after) run?.();
+    // The people we wrote to become the best autocomplete suggestions at once. (The mark keeps the
+    // Sent-folder copy that arrives later from being counted a second time.) The numbers live in memory too: a try
+    // that was rolled back must not count.
+    try {
+      if (meta.req.draftId.startsWith('unsub-')) this.ctx.contacts.ignoreSent(row.account_id, meta.messageId);
+      else this.ctx.contacts.recordSent(row.account_id, [...meta.req.to, ...meta.req.cc, ...meta.req.bcc], meta.messageId);
+    } catch (e) {
+      this.ctx.log.debug({ err: String((e as Error)?.message ?? e) }, 'contacts update failed');
+    }
   }
 
   /** The server certainly does not have the message: try again later, or give up and say so. */
@@ -2097,8 +2248,9 @@ export class ComposeService implements DraftsApi {
     }
     this.ctx.db.transaction(() => {
       this.repo.updateOutbox(row.id, { state: 'failed', attempts, last_error: err.message, data_at: null });
-      this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'failed', err);
-    })();
+      return this.ctx.scheduler?.onOutboxFinished(row.id, meta.scheduledId, 'failed', err);
+    })()?.();
+    this.sendAnyway.delete(row.id);
     // An earlier try may still have worked: this one was "Send again".
     const unclear = row.maybe_sent === 1;
     this.ctx.hub.emit({ type: 'outbox:changed' });

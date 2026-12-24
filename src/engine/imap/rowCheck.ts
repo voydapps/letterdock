@@ -249,6 +249,8 @@ async function checkRows(
     return now !== null && now.folder_id === folder.id && now.uid === r.uid && rowKey(now) === rowKey(r);
   };
   ctx.db.transaction(() => {
+    // (After this step nobody can see any more that these have no row, and the connection can end before they are stored.)
+    if (others.length > 0) addToNote(ctx, folder.id, others.map((m) => m.uid), false);
     const goes = drop.filter((d) => untouched(d.row));
     for (const { row, twin } of goes) {
       if (!twin) continue;
@@ -339,8 +341,11 @@ export function setRowsChecked(ctx: EngineContext, folderId: number, uidvalidity
  */
 export function noteWrongRow(ctx: EngineContext, folder: FolderRow, uids: readonly number[]): void {
   ctx.log.warn({ folderId: folder.id }, 'a message here has the number of another one on the server; the folder is checked');
-  const all = new Set([...(readFolderNote<WrongRow>(ctx.db, WRONG_ROW, folder.id)?.uids ?? []), ...uids]);
-  writeFolderNote(ctx.db, WRONG_ROW, folder.id, { uids: [...all] } satisfies WrongRow);
+  addToNote(ctx, folder.id, uids, true);
+}
+function addToNote(ctx: EngineContext, folderId: number, uids: readonly number[], begin: boolean): void {
+  const note = readFolderNote<WrongRow>(ctx.db, WRONG_ROW, folderId);
+  if (note || begin) writeFolderNote(ctx.db, WRONG_ROW, folderId, { uids: [...new Set([...(note?.uids ?? []), ...uids])] } satisfies WrongRow);
 }
 const WRONG_ROW = 'wrong_row';
 interface WrongRow {

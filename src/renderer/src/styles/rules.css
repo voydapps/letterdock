@@ -52,6 +52,10 @@
 
 /* High contrast paints clear borders too: only the chosen tab keeps its line. */
 @media (forced-colors: active) {
+  /* (The line under all tabs would show as short dashes in the gaps.) */
+  .rtabs {
+    border-bottom-color: Canvas;
+  }
   .rtabs button {
     border-bottom-color: Canvas;
   }

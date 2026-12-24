@@ -554,7 +554,7 @@ h3 {
   }
 }
 
-/* features: compact tiles, 12 of them open in place (no JS needed) */
+/* features: compact tiles, 13 of them open in place (no JS needed) */
 .tiles {
   display: grid;
   gap: 12px;
@@ -662,6 +662,32 @@ h3 {
     transform: translateY(-4px);
   }
 }
+/* Every closed tile has the same height. From 600px all rows are as tall as the tallest one; on a phone a
+   least height does it (there the opened tile grows its own row, so the rows cannot be tied). */
+@media (min-width: 600px) {
+  .tiles {
+    grid-auto-rows: 1fr;
+  }
+}
+@media (max-width: 599px) {
+  .tile summary {
+    min-height: 90px;
+  }
+  /* (A tile that opens has its border around the summary.) */
+  .tile.plain {
+    min-height: 92px;
+  }
+}
+@media (max-width: 374px) {
+  .tile summary {
+    min-height: 114px;
+  }
+  /* (A tile that opens has its border around the summary.) */
+  .tile.plain {
+    min-height: 116px;
+  }
+}
+
 /* Hover only decorates: a small lift and an accent outline. Nothing is hidden behind it. */
 details.tile::after {
   content: "";

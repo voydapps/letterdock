@@ -416,11 +416,12 @@ export class WorkPool {
 
   /**
    * How long this job may get nothing before it gives its place to a click. Twice as long after each end. On a server
-   * that was seen to answer late, at once as long as that takes: else every job is ended some times for nothing.
+   * that was seen to answer late, at once as long as that takes (at most 160 s: one answer after minutes, or a PC that
+   * slept, must not keep a click waiting that long): else every job is ended some times for nothing.
    */
   private timeFor(job: Job, now: number): number {
     let ms = this.quiet.endMs * 2 ** (job.ends ?? 0);
-    if (now - this.slowest.at <= SLOW_KEEP_MS) while (ms <= this.slowest.ms) ms *= 2;
+    if (now - this.slowest.at <= SLOW_KEEP_MS) while (ms <= this.slowest.ms && ms < this.quiet.endMs * 8) ms *= 2;
     return ms;
   }
 

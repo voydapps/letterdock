@@ -144,13 +144,13 @@ export class SnoozeService {
     rows: MessageRow[],
   ): void {
     const upd = this.ctx.db.prepare('UPDATE message SET snoozed_until = ?, snooze_returned_at = ? WHERE id = ?');
+    const folderIds = foldersOf(rows);
     this.ctx.db.transaction(() => {
       for (const i of items) upd.run(i.until, i.returned, i.id);
       this.actions.marksChanged(items.map((i) => i.id), 'snoozedUntil');
+      for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     })();
     this.refreshCount();
-    const folderIds = foldersOf(rows);
-    for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     const hidden = items.filter((i) => i.until !== null).map((i) => i.id);
     const shown = items.filter((i) => i.until === null).map((i) => i.id);
     this.ctx.hub.changed({ folderIds, removed: hidden, added: shown });
@@ -215,9 +215,11 @@ export class SnoozeService {
     const upd = this.ctx.db.prepare(
       'UPDATE message SET snoozed_until = NULL, snooze_returned_at = ? WHERE id = ? AND snoozed_until IS NOT NULL',
     );
+    const folderIds = foldersOf(rows);
     this.ctx.db.transaction(() => {
       for (const r of rows) upd.run(now, r.id);
       this.actions.marksChanged(rows.map((r) => r.id), 'snoozedUntil');
+      for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     })();
     this.refreshCount();
     const unread = rows.filter((r) => r.flag_seen === 1).map((r) => r.id);
@@ -226,8 +228,6 @@ export class SnoozeService {
         this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'snooze: could not mark unread'),
       );
     }
-    const folderIds = foldersOf(rows);
-    for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     this.ctx.hub.changed({ folderIds, added: rows.map((r) => r.id) });
     for (const a of accountsOf(rows)) {
       this.ctx.hub.emit({ type: 'snooze:changed', accountId: a });

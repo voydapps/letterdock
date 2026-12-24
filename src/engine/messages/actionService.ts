@@ -812,6 +812,7 @@ export class ActionService implements PendingOpsApi {
   ): void {
     const accounts = new Set<string>();
     const changed = new Set<MessageId>();
+    const folderIds = [...new Set(rows.map((r) => r.folder_id))];
     this.queue.atomic(() => {
       for (const id of this.ctx.messages.setFlagColumn(rows.map((r) => r.id), column, value)) changed.add(id);
       for (const r of rows) {
@@ -829,9 +830,9 @@ export class ActionService implements PendingOpsApi {
       if (column === 'flag_seen' && value && changed.size > 0) {
         this.watcher?.read(rows.filter((r) => changed.has(r.id)), opts.single === true);
       }
+      // (In here: a full disk must not refuse only the numbers, and the change goes to the server.)
+      for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     });
-    const folderIds = [...new Set(rows.map((r) => r.folder_id))];
-    for (const f of folderIds) this.ctx.folders.recomputeCounts(f);
     if (changed.size > 0) this.ctx.hub.changed({ folderIds, updated: [...changed] });
     result.succeeded.push(...rows.map((r) => r.id));
     for (const a of accounts) this.kick(a);

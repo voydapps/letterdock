@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ComposeDraft, OutboxItem, ScheduledItem, SendReq } from '../../src/shared/ipc';
 import { DISK_FULL_TEXT } from '../../src/shared/errors';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
+import { fullDiskFrom, noCommit } from '../fakes/fullDisk';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
 
@@ -41,53 +42,12 @@ afterEach(async () => {
   expect(lost).toEqual([]);
 });
 
-const full = () => Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
-
-/** From write number `from` on nothing gets into the database. `count` is how many were tried. */
-function fullFrom(from: number): { count: number } {
-  const { db } = h.engine.ctx;
-  const seen = { count: 0 };
-  const prepare = db.prepare;
-  const block = () => {
-    if (++seen.count >= from) throw full();
-  };
-  db.prepare = ((sql: string) => {
-    const s = prepare.call(db, sql);
-    if (!/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) return s;
-    return new Proxy(s, {
-      get(t, k) {
-        const v = Reflect.get(t, k) as unknown;
-        if (typeof v !== 'function') return v;
-        return (...a: unknown[]) => {
-          if (k === 'run' || k === 'get' || k === 'all') block();
-          return (v as (...x: unknown[]) => unknown).apply(t, a);
-        };
-      },
-    });
-  }) as typeof db.prepare;
-  back = () => void (db.prepare = prepare);
-  return seen;
-}
-
-/** Every statement works, but no transaction can be finished (COMMIT, the WAL file). */
-function commitFails(): void {
-  const { db } = h.engine.ctx;
-  const transaction = db.transaction;
-  db.transaction = ((fn: (...a: unknown[]) => unknown) => {
-    let outer = false; // (the COMMIT comes at the end of the outermost one)
-    const run = transaction.call(db, (...a: unknown[]) => {
-      const last = outer;
-      const res = fn(...a);
-      if (last) throw full();
-      return res;
-    });
-    return (...a: unknown[]) => {
-      outer = !db.inTransaction;
-      return run(...a);
-    };
-  }) as unknown as typeof db.transaction;
-  back = () => void (db.transaction = transaction);
-}
+const fullFrom = (from: number) => {
+  const f = fullDiskFrom(h.engine.ctx.db, from);
+  back = f.room;
+  return f;
+};
+const commitFails = () => void (back = noCommit(h.engine.ctx.db));
 
 const room = () => {
   back?.();

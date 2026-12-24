@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { ComposeDraft, OutboxItem, ScheduledItem, SendReq } from '../../src/shared/ipc';
 import { createHarness, waitFor, waitForInboxCursors, type Harness } from '../fakes/engineHarness';
+import { fullDiskFrom } from '../fakes/fullDisk';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 import { startFakeSmtp, type FakeSmtpServer } from '../fakes/fakeSmtpServer';
 
@@ -43,30 +44,11 @@ afterEach(async () => {
   expect(lost).toEqual([]);
 });
 
-/** From write number `from` on nothing gets into the database. `count` is how many were tried. */
-function fullFrom(from: number): { count: number } {
-  const { db } = h.engine.ctx;
-  const seen = { count: 0 };
-  const prepare = db.prepare;
-  db.prepare = ((sql: string) => {
-    const s = prepare.call(db, sql);
-    if (!/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) return s;
-    return new Proxy(s, {
-      get(t, k) {
-        const v = Reflect.get(t, k) as unknown;
-        if (typeof v !== 'function') return v;
-        return (...a: unknown[]) => {
-          if ((k === 'run' || k === 'get' || k === 'all') && ++seen.count >= from) {
-            throw Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' });
-          }
-          return (v as (...x: unknown[]) => unknown).apply(t, a);
-        };
-      },
-    });
-  }) as typeof db.prepare;
-  back = () => void (db.prepare = prepare);
-  return seen;
-}
+const fullFrom = (from: number) => {
+  const f = fullDiskFrom(h.engine.ctx.db, from);
+  back = f.room;
+  return f;
+};
 
 /** A message in the Outbox that nobody works on: the app stopped right there. */
 async function leftBehind(subject: string, isPlanned: boolean, state: string, dataAt: number | null, late: number): Promise<void> {

@@ -128,7 +128,7 @@ export class SettingsStore {
       this.read();
     } catch (e) {
       // (The error of JSON.parse quotes the file.)
-      this.loadError = e instanceof SyntaxError ? 'The file is damaged.' : String((e as Error)?.message ?? e);
+      this.loadError = e instanceof SyntaxError ? 'The file is damaged: no JSON with settings in it.' : String((e as Error)?.message ?? e);
       this.waiting = isUnreadable(e);
       this.wasReset = !this.waiting;
       // Damaged content will not get better, and it may hold what the user typed (quick replies!): keep it.

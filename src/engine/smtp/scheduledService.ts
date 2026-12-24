@@ -54,6 +54,8 @@ export class ScheduledService implements SchedulerApi {
   private watchdog: ReturnType<typeof setInterval> | null = null;
   /** Scheduled messages whose Outbox row was made by this process. */
   private active = new Set<number>();
+  /** Outbox row -> its scheduled message, from the last run: what became of it is not written down yet. */
+  private open = new Map<number, number>();
   private running: Promise<void> | null = null;
   private again = false;
   private stopped = true;
@@ -74,37 +76,62 @@ export class ScheduledService implements SchedulerApi {
 
   /**
    * Before the Outbox goes on with its rows: match the messages that were on their way when the app stopped
-   * with their Outbox rows. The Outbox knows how far each one came.
+   * with their Outbox rows. The Outbox knows how far each one came. What cannot be written down now (a full
+   * disk) is done by `recover`, before the Outbox touches that row.
    */
   recoverOnStart(): void {
     const sending = this.repo.byStatus('sending');
     if (sending.length === 0) return;
     const rows = this.compose.scheduledRows();
-    const now = this.ctx.now();
     for (const r of sending) {
       const out = rows.get(r.id);
       if (!out) continue; // left by an older version: see verifyLegacy()
+      this.active.add(r.id);
+      this.open.set(out.id, r.id);
+      try {
+        this.recover(out.id);
+      } catch (e) {
+        this.ctx.log.error({ id: r.id, err: String((e as Error)?.message ?? e) }, 'could not go on with a scheduled message; trying again');
+      }
+    }
+  }
+
+  recover(outboxId: number): void {
+    const id = this.open.get(outboxId);
+    if (id === undefined) return;
+    const r = this.repo.get(id);
+    const out = this.compose.scheduledRows().get(id);
+    if (r && out) {
       const never = out.state === 'queued' || (out.state === 'sending' && out.data_at === null);
       if (out.state === 'sent' || out.state === 'failed') {
         // Sent, or a failed item in the Outbox: that is where the user deals with it.
-        this.finish(r.id);
-      } else if (never && now - r.send_at > HOLD_AFTER_MS) {
+        this.finish(id);
+      } else if (never && this.ctx.now() - r.send_at > HOLD_AFTER_MS) {
         // It never left and is a day late by now: back to the schedule, where it is held for the user.
         this.ctx.db.transaction(() => {
-          this.repo.update(r.id, { status: 'scheduled', outbox_id: null, sending_since: null });
+          this.repo.update(id, { status: 'scheduled', outbox_id: null, sending_since: null });
           return this.compose.dropRow(out);
         })()();
+        this.active.delete(id);
+        this.changed();
       } else {
-        this.active.add(r.id);
-        this.repo.update(r.id, { outbox_id: out.id });
+        this.repo.update(id, { outbox_id: out.id });
       }
     }
+    this.open.delete(outboxId);
   }
 
   start(): void {
     this.stopped = false;
     // A damaged message is shown as failed at once, not only when it is due.
-    for (const r of this.repo.byStatus('scheduled')) if (!metaOf(r)) this.setAside(r);
+    for (const r of this.repo.byStatus('scheduled')) {
+      if (metaOf(r)) continue;
+      try {
+        this.setAside(r);
+      } catch (e) {
+        this.ctx.log.warn({ id: r.id, err: String((e as Error)?.message ?? e) }, 'could not set a damaged scheduled message aside');
+      }
+    }
     this.watchdog = setInterval(() => void this.recheck(), WATCHDOG_MS);
     this.watchdog.unref?.();
     void this.recheck();

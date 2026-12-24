@@ -204,9 +204,13 @@ export class ComposeService implements DraftsApi {
     this.sentWatch.start();
     for (const row of this.repo.listOutbox()) {
       try {
-        if (!this.running.has(row.id)) this.recover(row);
+        if (this.running.has(row.id)) continue;
+        this.ctx.scheduler?.recover(row.id);
+        this.recover(row);
       } catch (e) {
+        // For example a full disk. The next step begins with the same.
         this.ctx.log.error({ outboxId: row.id, err: String((e as Error)?.message ?? e) }, 'could not go on with an Outbox row');
+        this.schedule(row.id, this.ctx.now() + (this.ctx.outboxRetryMs ?? FOLLOW_UP_RETRY_MS));
       }
     }
     try {
@@ -221,6 +225,7 @@ export class ComposeService implements DraftsApi {
         this.restoreDirty(d);
       } catch (e) {
         this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'could not restore a draft');
+        this.schedulePush(d.draft_id, Math.max(0, this.ctx.draftRetryMs ?? DRAFT_RETRY_MS));
       }
     }
   }
@@ -1968,6 +1973,7 @@ export class ComposeService implements DraftsApi {
   }
 
   private async step(id: number): Promise<void> {
+    this.ctx.scheduler?.recover(id);
     const row = this.repo.outbox(id);
     if (!row) return;
     if (row.state === 'sent' || this.accepted.has(id)) await this.resumeSent(row);

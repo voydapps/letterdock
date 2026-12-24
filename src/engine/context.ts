@@ -249,6 +249,11 @@ export interface SchedulerApi {
    * the message becomes a normal draft again. Returns that draft's id.
    */
   onOutboxCancelled(scheduledId: number): { draftId: string | null; after: () => void };
+  /**
+   * Before the Outbox works on this row: the start may not have been able to write down what became of its
+   * schedule. Does it now, or throws (the disk is still full).
+   */
+  recover(outboxId: number): void;
   /** The text that is scheduled for this draft (null: it is damaged), or undefined when nothing is. */
   planOf(draftId: string): SendReq | null | undefined;
   /** Look for messages that are due now (an account came online, the network came back, the PC woke up). */

@@ -76,7 +76,7 @@ function seed(dir: string): { pinned: number; plain: number; source: number } {
   db.prepare("INSERT INTO outbox (id, account_id, raw_path, created_at, state, subject, meta_json) VALUES (9,'acc-1',?,1,'queued','Going out',?)").run(join(dir, 'outbox', '9.eml'), JSON.stringify({ sourceMessageId: 99999 }));
   db.prepare("INSERT INTO image_allow VALUES ('friend@example.com')").run();
   db.prepare("INSERT INTO contact (account_id, address, name) VALUES ('acc-1','pal@example.com','Pal')").run();
-  db.prepare("INSERT INTO kv VALUES ('contacts.backfill', '1'), ('threads_backfill_done', '1')").run();
+  db.prepare("INSERT OR REPLACE INTO kv VALUES ('contacts.backfill', '1'), ('threads_backfill_done', '1'), ('last_message_id', '5000'), ('last_folder_id', '40')").run();
   db.prepare("INSERT INTO muted_threads VALUES ('acc-1', (SELECT thread_id FROM message WHERE id = ?), 1, 1)").run(plain);
   db.prepare("INSERT INTO pending_op (account_id, kind, payload_json, created_at) VALUES ('acc-1','flag',?,1),('acc-1','delete',?,1)").run(
     JSON.stringify({ msgId: added[30], mid: null, folderId: 1, col: 'flag_seen', value: true, prev: false }), JSON.stringify({ msgId: added[31] }));
@@ -95,7 +95,7 @@ function expectEssentials(db: Db, ids: { pinned: number; source: number }): void
   expect(n(db, 'SELECT COUNT(*) AS n FROM image_allow')).toBe(1);
   expect(n(db, 'SELECT COUNT(*) AS n FROM contact')).toBe(1);
   expect(n(db, 'SELECT COUNT(*) AS n FROM muted_threads')).toBe(1);
-  expect(db.prepare("SELECT k FROM kv WHERE k <> 'repair.summary'").all()).toEqual([{ k: 'contacts.backfill' }]);
+  expect(db.prepare("SELECT k FROM kv WHERE k <> 'repair.summary' ORDER BY k").all()).toEqual([{ k: 'contacts.backfill' }, { k: 'last_folder_id' }, { k: 'last_message_id' }]);
   // The folder is synced from the start again, but only if it is still the same folder on the server.
   expect(db.prepare('SELECT uidvalidity, uidnext, oldest_synced_uid, history_complete FROM folder').get()).toEqual({ uidvalidity: 77, uidnext: null, oldest_synced_uid: null, history_complete: 0 });
   // Never sent by itself after a repair; the pointer to a message that is gone is cleared.

@@ -438,7 +438,8 @@ const FTS_CHARS = 100 * 1024;
 const MISSING_CHARS = 8 * 1024;
 /** A word as the search index sees it (unicode61: letters and digits, without accents and capitals). */
 const WORD = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
-const plainWord = (w: string): string => w.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+/** (A very long one keeps its accents: to sort a long row of them takes seconds.) */
+const plainWord = (w: string): string => (w.length > 100 ? w : w.normalize('NFD').replace(/\p{M}+/gu, '')).toLowerCase();
 
 /** The words of `html` that are not in `plain`, each once: the text part can leave out or join some of them. */
 function missingWords(plain: string, html: string): string {
@@ -449,7 +450,7 @@ function missingWords(plain: string, html: string): string {
     const key = plainWord(w);
     if (!key || known.has(key)) continue;
     known.add(key);
-    if (out.length + w.length >= MISSING_CHARS) break;
+    if (out.length + w.length >= MISSING_CHARS) continue;
     out += (out ? ' ' : '') + w;
   }
   return out;
@@ -465,6 +466,27 @@ export function ftsText(text: string | null, html: string | null): string {
   const start = plain.slice(0, FTS_CHARS);
   const missing = missingWords(start, fromHtml.slice(0, FTS_CHARS));
   return missing ? `${start}\n${missing}` : start;
+}
+
+/**
+ * For the repair of stored mail: `now` with the words of the index text `old` that would get lost. The two parts of a word
+ * that is one word now are not lost.
+ */
+export function keepWords(old: string, now: string): string {
+  if (old === now) return now;
+  const have = new Set<string>();
+  for (const [w] of now.matchAll(WORD)) have.add(plainWord(w));
+  const all = [...have].join(' ');
+  let lost: [word: string, key: string][] = [];
+  for (const [w] of old.matchAll(WORD)) {
+    const key = plainWord(w);
+    if (!key || have.has(key)) continue;
+    have.add(key);
+    lost.push([w, key]);
+  }
+  // (Looking for the parts must not take long. In doubt a word stays.)
+  if (lost.length * all.length < 50_000_000) lost = lost.filter(([, key]) => !all.includes(key));
+  return lost.length === 0 ? now : `${now}\n${lost.map(([w]) => w).join(' ')}`;
 }
 
 /** Hint for the UI: does the HTML pull in remote content (http/https images, srcset, CSS url())? */

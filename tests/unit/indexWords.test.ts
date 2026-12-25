@@ -54,6 +54,27 @@ describe('words of HTML in the index and in previews', () => {
     expect(many.startsWith(`${got} `)).toBe(true); // whole words
   });
 
+  it('one word that is longer than all added words may be does not stop the others', () => {
+    const text = `Some text ${'and more of it '.repeat(1000)}`;
+    expect(ftsText(text, `<p>${'q'.repeat(9000)} Terrace</p>`)).toBe(`${text}\nTerrace`);
+  });
+
+  it('a letter with a long row of mixed accents does not hold up the engine', () => {
+    for (const row of ['\u0301\u0316', '\u0316\u0301\u0323']) {
+      const marks = `a${row.repeat(100_000 / row.length)}`;
+      const plain = 'word '.repeat(marks.length / 5);
+      const time = (f: () => unknown) => {
+        const t = performance.now();
+        f();
+        return performance.now() - t;
+      };
+      time(() => ftsText(plain, `<p>${plain.slice(5)}</p>`)); // (warm)
+      const normal = time(() => ftsText(plain, `<p>${plain.slice(5)}</p>`));
+      expect(time(() => ftsText(`${marks} and some more`, `<p>${marks}</p>`))).toBeLessThan(200 + 10 * normal);
+      expect(time(() => ftsText(`${plain} and some more`, `<p>${marks}</p>`))).toBeLessThan(200 + 10 * normal);
+    }
+  });
+
   it('a break without a width inside a word of the text part', () => {
     expect(ftsText('zero\u200bwidth news\u00adletter auto&#8203;mobile', null)).toBe('zerowidth newsletter automobile');
     const thai = '\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u200b\u0e04\u0e23\u0e31\u0e1a'; // there it stands between two words

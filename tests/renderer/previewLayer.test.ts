@@ -260,6 +260,11 @@ describe('the layer', () => {
       bar.innerHTML = '<div class="search"><input></div>';
       bar.querySelector('input')!.focus();
     }],
+    ['a press on the search box, while its page has no focus yet', () => {
+      const bar = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'titlebar' }));
+      bar.innerHTML = '<div class="search"><input></div>';
+      bar.querySelector('input')!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+    }],
     ['a menu', () => m.ui.useMenu.getState().open(1, 1, [])],
     ['a dialog, wherever it keeps its state', () => document.body.appendChild(Object.assign(document.createElement('div'), { className: 'modal' }))],
     ['files dragged over the window', () => window.dispatchEvent(Object.assign(new Event('dragenter'), { dataTransfer: { types: ['Files'] } }))],

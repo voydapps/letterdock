@@ -1,6 +1,8 @@
 // A sent mail shows up in Sent by itself, also when the server puts the copy there (Gmail, Outlook), and a
 // little later. The check never touches the send, and it ends.
+import { dirname } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { attachmentDir } from '../../src/engine/messages/attachmentFiles';
 import type { ComposeDraft, MessageBody, OutboxItem, SendReq } from '../../src/shared/ipc';
 import { createHarness, waitFor, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapOptions, type FakeImapServer } from '../fakes/fakeImapServer';
@@ -286,7 +288,9 @@ describe('a mail that was just sent opens at once', () => {
     expect(body.bcc).toMatchObject([{ address: 'hidden@example.com' }]);
     expect(body.attachments.map((a) => [a.filename, a.inline])).toEqual([['p.png', true], ['r.pdf', false]]);
     const pic = body.attachments.find((a) => a.inline)!;
-    expect(h.engine.ctx.messages.attachmentRow(pic.id)!.cached_path).toBeTruthy();
+    const row = h.engine.ctx.messages.attachmentRow(pic.id)!;
+    // (a path anywhere else is not believed, and the file would be fetched again every time)
+    expect(dirname(row.cached_path!)).toBe(attachmentDir(h.engine.ctx, h.engine.ctx.messages.row(row.message_pk)!.account_id, row.message_pk));
   });
 
   it('our own copy, on a server that keeps none', async () => {

@@ -33,7 +33,10 @@ export const PAGE_EVENTS = {
   'will-frame-navigate': 600,
   'page-favicon-updated': 500,
 };
-/** What Chromium writes for it (the count below is there if an update changes the words; the job `flood` shows it). */
+/**
+ * What Chromium writes for it. If an update changes the words, the count below still ends a flood, and the job `hostile`
+ * in docs/test-desktop fails, because it opens only one window.
+ */
 const WINDOW_REFUSED = /^Blocked opening /;
 /** In ten seconds. A damaged PDF gives some hundred lines for the console. */
 const MAX_PAGE_EVENTS = 3000;

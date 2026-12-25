@@ -5,13 +5,14 @@ import { readableText } from '../../lib/composeRescue';
 import { escapeHtml } from '../../lib/format';
 import { ownClassSelector } from '../../lib/quotes';
 import { softBreakCells } from '../../lib/sanitize';
+import { tablesToLines } from '../../lib/pasteTables';
 
 // Only plain formatting survives a paste or a draft reload (no scripts, no foreign styles).
 const purify = DOMPurify(window);
 const PASTE_TAGS = ['a', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'p', 'br', 'div', 'ul', 'ol', 'li', 'blockquote', 'h1', 'h2', 'h3', 'pre', 'code', 'span'];
 
 function cleanPaste(html: string): string {
-  return purify.sanitize(html, {
+  return purify.sanitize(tablesToLines(html), {
     ALLOWED_TAGS: PASTE_TAGS,
     ALLOWED_ATTR: ['href'],
     ALLOW_DATA_ATTR: false,

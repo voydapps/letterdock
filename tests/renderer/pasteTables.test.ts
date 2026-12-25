@@ -1,0 +1,93 @@
+// @vitest-environment jsdom
+// Pasting a table into the editor: what reaches it (the HTML given to insertHTML), and how that reads.
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { RichEditor } from '../../src/renderer/src/features/compose/RichEditor';
+import { htmlToPlainText } from '../../src/renderer/src/lib/composeRescue';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+let calls: [string, string][] = [];
+document.execCommand = ((cmd: string, _ui?: boolean, value?: string) => {
+  if (/^insert/.test(cmd)) calls.push([cmd, value ?? '']);
+  return true;
+}) as typeof document.execCommand; // (jsdom has none)
+
+let root: Root;
+let host: HTMLElement;
+beforeEach(() => {
+  calls = [];
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  const none = () => undefined;
+  act(() => root.render(createElement(RichEditor, { initialHtml: '', label: 'Message', onChange: none, onFiles: none, onToolbarState: none })));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+
+function paste(html: string, text = ''): [string, string] {
+  const e = new Event('paste', { bubbles: true, cancelable: true });
+  Object.assign(e, { clipboardData: { files: [], getData: (t: string) => (t === 'text/html' ? html : text) } });
+  act(() => void host.querySelector('[contenteditable]')!.dispatchEvent(e));
+  expect(e.defaultPrevented).toBe(true);
+  expect(calls).toHaveLength(1);
+  return calls[0]!;
+}
+
+const EXCEL = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>td {color:black}</style></head><body link="#0563C1">
+<table border=0 cellpadding=0 style='width:96pt'>
+<!--StartFragment-->
+ <col width=64 span=2 style='width:48pt'>
+ <tr height=20>
+  <td height=20 class=xl65>Item</td>
+  <td align=right>Price</td>
+ </tr>
+ <tr height=20>
+  <td>Two chairs</td>
+  <td align=right x:num>40</td>
+ </tr>
+<!--EndFragment-->
+</table></body></html>`;
+const WORD = `<body><table class=MsoTableGrid><tr><td><p class=MsoNormal><b>Name</b><o:p></o:p></p></td><td>\n<p class=MsoNormal>Phone<o:p></o:p></p>\n</td></tr>
+<tr><td><p class=MsoNormal>Ann</p></td><td><p class=MsoNormal>123</p></td></tr></table><p class=MsoNormal>After</p></body>`;
+
+describe('pasting a table', () => {
+  it.each([
+    ['from Excel', EXCEL, '<div>Item Price</div><div>Two chairs 40</div>'],
+    ['from Word: a paragraph in each cell', WORD, '<div><b>Name</b> Phone</div><div>Ann 123</div><p>After</p>'],
+    ['with text around it', '<p>a</p>b<table><caption>T</caption><thead><tr><th>1</th><th>2</th></tr></thead><tbody><tr><td>3</td></tr></tbody></table>c', '<p>a</p>b<div>T</div><div>1 2</div><div>3</div>c'],
+    ['empty cells and rows', '<table><tr><td>a</td><td></td><td>&nbsp;</td><td>b</td></tr><tr><td></td></tr><tr><td>c</td></tr></table>', '<div>a b</div><div>c</div>'],
+    ['a table in a cell', '<table><tr><td>x<table><tr><td>a</td><td>b</td></tr></table></td><td>c</td></tr></table>', '<div>x<div>a b</div> c</div>'],
+    ['cells with more than one block', '<table><tr><td><p>a</p><p>b</p></td><td><ul><li>c</li></ul></td></tr></table>', '<div><p>a</p><p>b</p> <ul><li>c</li></ul></div>'],
+    ['rows without a table', '<tr><td>a</td><td>b</td></tr><tr><td>c</td></tr>', '<div>a b</div><div>c</div>'],
+    ['links and bold stay', '<table><tr><td><a href="https://x.com/" onclick="x()">l</a></td><td><b style="color:red">m</b></td></tr></table>', '<div><a href="https://x.com/">l</a> <b>m</b></div>'],
+  ])('%s', (_name, html, want) => {
+    const [cmd, got] = paste(html);
+    expect([cmd, got.trim()]).toEqual(['insertHTML', want]);
+  });
+
+  it('it reads as lines', () => {
+    expect(htmlToPlainText(paste(EXCEL)[1])).toBe('Item Price\nTwo chairs 40');
+  });
+
+  it('nothing dangerous gets through the change of the tables', () => {
+    const [, html] = paste('<table><tr><td><img src=x onerror=alert(1)>a<script>alert(1)</script></td><td><a href="javascript:alert(1)">b</a><svg><style><img src=x onerror=alert(1)></style></svg></td></tr></table>');
+    expect(html).not.toMatch(/onerror|script|img|svg|javascript/i);
+    expect(htmlToPlainText(html)).toMatch(/^a b/);
+  });
+
+  it('other HTML goes through as before; an empty table gives the plain text', () => {
+    expect(paste('<div>a <b>b</b></div><ul><li>c</li></ul><time>d</time>')).toEqual(['insertHTML', '<div>a <b>b</b></div><ul><li>c</li></ul>d']);
+    calls = [];
+    expect(paste('<table><tr><td></td></tr></table>', 'plain')).toEqual(['insertText', 'plain']);
+  });
+
+  it('a very big table is quick', () => {
+    const t = performance.now();
+    const [, html] = paste(`<table>${'<tr><td>a</td><td>b</td><td>c</td></tr>'.repeat(5000)}</table>`);
+    expect(html.startsWith('<div>a b c</div><div>a b c</div>')).toBe(true);
+    expect(performance.now() - t).toBeLessThan(8000);
+  });
+});

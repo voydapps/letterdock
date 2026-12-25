@@ -60,7 +60,7 @@ beforeEach(async () => {
 
 function make() {
   const win = { id: 1, isDestroyed: () => false, isFocused: () => true, once: vi.fn(), webContents: { focus: vi.fn() }, contentView: { addChildView: vi.fn(), removeChildView: vi.fn() } };
-  const on = { signal: vi.fn(), gone: vi.fn(), key: vi.fn(() => false), click: vi.fn() };
+  const on = { signal: vi.fn(), gone: vi.fn(), key: vi.fn(() => false), click: vi.fn(), menu: vi.fn(), menuGone: vi.fn() };
   const file = { mime: 'application/pdf', size: 1, open: () => new Uint8Array(1) };
   const port = new ViewHost('C:\\page').createView(win as never, { file, first: () => ({ do: 'closeSearch' }), bounds: { x: 0, y: 0, width: 1, height: 1 }, background: '#fff', zoom: 1 }, on);
   return { win, on, port, wc: fake.contents.at(-1) as Contents };
@@ -74,17 +74,38 @@ it('everything the page does not need is off, by the exact names', () => {
   expect(fake.prefs[0]).not.toHaveProperty('preload');
   expect(wc.muted).toEqual([true]);
 });
+it('the first refused window ends the page', () => {
+  const { wc, on } = make();
+  wc.emit('console-message', { message: 'Warning: a font is damaged' });
+  expect(on.gone).not.toHaveBeenCalled();
+  wc.emit('console-message', { message: "Blocked opening 'about:blank' in a new window because the request was made in a sandboxed frame" });
+  expect(wc.forcefullyCrashRenderer).toHaveBeenCalled();
+  expect(on.gone).toHaveBeenCalledWith('it opened a window');
+});
+it('a right click, the menu of the page, the wheel and the focus are passed on', () => {
+  const { wc, on } = make();
+  wc.emit('before-mouse-event', {}, { type: 'mouseUp', button: 'right' });
+  wc.emit('before-mouse-event', {}, { type: 'mouseDown', button: 'left' });
+  expect(on.click.mock.calls).toEqual([[true], [false]]);
+  wc.emit('context-menu');
+  expect(on.menu).toHaveBeenCalledTimes(1);
+  wc.emit('input-event', {}, { type: 'mouseMove' });
+  expect(on.menuGone).not.toHaveBeenCalled();
+  wc.emit('input-event', {}, { type: 'mouseWheel' });
+  wc.emit('blur');
+  expect(on.menuGone).toHaveBeenCalledTimes(2);
+});
 it('a page that floods main with events is ended, a chatty one is not', () => {
   vi.useFakeTimers();
   try {
     const { wc, on } = make();
     for (let round = 0; round < 3; round++) {
-      for (let i = 0; i < 2500; i++) wc.emit('console-message');
+      for (let i = 0; i < 2500; i++) wc.emit('console-message', { message: 'x' });
       vi.advanceTimersByTime(11_000);
     }
     expect(on.gone).not.toHaveBeenCalled();
     expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
-    for (let i = 0; i < 6000; i++) wc.emit(i % 2 ? 'page-title-updated' : 'console-message');
+    for (let i = 0; i < 6000; i++) wc.emit(i % 2 ? 'page-title-updated' : 'console-message', { message: 'x' });
     expect(on.gone).toHaveBeenCalledWith('too many events');
     expect(wc.forcefullyCrashRenderer).toHaveBeenCalled(); // (closing alone waits behind all that is sent already)
   } finally {

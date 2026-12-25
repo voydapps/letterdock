@@ -189,15 +189,27 @@ export function makeUi(preview: Preview): PreviewUi {
     hideMenu();
     area.focus();
   });
+  // Main hears of a right click only when it is not prevented: so it knows that the menu is open, and leaves the next Esc
+  // to it (src/main/preview/manager.ts). There is no menu of Chromium in this app.
+  for (const e of [tools, cover]) e.addEventListener('contextmenu', (ev) => ev.preventDefault());
   area.addEventListener('contextmenu', (e) => {
-    e.preventDefault();
     hideMenu();
-    if (!getSelection()?.toString()) return;
+    if (!getSelection()?.toString()) return e.preventDefault();
     menu.hidden = false;
     menu.style.left = `${Math.max(4, Math.min(e.clientX, innerWidth - menu.offsetWidth - 4))}px`;
     menu.style.top = `${Math.max(4, Math.min(e.clientY, innerHeight - menu.offsetHeight - 4))}px`;
     copy.focus();
   });
+  addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Escape' || menu.hidden) return;
+      e.preventDefault();
+      hideMenu();
+      area.focus();
+    },
+    true,
+  );
   addEventListener('pointerdown', (e) => !menu.contains(e.target as Node) && hideMenu());
   addEventListener('blur', hideMenu);
   area.addEventListener('scroll', hideMenu);

@@ -30,9 +30,11 @@ export const PAGE_EVENTS = {
   'did-navigate-in-page': 1,
   'did-start-navigation': 1,
   'update-target-url': 1,
-  'will-frame-navigate': 50,
+  'will-frame-navigate': 600,
   'page-favicon-updated': 500,
 };
+/** What Chromium writes for it (the count below is there if an update changes the words; the job `flood` shows it). */
+const WINDOW_REFUSED = /^Blocked opening /;
 /** In ten seconds. A damaged PDF gives some hundred lines for the console. */
 const MAX_PAGE_EVENTS = 3000;
 
@@ -108,15 +110,20 @@ export class ViewHost {
     wc.on('enter-html-full-screen', () => gone('full screen')); // (refused by the session; this can only be a bug)
     wc.on('render-process-gone', (_e, d) => gone(d.reason));
     wc.on('destroyed', () => gone('it closed itself'));
+    /** Its process first: until that is gone it sends more than main can read, and closing would wait behind all of it. */
+    const kill = (why: string) => {
+      if (over) return;
+      wc.forcefullyCrashRenderer();
+      gone(why);
+    };
+    // One refused window is enough: this page never opens one, and the page can ask 80,000 times in a second. The content
+    // policy refuses it inside the page, so this line for the console is all that main hears (else: the handler above).
+    wc.on('console-message', (e) => WINDOW_REFUSED.test(e.message) && kill('it opened a window'));
     let [events, since] = [0, Date.now()];
     const count = (weight: number) => {
-      if (over) return;
       if (Date.now() - since > 10_000) [events, since] = [0, Date.now()];
       events += weight;
-      if (events <= MAX_PAGE_EVENTS) return;
-      // Its process first: until that is gone it sends more than main can read, and closing would wait behind all of it.
-      wc.forcefullyCrashRenderer();
-      gone('too many events');
+      if (events > MAX_PAGE_EVENTS) kill('too many events');
     };
     for (const [name, weight] of Object.entries(PAGE_EVENTS)) (wc as NodeJS.EventEmitter).on(name, () => count(weight));
     wc.on('did-fail-load', (_e, code, _text, _url, isMain) => isMain && gone(`load ${code}`));
@@ -124,8 +131,14 @@ export class ViewHost {
       if (over || on.key(input)) ev.preventDefault();
     });
     wc.on('before-mouse-event', (_ev, mouse) => {
-      if (!over && (mouse.type === 'mouseDown' || mouse.type === 'mouseUp')) on.click();
+      if (!over && (mouse.type === 'mouseDown' || mouse.type === 'mouseUp')) on.click(mouse.button === 'right');
     });
+    // The page prevents this event unless it opens its own menu ("Copy"). Main believes it only after a real right click.
+    wc.on('context-menu', () => !over && on.menu());
+    wc.on('input-event', (_ev, input) => {
+      if (!over && input.type === 'mouseWheel') on.menuGone();
+    });
+    wc.on('blur', () => !over && on.menuGone());
 
     // A field for a file (<input type=file>) opens the dialog "Open" of Windows. It stays when the preview is closed, and
     // the window stands still until the user cancels it. Only this interface can stop it from outside the page (and

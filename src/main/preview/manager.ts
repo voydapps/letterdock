@@ -52,7 +52,12 @@ export interface ViewEvents {
   /** True: the page does not get the key. */
   key(i: KeyInput): boolean;
   /** The user pressed a mouse button on the page. */
-  click(): void;
+  /** A real button of the mouse in the page. `right`: the page may open its menu now. */
+  click(right: boolean): void;
+  /** The page left the right click (or the menu key) to Chromium: its own menu is open. */
+  menu(): void;
+  /** The wheel was turned in the page, or the focus went away: its menu is closed. */
+  menuGone(): void;
 }
 
 export interface PreviewDeps {
@@ -119,6 +124,8 @@ class WindowPreview {
   private strip = 0;
   private typing = false;
   private searchOpen = false;
+  /** The menu of the page. `asked`: a real right click or menu key, not used yet. Only the user can open it again. */
+  private menu: 'closed' | 'asked' | 'open' = 'closed';
   /** Esc has closed the search once, and the user has done nothing in the page since. */
   private escUsed = false;
   private lastUse = -Infinity;
@@ -306,7 +313,13 @@ class WindowPreview {
           this.problem('cannotShow');
         },
         key: (i) => (this.now(cur) ? this.key('view', i) : true),
-        click: () => this.now(cur) && this.used(),
+        click: (right) => {
+          if (!this.now(cur)) return;
+          this.used();
+          if (right) this.menu = 'asked';
+        },
+        menu: () => this.now(cur) && this.menu === 'asked' && (this.menu = 'open'),
+        menuGone: () => this.now(cur) && (this.menu = 'closed'),
       },
     );
     cur.dog = new PreviewWatchdog({
@@ -331,6 +344,7 @@ class WindowPreview {
     if (!c) return;
     this.cur = null;
     this.searchOpen = this.typing = this.escUsed = false;
+    this.menu = 'closed';
     c.dog?.stop();
     const { view } = c;
     try {
@@ -447,6 +461,7 @@ class WindowPreview {
   private used(): void {
     this.lastUse = (this.d.now ?? Date.now)();
     this.escUsed = false;
+    this.menu = 'closed';
   }
 
   private justUsed(): boolean {
@@ -457,12 +472,22 @@ class WindowPreview {
   key(at: 'app' | 'view', i: KeyInput): boolean {
     const a = previewKey(i, { at, typing: this.typing, main: this.d.isMain(this.win) });
     const view = this.cur?.view;
-    if (i.type === 'keyDown' && a.do !== 'escape') this.used();
+    if (i.type === 'keyDown' && a.do !== 'escape') {
+      this.used();
+      if (at === 'view' && (i.key === 'ContextMenu' || (i.key === 'F10' && i.shift))) this.menu = 'asked';
+    }
     switch (a.do) {
       case 'pass':
         return false;
       case 'escape':
-        if (!i.isAutoRepeat) this.escape();
+        if (i.isAutoRepeat) break;
+        // This one Esc is for the menu of the page. The next one closes the preview, whatever the page did with it.
+        if (at === 'view' && this.menu === 'open') {
+          this.menu = 'closed';
+          this.escUsed = true;
+          return false;
+        }
+        this.escape();
         break;
       case 'close':
         if (!i.isAutoRepeat) this.close('key');

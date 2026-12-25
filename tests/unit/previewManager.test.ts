@@ -382,6 +382,61 @@ describe('Esc', () => {
     v.on.key(k('Escape'));
     expect(m.isOpen(win)).toBe(true);
   });
+  /** A real right click, and the page did not prevent the menu. */
+  const rightClick = (v: FakeView) => (v.on.click(true), v.on.menu());
+  it('with the menu "Copy" open: the page gets the first one, the second closes the preview', async () => {
+    const v = await show();
+    rightClick(v);
+    expect(v.on.key(k('Escape'))).toBe(false); // (the menu closes itself with it)
+    expect(m.isOpen(win)).toBe(true);
+    expect(v.on.key(k('Escape', { isAutoRepeat: true }))).toBe(true); // still held
+    expect(m.isOpen(win)).toBe(true);
+    expect(v.on.key(k('Escape'))).toBe(true);
+    expect(m.isOpen(win)).toBe(false);
+  });
+  it('the same with the menu key and Shift+F10', async () => {
+    for (const key of [k('ContextMenu'), k('F10', { shift: true })]) {
+      const v = await show();
+      v.on.key(key);
+      v.on.menu();
+      expect(v.on.key(k('Escape'))).toBe(false);
+      v.on.key(k('Escape'));
+      expect(m.isOpen(win)).toBe(false);
+    }
+  });
+  it('the page alone cannot get an Esc, and one right click gives it one Esc, whatever it says', async () => {
+    let v = await show();
+    for (let i = 0; i < 100; i++) v.on.menu();
+    v.on.key(k('Escape'));
+    expect(m.isOpen(win)).toBe(false);
+    v = await show();
+    rightClick(v);
+    v.on.key(k('Escape'));
+    for (let i = 0; i < 100; i++) {
+      v.on.menu();
+      say('search', '0');
+      say('search', '1');
+    }
+    v.on.key(k('Escape'));
+    expect(m.isOpen(win)).toBe(false);
+  });
+  it('closes the preview when the menu is not open (any more), and from the app window', async () => {
+    const after: Record<string, (v: FakeView) => void> = {
+      'no menu came': (v) => v.on.click(true),
+      'another click': (v) => (rightClick(v), v.on.click(false)),
+      'a key': (v) => (rightClick(v), v.on.key(k('ArrowDown'))),
+      'the wheel, or another window': (v) => (rightClick(v), v.on.menuGone()),
+    };
+    for (const [what, act] of Object.entries(after)) {
+      const v = await show();
+      act(v);
+      v.on.key(k('Escape'));
+      expect(m.isOpen(win), what).toBe(false);
+    }
+    rightClick(await show());
+    expect(m.key(win, k('Escape'))).toBe(true);
+    expect(m.isOpen(win)).toBe(false);
+  });
   it('a held Esc does not go on to the window behind', async () => {
     await show();
     expect(m.key(win, k('Escape'))).toBe(true);
@@ -420,7 +475,7 @@ describe('a page that lies', () => {
     vi.setSystemTime(Date.now() + 60_000);
     say('link', 'https://a.example/');
     expect(deps.askLink).not.toHaveBeenCalled();
-    v.on.click();
+    v.on.click(false);
     say('link', 'https://a.example/');
     say('link', 'https://b.example/');
     expect(deps.askLink).toHaveBeenCalledTimes(1);
@@ -428,14 +483,14 @@ describe('a page that lies', () => {
     await settle();
     say('link', 'https://c.example/'); // the click is used up
     expect(deps.askLink).toHaveBeenCalledTimes(1);
-    v.on.click();
+    v.on.click(false);
     say('step', 'next'); // not for a PDF
     expect(state()!.attachmentId).toBe(1);
   });
   it('a link of another kind: a toast', async () => {
     known = false;
     const v = await show();
-    v.on.click();
+    v.on.click(false);
     say('link', 'file:///C:/x');
     await settle();
     expect(events.at(-1)).toEqual({ type: 'preview:linkRefused' });

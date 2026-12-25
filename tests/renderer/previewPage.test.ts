@@ -204,12 +204,19 @@ describe('"Copy"', () => {
     document.execCommand = copy;
     const menu = () => $('.menu');
     const rightClick = () => $('#document').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-    rightClick();
+    expect(rightClick()).toBe(false);
     expect(menu().hidden).toBe(true);
     const select = vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => 'some words' } as Selection);
     rightClick();
     expect(menu().hidden).toBe(false);
     expect(menu().textContent).toBe('Copy');
+    expect(rightClick()).toBe(true); // not prevented: main hears that the menu is open
+    const esc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    document.activeElement!.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    expect(menu().hidden).toBe(true);
+    expect(document.activeElement).toBe($('#document'));
+    rightClick();
     menu().querySelector('button')!.click();
     expect(copy).toHaveBeenCalledWith('copy');
     expect(menu().hidden).toBe(true);

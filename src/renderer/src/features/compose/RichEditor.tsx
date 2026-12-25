@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import DOMPurify from 'dompurify';
 import { Icon, type IconName } from '../../components/Icon';
+import { readableText } from '../../lib/composeRescue';
 import { escapeHtml } from '../../lib/format';
 import { ownClassSelector } from '../../lib/quotes';
 import { softBreakCells } from '../../lib/sanitize';
@@ -115,7 +116,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         if (!el.current) return '';
         const clone = el.current.cloneNode(true) as HTMLElement;
         clone.querySelectorAll(`blockquote, ${ownClassSelector('signature')}, ${ownClassSelector('quote-intro')}`).forEach((n) => n.remove());
-        return clone.textContent ?? '';
+        return readableText(clone);
       },
       focusStart: () => {
         const e = el.current;

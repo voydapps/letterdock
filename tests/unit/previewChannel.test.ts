@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CommandLine, MAX_REQUESTS_PER_SECOND, readSignal, RequestMeter } from '../../src/main/preview/channel';
 import { pageFile, PREVIEW_CSP, ServedView } from '../../src/main/preview/viewSession';
-import { linkQuestion } from '../../src/main/preview/links';
+import { BIG_LINE, linkQuestion, SMALL_LINE, widthOf } from '../../src/main/preview/links';
 import { toBounds, toInsets } from '../../src/main/preview/bounds';
 
 vi.mock('electron', () => ({ session: {} }));
@@ -123,15 +123,59 @@ describe('what a view may load', () => {
 });
 
 describe('links', () => {
-  it('asks for http, https and mailto with the address that will be opened', () => {
-    expect(linkQuestion('https://a.example/x', 'budget.pdf')).toMatchObject({ href: 'https://a.example/x', title: 'Open this link?', message: 'https://a.example/x', detail: 'This link is in budget.pdf.', buttons: ['Open in browser', 'Copy address', 'Cancel'], defaultId: 2, cancelId: 2 });
-    expect(linkQuestion('mailto:a@b.example?subject=x', 'f.pdf')).toMatchObject({ mail: true, buttons: ['Write an email', 'Copy address', 'Cancel'] });
-    expect(linkQuestion('https://bank.example@evil.example/', 'f.pdf')!.message).toBe('https://bank.example@evil.example/');
-    expect(linkQuestion('https://раураӏ.com/', 'f.pdf')!.message).toMatch(/^https:\/\/xn--/);
-    expect(linkQuestion('https://a.example/\u202Egpj.exe', 'f.pdf')!.message).not.toContain('\u202E');
-    const long = linkQuestion(`https://a.example/${'x'.repeat(5000)}`, 'f.pdf')!;
-    expect(long.message).toContain('more characters');
-    expect(long.message.length).toBeLessThan(2050);
+  const ask = (link: string, name = 'budget.pdf') => linkQuestion(link, name)!;
+  /** What Windows has room for (see links.ts). */
+  const fits = (text: string, room: number) => text.split('\n').every((l) => [...l].reduce((n, c) => n + widthOf(c), 0) <= room);
+
+  it('asks for http, https and mailto, and says where the link goes', () => {
+    expect(ask('https://a.example/x')).toEqual({
+      href: 'https://a.example/x', mail: false, title: 'Open this link?', message: 'This link goes to\na.example',
+      detail: 'The full address:\nhttps://a.example/x\n\nThis link is in the file\n"budget.pdf"',
+      buttons: ['Open in browser', 'Copy address', 'Cancel'], choices: ['open', 'copy', 'cancel'], defaultId: 2, cancelId: 2, noLink: true,
+    });
+    expect(ask('http://a.example:8080/').message).toBe('This link goes to\na.example:8080');
+    expect(ask('mailto:a%40b@c.example')).toMatchObject({ mail: true, message: 'This link writes an email' });
+    expect(ask('mailto:a@b.example?subject=x')).toMatchObject({ mail: true, message: 'This link writes an email to\na@b.example', buttons: ['Write an email', 'Copy address', 'Cancel'] });
+    expect(ask('mailto:a@b.example,c@d.example').message).toBe('This link writes an email');
+    expect(ask('mailto:a%0Ab@c.example').message).toBe('This link writes an email');
+    expect(ask('https://раураӏ.com/').message).toMatch(/^This link goes to\nxn--\S+\.com$/);
+  });
+  it('the real website is alone on its line, whatever the address says', () => {
+    const query = ask(`https://evil.example/?u=https://www.paypal.com/${'%20'.repeat(200)}x`);
+    expect(query.message).toBe('This link goes to\nevil.example');
+    expect(query.detail).toContain('… and 148 more characters');
+    const user = ask('https://www.paypal.com@evil.example/login');
+    expect(user.message).toBe('This link goes to\nevil.example');
+    expect(user.detail).toMatch(/^Careful: there is a user name in front of the website\./);
+    expect(ask('https://a.example/@x').detail).not.toContain('Careful');
+    // Longer than a line: the end counts, and it is not broken.
+    const long = `www.paypal.com.${'secure-account-verification.'.repeat(8)}evil.example`;
+    const end = (host: string) => ask(`https://${host}/`).message.split('\n').slice(1);
+    expect(end(long)).toEqual(['secure-account-verification.', 'evil.example']);
+    expect(end(`${'www.paypal.com.'.repeat(6)}x.evil.example`)).toEqual(['paypal.com.x.evil.example']);
+    expect(end(`www.paypal.com.${'a'.repeat(40)}.co.uk`)).toEqual(['a'.repeat(30), `${'a'.repeat(10)}.`, 'co.uk']);
+  });
+  it('no line is longer than Windows shows, with the widest letters too', () => {
+    const hosts = ['w'.repeat(63), 'm'.repeat(63), `${'m'.repeat(63)}.${'w'.repeat(63)}.co`, 'a'.repeat(63), new URL(`https://${'\u0448'.repeat(30)}.x`).hostname.slice(0, -2)];
+    for (const h of hosts) {
+      const q = ask(`https://${h}.example/${'W'.repeat(200)}${'@'.repeat(200)}${'%25'.repeat(400)}`, `${'W'.repeat(300)}.pdf`);
+      const [say, ...name] = q.message.split('\n');
+      expect(say).toMatch(/^This link goes to/);
+      expect(fits(name.join('\n'), BIG_LINE), h).toBe(true);
+      expect(`${h}.example`.endsWith(name.join('')), h).toBe(true);
+      expect(name.join('').split('.').length, h).toBeGreaterThanOrEqual(2);
+      expect(fits(q.detail, SMALL_LINE), h).toBe(true);
+      expect(q.detail.split('\n').length).toBeLessThan(28);
+    }
+  });
+  it('the name of the file cannot pretend anything', () => {
+    const name = (n: string) => ask('https://a.example/', n).detail.split('\n').slice(4);
+    expect(name('a\u202Efdp.exe')).toEqual(['"afdp.exe"']);
+    expect(name('x.pdf"\r\n\r\nThe full address:\nhttps://good.example')).toHaveLength(1);
+    expect(name(`${'invoice '.repeat(40)}.pdf`)[0]).toMatch(/^"invoice .*….*invoice \.pdf"$/);
+    expect(name(`a${'\u0301'.repeat(200)}.pdf`)[0]!.length).toBeLessThan(12);
+    for (const n of ['漢'.repeat(200), '😀'.repeat(200), 'W'.repeat(5000)]) expect(fits(name(n)[0]!, SMALL_LINE), n.slice(0, 2)).toBe(true);
+    expect(ask('https://a.example/\u202Egpj.exe').detail).not.toContain('\u202E');
   });
   it('nothing for every other kind', () => {
     for (const l of ['javascript:alert(1)', 'file:///C:/x', 'file://server/x', '\\\\server\\x', 'ms-calculator:', 'data:text/html,x', 'letterdock-view://x/', 'ftp://a.example', 'calc.exe', '', ' java\nscript:x', 'tel:1', 'search-ms:x']) expect(linkQuestion(l, 'f.pdf'), l).toBeNull();

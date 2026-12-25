@@ -3,7 +3,7 @@
 // attachment files that MailComposer streams.
 import { randomUUID } from 'node:crypto';
 import MailComposer from 'nodemailer/lib/mail-composer';
-import { convert } from 'html-to-text';
+import { compile } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { isValidEmail } from '../accounts/autodiscover';
 import { APART_FORMATTERS, APART_SELECTORS } from '../../shared/wordsApart';
@@ -31,9 +31,12 @@ export function textToHtml(text: string): string {
  */
 export const HTML_TO_TEXT_LIMITS = { maxDepth: 500 };
 
+let converter: ((html: string) => string) | null = null;
+
 /** HTML to readable plain text (for the text/plain alternative and for quoting). */
 export function htmlToPlain(html: string): string {
-  return convert(html, {
+  // Made once: reading all the settings takes longer than a small mail.
+  converter ??= compile({
     wordwrap: false,
     limits: HTML_TO_TEXT_LIMITS,
     formatters: APART_FORMATTERS,
@@ -49,6 +52,7 @@ export function htmlToPlain(html: string): string {
       { selector: 'script', format: 'skip' },
     ],
   });
+  return converter(html);
 }
 
 const MAX_QUOTE_CHARS = 200_000;

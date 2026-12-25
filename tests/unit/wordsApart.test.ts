@@ -35,6 +35,7 @@ describe('tables', () => {
     ['empty cells', table('<tr><td></td><td>a</td><td></td><td>&nbsp;</td><td><font>&nbsp;&zwnj;</font></td><td><br></td><td><img src="x"></td><td>b</td><td>&nbsp;</td></tr>'), 'a b'],
     ['empty rows', table('<tr><td>a</td></tr><tr></tr><tr><td></td></tr><tr><td height="20">&nbsp;</td></tr><tr><td><br></td></tr><tr><td>b</td></tr>'), 'a\nb'],
     ['a table in a cell', table(`<tr><td>out</td><td>${table('<tr><td>in</td><td>side</td></tr>')}</td><td>end</td></tr>`), 'out\n\nin side\n\nend'],
+    ['tables that only make space', `a${table('<tr><td height="20">&nbsp;</td></tr>').repeat(3)}b${table('<tr><td></td></tr>')}${table('<tr><td>c</td></tr>')}`, 'a\n\nb\n\nc'],
     ['a line break at the end of a row', table('<tr><td>a<br></td></tr><tr><td>b</td></tr>'), 'a\nb'],
     ['a link in a cell', table('<tr><td><a href="https://x.test/">a</a></td><td>b</td></tr>'), 'a [https://x.test/] b'],
     ['parts of words', table('<tr><td><b>W</b>ord</td><td>H<sub>2</sub>O</td></tr>'), 'Word H2O'],
@@ -103,6 +104,7 @@ describe('other blocks', () => {
     ['a<img src="x">, b', 'a, b'],
     ['a<a href="https://x.test/"><img src="x"></a>b', 'a https://x.test/ b'],
     ['<pre>a<center>b</center>c\n  d</pre>', 'a b c\n  d'],
+    ['<pre>a<b><center>b</center></b>c</pre>', 'a b c'],
     ['<pre>a<div>b</div>c<b>d</b><div>e</div>\n  f<hr>g</pre>', `a\nb\ncd\ne\n  f\n\n${'-'.repeat(40)}\ng`],
   ])('%s', (html, text) => {
     expect(htmlToPlain(html)).toBe(text);
@@ -235,7 +237,8 @@ describe('big and hostile mail', () => {
   };
 
   it.each([
-    // (Mail with more than 1000 open elements is never kept as HTML: see parseSource.ts.)
+    // (Mail with more than 1000 open elements is not kept as HTML: see parseSource.ts. Deeper than this the time goes
+    // to the HTML parser of the library, as in 0.9.1.)
     ['nested tables', nested('<table><tr><td>', 'x')],
     ['nested tables with text', nested('<table><tr><td>a', '')],
     ['nested tables with nothing in them', nested('<table><tr><td>', '')],

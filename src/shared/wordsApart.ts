@@ -49,13 +49,16 @@ function isEmpty(elem: DomNode): boolean {
 const neighbour = (elem: DomNode, side: 'prev' | 'next'): DomNode | null | undefined =>
   (elem as unknown as Record<'prev' | 'next', DomNode | null | undefined>)[side];
 
+const LETTER_TAG = /^(?:a|b|i|u|s|em|strong|span|font|code|small|big|sub|sup)$/;
 /** In <pre> every space counts. The length of the text when words were last known to be apart. */
 const apartAt = new WeakMap<OpenBlock, number>();
 
 function apartInPre(block: OpenBlock, elem: DomNode, side: 'prev' | 'next', mark: string): void {
   if (apartAt.get(block) === block.rawText.length) return;
-  const other = neighbour(elem, side);
-  // At the edge of its parent, the parent takes care of it.
+  let at = elem;
+  for (let i = 0; i < MAX_LOOK && !neighbour(at, side) && LETTER_TAG.test(at.parent?.name ?? ''); i++) at = at.parent!;
+  const other = neighbour(at, side);
+  // At the edge of another block, that block takes care of it.
   const touches = !!other && (other.type !== 'text' || !(side === 'prev' ? /\s$/ : /^\s/).test(other.data ?? ''));
   if (touches && block.rawText.length > 0) block.rawText += mark;
   if (side === 'prev' || touches) apartAt.set(block, block.rawText.length);
@@ -88,17 +91,23 @@ function space(builder: Builder, elem: DomNode, side: 'prev' | 'next'): void {
   else builder.addInline(' '); // (kept until a word follows: never two, and none at the start or end of a line)
 }
 
-/** The next text starts on a new line. Never an empty line. */
-function line(builder: Builder, elem: DomNode, side: 'prev' | 'next'): void {
+/** The next text starts on a new line (`breaks` = 2: after an empty line). Never more, also when called again. */
+function line(builder: Builder, elem: DomNode, side: 'prev' | 'next', breaks = 1): void {
   const block = blockOf(builder);
   if (block.isPre) apartInPre(block, elem, side, '\n');
-  else if (!block.stashedLineBreaks && block.inlineTextBuilder.nextLineWords.length) block.stashedLineBreaks = 1;
+  else if (block.stashedLineBreaks || block.inlineTextBuilder.nextLineWords.length) block.stashedLineBreaks = Math.max(block.stashedLineBreaks, breaks);
 }
 
 const row: FormatCallback = (elem, walk, builder) => {
   line(builder, elem, 'prev');
   walk(elem.children, builder);
   line(builder, elem, 'next');
+};
+
+/** Tables that only make space: one empty line, not some for each of them. */
+const table: FormatCallback = (elem, walk, builder, options) => {
+  if (isEmpty(elem)) line(builder, elem, 'prev', 2);
+  else (builder.options.formatters!['table'] as FormatCallback)(elem, walk, builder, options);
 };
 
 const spaced: FormatCallback = (elem, walk, builder) => {
@@ -146,6 +155,7 @@ const each = (names: string[], format: string): SelectorDefinition[] => names.ma
 
 /** For the option `formatters`. */
 export const APART_FORMATTERS: NonNullable<HtmlToTextOptions['formatters']> = {
+  apartTable: table,
   apartRow: row,
   apartCell: cell,
   apartBlock: spaced,
@@ -161,6 +171,7 @@ export const APART_SELECTORS: SelectorDefinition[] = [
   { selector: 'a', format: 'apartLink' },
   { selector: 'img', format: 'apartPicture' },
   { selector: 'pre', format: 'apartPre' },
+  { selector: 'table', format: 'apartTable' },
   ...each(ROWS, 'apartRow'),
   ...each(CELLS, 'apartCell'),
   ...each(BLOCKS, 'apartBlock'),

@@ -21,7 +21,10 @@ export const unfinished = (start: string, chars: number): { name: string; html: 
 
 const PLAIN = '<div>Some words of an answer, as people write them, and a few more here.</div>';
 
-/** The shapes that need more than `times` the time of a plain mail of this size (at least 25 ms). */
+/**
+ * The shapes that need more than `times` the time of a plain mail of this size (at least 25 ms), 3 times in a row.
+ * One slow measurement can be chance (a busy machine), so a shape over the limit is measured again.
+ */
 export function slowOnes(f: (html: string) => unknown, start: string, chars: number, times = 20): string[] {
   const time = (html: string) => {
     const t = performance.now();
@@ -32,7 +35,8 @@ export function slowOnes(f: (html: string) => unknown, start: string, chars: num
   time(plain);
   const max = times * Math.max(25, time(plain));
   return unfinished(start, chars).flatMap(({ name, html }) => {
-    const ms = time(html);
+    let ms = time(html);
+    for (let again = 0; again < 2 && ms > max; again++) ms = Math.min(ms, time(html));
     return ms > max ? [`${name}: ${Math.round(ms)} ms, more than ${Math.round(max)}`] : [];
   });
 }

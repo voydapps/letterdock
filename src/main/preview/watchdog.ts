@@ -11,11 +11,12 @@ export const SILENT_MS = 10_000;
 /**
  * Measured in the installed form of the app (private memory; page / graphics grew by):
  *   1 page 73 / 60 MB; 500 pages, scrolled 220 / 370; 50 MB of scans, scrolled and at 400 % 360 / 410;
- *   a picture of 50 megapixels 35 / 450; a PDF with pictures of 50 megapixels 650 / 880.
+ *   a picture of 50 megapixels 35 / 450; a PDF with pictures of 50 megapixels 470 / 280; a JPEG 2000 of 600 dpi 310 / 210.
  * A file made to eat memory (slow.pdf) passes 800 MB after 2 seconds and would go on to 1.5 GB and more.
  */
 export const VIEW_LIMIT_MB = 800;
 export const GRAPHICS_LIMIT_MB = 1200;
+/** Normal files: up to 62 MB (a PDF of 34 MB). Blobs or IndexedDB filled by a page: over the limit in 1 to 2 seconds. */
 export const HELPERS_LIMIT_MB = 500;
 export const TICK_MS = 250;
 const PING_EVERY_MS = 2000;

@@ -3,7 +3,7 @@
 // before anything of the app shows over it.
 import { Suspense, lazy, useEffect, type ReactNode } from 'react';
 import { useMenu } from '../../components/ui';
-import { applyPreviewState, closePreview, previewSave, usePreview } from '../../store/preview';
+import { applyPreviewState, closePreview, noPreviewYet, previewSave, usePreview } from '../../store/preview';
 import { useUi } from '../../store/ui';
 import { toast } from '../../store/toasts';
 
@@ -31,20 +31,43 @@ function onKey(combo: string): void {
 }
 
 function usePreviewEvents(): void {
-  useEffect(
-    () =>
-      window.api.on((e) => {
-        if (e.type === 'preview:state') applyPreviewState(e.state);
-        else if (e.type === 'preview:key') onKey(e.combo);
-        else if (e.type === 'preview:linkRefused') toast('Letterdock does not open this kind of link.');
-        else if (e.type === 'preview:focusBar') {
-          const all = document.querySelectorAll<HTMLElement>('.pv-layer button:not(:disabled)');
-          // (The key was pressed in the view: without this the ring would not show after a click in the app.)
-          all[e.at === 'start' ? 0 : all.length - 1]?.focus({ focusVisible: true } as FocusOptions);
-        }
-      }),
-    [],
-  );
+  useEffect(() => {
+    noPreviewYet();
+    const off = window.api.on((e) => {
+      if (e.type === 'preview:state') applyPreviewState(e.opening, e.state);
+      else if (e.type === 'preview:key') onKey(e.combo);
+      else if (e.type === 'preview:linkRefused') toast('Letterdock does not open this kind of link.');
+      else if (e.type === 'preview:focusBar') {
+        const all = document.querySelectorAll<HTMLElement>('.pv-layer button:not(:disabled)');
+        // (The key was pressed in the view: without this the ring would not show after a click in the app.)
+        all[e.at === 'start' ? 0 : all.length - 1]?.focus({ focusVisible: true } as FocusOptions);
+      }
+    });
+    return () => {
+      off();
+      closePreview(); // (this page fell over: without it the bar goes and the view stays)
+    };
+  }, []);
+}
+
+/**
+ * One press is one step. The focus is on Close when a preview opens and on the chip when it closes, so a held Enter
+ * would open and close it again and again. (`held`: it began here, and its repeats count nowhere until it is let go.)
+ */
+function useOnePress(): void {
+  useEffect(() => {
+    let held: string | null = null;
+    const onKey = (e: KeyboardEvent) => {
+      const here = e.target instanceof Element && !!e.target.closest('.pv-layer, [data-att]');
+      if (!e.repeat) held = here ? e.key : null;
+      else if ((e.key === 'Enter' || e.key === ' ') && (here || held === e.key)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
 }
 
 /** What is drawn over the content area: dialogs, sheets, popovers, menus of the app. */
@@ -96,6 +119,7 @@ function useCloseFirst(open: boolean): void {
 
 export function PreviewHost({ children }: { children: ReactNode }) {
   usePreviewEvents();
+  useOnePress();
   const open = usePreview((s) => s.state !== null);
   const layer = usePreview((s) => s.state !== null || s.leaving !== null);
   useCloseFirst(open);

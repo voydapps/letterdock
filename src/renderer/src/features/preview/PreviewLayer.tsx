@@ -9,7 +9,7 @@ import { Button, IconButton } from '../../components/ui';
 import { windowsExtension } from '../../../../shared/attachmentTypes';
 import { call } from '../../lib/api';
 import { fileSize } from '../../lib/format';
-import { BAR_H, closePreview, previewOpenWith, previewSave, usePreview, type PreviewClick } from '../../store/preview';
+import { BAR_H, closePreview, previewOpenWith, previewRetry, previewSave, previewStep, usePreview, type PreviewClick } from '../../store/preview';
 import './preview.css';
 
 export const DOWNLOAD_STATE_AFTER_MS = 300;
@@ -47,14 +47,14 @@ function useToastStrip(open: boolean): number {
 const view = (s: PreviewState) => s.phase === 'opening' || s.phase === 'password' || s.phase === 'shown';
 
 /** Says where the view may be: at first, and when the layer or the strip changes. */
-function useViewPlace(layer: React.RefObject<HTMLDivElement | null>, strip: number, open: boolean, id: number): void {
+function useViewPlace(layer: React.RefObject<HTMLDivElement | null>, strip: number, open: boolean, id: number, opening: number): void {
   useEffect(() => {
     const el = layer.current;
     if (!el || !open) return;
     let said = '';
     const send = () => {
       const r = el.getBoundingClientRect();
-      const rect = { x: r.left, y: r.top + BAR_H, width: r.width, height: Math.max(0, r.height - BAR_H), strip };
+      const rect = { x: r.left, y: r.top + BAR_H, width: r.width, height: Math.max(0, r.height - BAR_H), strip, opening };
       const next = JSON.stringify(rect);
       if (next === said) return;
       said = next;
@@ -68,7 +68,7 @@ function useViewPlace(layer: React.RefObject<HTMLDivElement | null>, strip: numb
       window.removeEventListener('resize', send);
       ro?.disconnect();
     };
-  }, [layer, strip, open, id]);
+  }, [layer, strip, open, id, opening]);
 }
 
 /** Tab stays inside the preview: at the two ends the focus goes into the view and comes back from it (3.17.7). */
@@ -77,8 +77,8 @@ function useTabInside(layer: React.RefObject<HTMLDivElement | null>, open: boole
     if (!open) return;
     const onTab = (e: KeyboardEvent) => {
       const el = layer.current;
-      const state = usePreview.getState().state;
-      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || !el || !state) return;
+      const { state, click } = usePreview.getState();
+      if (e.key !== 'Tab' || e.ctrlKey || e.altKey || !el || !state || !click) return;
       const all = [...el.querySelectorAll<HTMLElement>('button:not(:disabled)')];
       const at = all.indexOf(document.activeElement as HTMLElement);
       const edge = e.shiftKey ? at === 0 : at === all.length - 1;
@@ -86,7 +86,7 @@ function useTabInside(layer: React.RefObject<HTMLDivElement | null>, open: boole
       // A toast or the status bar is not part of the preview, but its own Tab order is left alone.
       if (at < 0 && document.activeElement !== document.body && !el.contains(document.activeElement)) return;
       e.preventDefault();
-      if (at >= 0 && view(state)) void call('preview.focus', { at: e.shiftKey ? 'end' : 'start' }).catch(() => undefined);
+      if (at >= 0 && view(state)) void call('preview.focus', { at: e.shiftKey ? 'end' : 'start', opening: click.opening }).catch(() => undefined);
       else all[e.shiftKey ? all.length - 1 : 0]?.focus();
     };
     window.addEventListener('keydown', onTab);
@@ -129,7 +129,7 @@ function Layer({ state, click, open }: { state: PreviewState; click: PreviewClic
   const ref = useRef<HTMLDivElement>(null);
   const close = useRef<HTMLSpanElement>(null);
   const strip = useToastStrip(open);
-  useViewPlace(ref, strip, open, state.id);
+  useViewPlace(ref, strip, open, state.id, click.opening);
   useTabInside(ref, open);
   const said = useSpoken(state);
   const eml = click.token !== null;
@@ -140,7 +140,7 @@ function Layer({ state, click, open }: { state: PreviewState; click: PreviewClic
   const problem = state.phase === 'problem';
   useEffect(() => {
     if (open) focusClose();
-  }, [open, problem, click.attachmentId]);
+  }, [open, problem, click.opening]);
   useEffect(() => {
     if (open && document.activeElement === document.body) focusClose();
   });
@@ -159,11 +159,11 @@ function Layer({ state, click, open }: { state: PreviewState; click: PreviewClic
           <Name state={state} click={click} />
           {state.count > 1 ? (
             <div className="pv-nav">
-              <IconButton icon="back" label="Previous file" title="Previous file (Ctrl+Left)" disabled={!state.canPrevious} onClick={() => step(-1)} />
+              <IconButton icon="back" label="Previous file" title="Previous file (Ctrl+Left)" disabled={!state.canPrevious} onClick={() => previewStep(-1)} />
               <span className="pv-count">
                 {state.position} of {state.count}
               </span>
-              <IconButton icon="chev-r" label="Next file" title="Next file (Ctrl+Right)" disabled={!state.canNext} onClick={() => step(1)} />
+              <IconButton icon="chev-r" label="Next file" title="Next file (Ctrl+Right)" disabled={!state.canNext} onClick={() => previewStep(1)} />
             </div>
           ) : null}
           <Button className="pv-save" icon="save" aria-label="Save as" title="Save as (Ctrl+S)" disabled={!state.canUse} onClick={() => void previewSave()}>
@@ -186,8 +186,6 @@ function Layer({ state, click, open }: { state: PreviewState; click: PreviewClic
     </div>
   );
 }
-
-const step = (by: 1 | -1) => void call('preview.step', { by }).catch(() => undefined);
 
 function Name({ state, click }: { state: PreviewState; click: PreviewClick }) {
   const name = state.filename || click.filename;
@@ -264,7 +262,7 @@ function Problem({ state, eml }: { state: PreviewState; eml: boolean }) {
       <p>{text}</p>
       <div className="pv-buttons">
         {retry ? (
-          <Button variant="primary" onClick={() => void call('preview.retry').catch(() => undefined)}>
+          <Button variant="primary" onClick={previewRetry}>
             Try again
           </Button>
         ) : null}

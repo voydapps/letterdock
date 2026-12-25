@@ -87,21 +87,21 @@ export class Previews {
       if (!w) throw new AppException('INVALID_INPUT', 'Request rejected.');
       return w;
     };
-    const of = (c: WebContents) => this.manager.of(windowOf(c));
-    const use = async (c: WebContents, how: 'save' | 'open') => {
-      const p = of(c);
+    const of = (c: WebContents, opening: number) => this.manager.of(windowOf(c), opening);
+    const use = async (c: WebContents, opening: number, how: 'save' | 'open') => {
+      const p = of(c, opening);
       if (!p) throw new AppException('INVALID_INPUT', 'No preview is open.');
       return p.use(how);
     };
     return {
-      'preview.open': (r, from) => this.manager.open(windowOf(from) as unknown as HostWindow, r),
-      'preview.close': (_r, from) => this.manager.close(windowOf(from)),
-      'preview.step': (r, from) => of(from)?.step(r.by),
-      'preview.retry': (_r, from) => of(from)?.retry(),
-      'preview.layout': ({ strip, ...rect }, from) => of(from)?.layout(rect, strip),
-      'preview.focus': (r, from) => of(from)?.focus(r.at),
-      'preview.saveAs': async (_r, from) => ({ saved: await use(from, 'save') }),
-      'preview.openWith': async (_r, from) => void (await use(from, 'open')),
+      'preview.open': ({ opening, ...source }, from) => this.manager.open(windowOf(from) as unknown as HostWindow, source, opening),
+      'preview.close': (r, from) => this.manager.close(windowOf(from), 'button', r.opening),
+      'preview.step': (r, from) => of(from, r.opening)?.step(r.by),
+      'preview.retry': (r, from) => of(from, r.opening)?.retry(),
+      'preview.layout': ({ strip, opening, ...rect }, from) => of(from, opening)?.layout(rect, strip),
+      'preview.focus': (r, from) => of(from, r.opening)?.focus(r.at),
+      'preview.saveAs': async (r, from) => ({ saved: await use(from, r.opening, 'save') }),
+      'preview.openWith': async (r, from) => void (await use(from, r.opening, 'open')),
     };
   }
 

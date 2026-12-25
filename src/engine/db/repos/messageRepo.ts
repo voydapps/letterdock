@@ -296,6 +296,19 @@ export function scopeFilter(
   return { from: base, where: conds.join(' AND '), params };
 }
 
+export interface AttachmentRow {
+  id: number;
+  message_pk: number;
+  /** Its place in the list that the parser makes. */
+  part_id: string;
+  filename: string | null;
+  content_type: string | null;
+  size: number | null;
+  content_id: string | null;
+  inline: number;
+  cached_path: string | null;
+}
+
 /** kv key 'snippet_again:<message id>': the snippet of this message is to be read once more. */
 const AGAIN = 'snippet_again';
 
@@ -735,6 +748,7 @@ export class MessageRepo {
     if (!sameContent) {
       this.db.prepare("UPDATE message SET snippet = '', snippet_checked = 0, body_tries = 0 WHERE id = ?").run(id);
       this.evictBodies([id]); // also writes the search entry again
+      this.db.prepare('DELETE FROM attachment WHERE message_pk = ?').run(id); // another text: its files can be others too
     }
     this.captureThreads([id]);
   }
@@ -1373,24 +1387,8 @@ export class MessageRepo {
           body.incomplete ? 1 : 0,
         );
       if (!body.incomplete) this.setBodyTries(id, 0);
-      this.db.prepare('DELETE FROM attachment WHERE message_pk = ?').run(id);
-      const ins = this.db.prepare(
-        `INSERT INTO attachment (id, message_pk, part_id, filename, content_type, size, content_id, inline, cached_path)
-         VALUES (?,?,?,?,?,?,?,?,?)`,
-      );
-      for (const a of body.attachments) {
-        ins.run(
-          this.attachmentIds.next(), // (a window or a download can still have the number of a row that is gone)
-          id,
-          a.partId,
-          a.filename,
-          a.contentType,
-          a.size,
-          a.contentId,
-          a.inline ? 1 : 0,
-          a.cachedPath ?? null,
-        );
-      }
+      // (Not even its parts could be read this time: what is known of them stays.)
+      if (!body.incomplete || body.attachments.length > 0) this.saveAttachments(id, body.attachments);
       this.db
         .prepare("UPDATE message SET body_state='cached', snippet=?, has_attachments=? WHERE id=?")
         .run(body.snippet, body.attachments.some((a) => !a.inline) ? 1 : row.has_attachments, id);
@@ -1405,6 +1403,30 @@ export class MessageRepo {
       });
     })();
     return bytes;
+  }
+
+  /**
+   * The mail was stored again: the same part keeps its number, so that a window that is open still works. Another part gets
+   * a new one, and the number of a part that is gone is never given again (see ids.ts).
+   */
+  private saveAttachments(id: MessageId, parts: BodyInput['attachments']): void {
+    const old = new Map(this.attachmentRows(id).map((r) => [r.part_id, r]));
+    const keep = this.db.prepare('UPDATE attachment SET content_id = ?, inline = ?, cached_path = ? WHERE id = ?');
+    const add = this.db.prepare(
+      `INSERT INTO attachment (id, message_pk, part_id, filename, content_type, size, content_id, inline, cached_path)
+       VALUES (?,?,?,?,?,?,?,?,?)`,
+    );
+    for (const a of parts) {
+      const was = old.get(a.partId);
+      const inline = a.inline ? 1 : 0;
+      if (was && was.filename === a.filename && was.size === a.size && was.content_type === a.contentType) {
+        keep.run(a.contentId, inline, a.cachedPath ?? null, was.id);
+        old.delete(a.partId);
+      } else {
+        add.run(this.attachmentIds.next(), id, a.partId, a.filename, a.contentType, a.size, a.contentId, inline, a.cachedPath ?? null);
+      }
+    }
+    for (const gone of old.values()) this.db.prepare('DELETE FROM attachment WHERE id = ?').run(gone.id);
   }
 
   // ---------- mail that cannot be read (migration 021) ----------
@@ -1542,15 +1564,15 @@ export class MessageRepo {
   }
 
   /**
-   * Forget the downloaded body and attachment rows of these messages. The header, the snippet and
-   * the header search entry stay; opening the message downloads it again.
+   * Forget the downloaded body and files of these messages. The header, the snippet and the header search entry stay;
+   * opening the message downloads it again. The list of its attachments stays too: a window can still show it.
    */
   evictBodies(ids: MessageId[]): void {
     this.db.transaction(() => {
       for (const id of ids) {
         const row = this.row(id);
         this.db.prepare('DELETE FROM body WHERE message_pk = ?').run(id);
-        this.db.prepare('DELETE FROM attachment WHERE message_pk = ?').run(id);
+        this.db.prepare('UPDATE attachment SET cached_path = NULL WHERE message_pk = ? AND cached_path IS NOT NULL').run(id);
         if (!row) continue;
         this.db.prepare("UPDATE message SET body_state='none' WHERE id = ?").run(id);
         this.ftsReplace(id, {
@@ -1636,18 +1658,15 @@ export class MessageRepo {
     };
   }
 
+  /** In the order of the mail (a part that kept its number can stand behind a new one). */
+  attachmentRows(messageId: MessageId): AttachmentRow[] {
+    return this.db
+      .prepare('SELECT * FROM attachment WHERE message_pk = ? ORDER BY CAST(part_id AS INTEGER), id')
+      .all(messageId) as AttachmentRow[];
+  }
+
   attachments(messageId: MessageId): AttachmentInfo[] {
-    const rows = this.db
-      .prepare('SELECT * FROM attachment WHERE message_pk = ? ORDER BY id')
-      .all(messageId) as {
-      id: number;
-      filename: string | null;
-      content_type: string | null;
-      size: number | null;
-      content_id: string | null;
-      inline: number;
-    }[];
-    return rows.map((r) => ({
+    return this.attachmentRows(messageId).map((r) => ({
       id: r.id,
       filename: r.filename,
       contentType: r.content_type ?? 'application/octet-stream',
@@ -1657,28 +1676,8 @@ export class MessageRepo {
     }));
   }
 
-  attachmentRow(id: number): {
-    id: number;
-    message_pk: number;
-    part_id: string;
-    filename: string | null;
-    content_type: string | null;
-    size: number | null;
-    content_id: string | null;
-    cached_path: string | null;
-  } | null {
-    return (
-      (this.db.prepare('SELECT * FROM attachment WHERE id = ?').get(id) as {
-        id: number;
-        message_pk: number;
-        part_id: string;
-        filename: string | null;
-        content_type: string | null;
-        size: number | null;
-        content_id: string | null;
-        cached_path: string | null;
-      }) ?? null
-    );
+  attachmentRow(id: number): AttachmentRow | null {
+    return (this.db.prepare('SELECT * FROM attachment WHERE id = ?').get(id) as AttachmentRow | undefined) ?? null;
   }
 
   attachmentByContentId(messageId: MessageId, contentId: string) {
@@ -1693,9 +1692,17 @@ export class MessageRepo {
     );
   }
 
-  /** After a download: only into the row of this file of this mail. It can be gone since. */
+  /**
+   * After a download: only into the row of this file of this mail. It can be gone since. Not for a mail without its text
+   * here: the cleaning of the download space goes by the texts and would never delete the file.
+   */
   setAttachmentPath(a: { id: number; message_pk: MessageId; part_id: string }, path: string): void {
-    this.db.prepare('UPDATE attachment SET cached_path = ? WHERE id = ? AND message_pk = ? AND part_id = ?').run(path, a.id, a.message_pk, a.part_id);
+    this.db
+      .prepare(
+        `UPDATE attachment SET cached_path = ? WHERE id = ? AND message_pk = ? AND part_id = ?
+           AND EXISTS (SELECT 1 FROM body WHERE body.message_pk = attachment.message_pk)`,
+      )
+      .run(path, a.id, a.message_pk, a.part_id);
   }
 
   // ---------- unsubscribe headers (DESIGN-SPEC 3.13.1) ----------

@@ -15,6 +15,7 @@ import type {
   DraftSyncState,
   MessageBody,
   MessageId,
+  MissingAttachment,
   OutboxCancelRes,
   OutboxItem,
   PrepareComposeReq,
@@ -23,13 +24,15 @@ import type {
   SendRes,
 } from '../../shared/ipc';
 import { isDiskFull, AppException, makeError, toAppError } from '../../shared/errors';
+import { displayFileName } from '../../shared/fileName';
+import { missingFilesText } from '../../shared/missingFiles';
 import { replaceControlChars } from '../../shared/safety';
 import { findProviderByHost } from '../../shared/providers';
 import { isValidEmail } from '../accounts/autodiscover';
 import type { SendNowResult } from '../../shared/internal';
 import type { DraftsApi, EngineContext, SendPoint } from '../context';
 import { draftContent, outboxLink, outboxMeta, parseColumn } from '../db/json';
-import { ComposeRepo, type DraftStateRow, type OutboxRow } from '../db/repos/composeRepo';
+import { ComposeRepo, type DraftStateRow, type MissingFile, type OutboxRow } from '../db/repos/composeRepo';
 import type { MessageRow } from '../db/repos/messageRepo';
 import { isTransientRefusal, mapNetworkError } from '../imap/errors';
 import type { FetchedLike } from '../imap/parse';
@@ -37,7 +40,7 @@ import { answered, upsertFetched } from '../imap/syncFolder';
 import type { SessionManager } from '../imap/sessionManager';
 import { toSequenceSet } from '../imap/syncDiff';
 import { deletingFiles, usingFiles } from '../messages/attachmentFiles';
-import { makeSnippet, safeFileName } from '../messages/bodyUtils';
+import { isPictureInText, makeSnippet, safeFileName } from '../messages/bodyUtils';
 import type { ActionService } from '../messages/actionService';
 import { rowKey } from '../messages/identity';
 import type { MessageService } from '../messages/messageService';
@@ -78,6 +81,24 @@ function parseContent(json: string | null): SendReq | null {
   if (!c) return null;
   return { ...c, to: validOnly(c.to), cc: validOnly(c.cc), bcc: validOnly(c.bcc) };
 }
+/** What could be copied for a new draft, and what not. */
+interface Copied {
+  attachments: DraftAttachment[];
+  missing: MissingAttachment[];
+}
+
+const forWindow = ({ filename, reason, original }: MissingAttachment): MissingAttachment => ({ filename, reason, ...(original ? { original } : {}) });
+
+/** The message has files, but nobody knows which: it could not be read or stored, or it is too large. */
+function unknownFiles(src: MessageBody): MissingAttachment[] {
+  if (src.attachments.length > 0 || !src.header.hasAttachments || !(src.notice || src.truncated)) return [];
+  return [{ filename: null, original: true, reason: src.notice === 'diskFull' ? 'diskFull' : src.truncated ? 'tooLarge' : 'unreadable' }];
+}
+
+const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFile(), () => false);
+
+/** "Send" was refused because a file is missing. Sooner than this, a second one is the same click. */
+const SEND_AGAIN_MS = 1000;
 const RETRY_DELAYS_MS = [10_000, 60_000, 5 * 60_000];
 const FILE_KEEP_MS = 14 * 24 * 3600 * 1000;
 const DRAFT_PUSH_DELAY_MS = 1500;
@@ -374,6 +395,48 @@ export class ComposeService implements DraftsApi {
     return { tokenId: token, filename, size, contentType: type };
   }
 
+  /** The files of a saved draft that can still be attached, and those that are gone. */
+  private async filesOf(tokens: string[]): Promise<{ attachments: DraftAttachment[]; lost: MissingFile[] }> {
+    const attachments: DraftAttachment[] = [];
+    const lost: MissingFile[] = [];
+    for (const token of tokens) {
+      const f = this.repo.file(token);
+      if (f && (await isFile(f.path))) attachments.push(...this.attachmentsFor([token]));
+      else lost.push({ filename: f?.filename ?? null, reason: 'gone', have: 0, token });
+    }
+    return { attachments, lost };
+  }
+
+  /** Remember what a draft should have and does not have. `told`: "Send" said so already. */
+  private noteMissing(draftId: string, attached: { filename: string }[], files: MissingFile[], told: number | null = null): void {
+    const note = files.map((f) => ({ ...f, have: attached.filter((a) => a.filename === f.filename).length }));
+    this.repo.setMissing(draftId, note.length > 0 ? { told, files: note } : null);
+  }
+
+  /** What is still missing: not what the user has added since. */
+  private stillMissing(draftId: string, attached: { filename: string }[]): MissingFile[] {
+    const added = new Map<string | null, number>();
+    return (this.repo.missing(draftId)?.files ?? []).filter((f) => {
+      const left = added.get(f.filename) ?? attached.filter((a) => a.filename === f.filename).length - f.have;
+      added.set(f.filename, left - 1);
+      return left <= 0;
+    });
+  }
+
+  /**
+   * No message leaves without one of its files unnoticed: the first "Send" is refused with their names. When the user sends
+   * it again, it goes. (Not at once: the second click of a double click has not read anything.)
+   */
+  private askMissing(draftId: string, attached: { filename: string }[]): void {
+    const files = this.stillMissing(draftId, attached);
+    if (files.length === 0) return;
+    const now = this.ctx.now();
+    const { told, files: noted } = this.repo.missing(draftId)!;
+    if (told !== null && now - told >= SEND_AGAIN_MS) return;
+    this.repo.setMissing(draftId, { told: now, files: noted });
+    throw new AppException('INVALID_INPUT', `${missingFilesText(files)} Add what you need, or send again to leave it out.`);
+  }
+
   attachmentsFor(tokens: string[]): DraftAttachment[] {
     const out: DraftAttachment[] = [];
     for (const t of tokens) {
@@ -385,17 +448,36 @@ export class ComposeService implements DraftsApi {
     return out;
   }
 
-  private async forwardAttachments(src: MessageBody): Promise<DraftAttachment[]> {
-    const out: DraftAttachment[] = [];
-    for (const a of src.attachments) {
-      if (a.inline) continue;
+  /** Copies of the files of a message, and those that could not be copied: the user has to know about every one. */
+  private async forwardAttachments(src: MessageBody): Promise<Copied> {
+    const attachments: DraftAttachment[] = [];
+    const missing: MissingAttachment[] = [];
+    const copy = (id: number) => this.messages.withAttachment(id, (f) => this.registerFile(f.path, f.filename, f.contentType));
+    for (const [place, a] of src.attachments.entries()) {
+      if (isPictureInText(a)) continue;
       try {
-        out.push(await this.messages.withAttachment(a.id, (f) => this.registerFile(f.path, f.filename, f.contentType)));
+        attachments.push(
+          await copy(a.id).catch(async (e: unknown) => {
+            if (toAppError(e).code !== 'NOT_FOUND') throw e;
+            // The mail was stored again meanwhile, and this part got another number: find it by its place in the mail.
+            const now = (await this.messages.get(src.id)).attachments[place];
+            if (!now || now.id === a.id || now.filename !== a.filename || now.size !== a.size || now.contentType !== a.contentType) throw e;
+            return copy(now.id);
+          }),
+        );
       } catch (e) {
-        this.ctx.log.warn({ err: toAppError(e).code }, 'could not copy an attachment for forward');
+        missing.push(this.notCopied(a, e));
       }
     }
-    return out;
+    return { attachments, missing: [...missing, ...unknownFiles(src)] };
+  }
+
+  private notCopied(a: { filename: string | null; size: number }, e: unknown): MissingAttachment {
+    const { code } = toAppError(e);
+    this.ctx.log.warn({ err: code }, 'could not copy an attachment for forward');
+    const reason =
+      a.size > MAX_ATTACHMENT_BYTES ? 'tooLarge' : isDiskFull(e) ? 'diskFull' : code === 'NOT_FOUND' ? 'gone' : code === 'INTERNAL' ? 'unreadable' : 'offline';
+    return { filename: a.filename, reason };
   }
 
   // ---------- prepare ----------
@@ -452,6 +534,7 @@ export class ComposeService implements DraftsApi {
     const src = await this.messages.get(row.id);
     const html = initialHtml({ mode, signature: account.signature, source: src, onFail: this.quoteFailed });
     if (mode === 'forward') {
+      const files = await this.forwardAttachments(src);
       return this.createDraft(
         draftId,
         account,
@@ -462,7 +545,7 @@ export class ComposeService implements DraftsApi {
           bcc: [],
           subject: forwardSubject(src.header.subject),
           html,
-          attachments: await this.forwardAttachments(src),
+          ...files,
         },
         row.id,
         null,
@@ -507,17 +590,17 @@ export class ComposeService implements DraftsApi {
     if (!account) throw new AppException('INVALID_INPUT', 'Add an account to reply.');
     const draftId = randomUUID();
     const html = initialHtml({ mode, signature: account.signature, source: src, onFail: this.quoteFailed });
-    let attachments: DraftAttachment[] = [];
+    const attachments: DraftAttachment[] = [];
+    const missing: MissingAttachment[] = [];
     if (mode === 'forward') {
       for (const f of files) {
         try {
           attachments.push(await this.attachData({ filename: f.filename, contentType: f.contentType, data: f.data }));
         } catch (e) {
-          this.ctx.log.warn({ err: toAppError(e).code }, 'could not copy an attachment for forward');
+          missing.push(this.notCopied({ filename: f.filename, size: f.data.byteLength }, e));
         }
       }
-    } else {
-      attachments = [];
+      missing.push(...unknownFiles(src));
     }
     let fields: Pick<ComposeDraft, 'to' | 'cc' | 'bcc' | 'subject'>;
     let inReplyTo: string | null = null;
@@ -530,7 +613,7 @@ export class ComposeService implements DraftsApi {
       inReplyTo = src.header.messageIdHeader;
       references = replyReferences({ references: src.references, messageId: src.header.messageIdHeader });
     }
-    const draft = this.createDraft(draftId, account, mode, { ...fields, html, attachments }, null, inReplyTo, references);
+    const draft = this.createDraft(draftId, account, mode, { ...fields, html, attachments, missing }, null, inReplyTo, references);
     const row = this.repo.draft(draftId)!;
     const content: SendReq = {
       draftId,
@@ -552,7 +635,7 @@ export class ComposeService implements DraftsApi {
     draftId: string,
     account: Account,
     mode: ComposeMode,
-    f: Pick<ComposeDraft, 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'attachments'>,
+    { missing = [], ...f }: Pick<ComposeDraft, 'to' | 'cc' | 'bcc' | 'subject' | 'html' | 'attachments'> & Partial<Copied>,
     sourcePk: MessageId | null,
     inReplyTo: string | null,
     references: string | null,
@@ -574,7 +657,8 @@ export class ComposeService implements DraftsApi {
       rev: 0,
       source_key: this.keyOf(sourcePk),
     });
-    return { draftId, accountId: account.id, mode, inReplyToMessageId: sourcePk, ...f };
+    this.noteMissing(draftId, f.attachments, missing.map((m) => ({ ...m, have: 0 })));
+    return { draftId, accountId: account.id, mode, inReplyToMessageId: sourcePk, ...f, ...(missing.length > 0 ? { missingAttachments: missing } : {}) };
   }
 
   private keyOf(messagePk: MessageId | null): string | null {
@@ -583,12 +667,16 @@ export class ComposeService implements DraftsApi {
   }
 
   /** Reopen a draft that was saved or whose send was undone. */
-  private reopen(draftId: string): ComposeDraft {
+  private async reopen(draftId: string): Promise<ComposeDraft> {
     const d = this.repo.draft(draftId);
     const content = parseContent(d?.content_json ?? null);
     if (!d || !content) {
       throw new AppException('NOT_FOUND', 'This draft is no longer available.');
     }
+    const { attachments, lost } = await this.filesOf(content.attachmentTokens);
+    const known = this.stillMissing(draftId, attachments);
+    const missing = [...known, ...lost.filter((l) => !known.some((k) => k.token === l.token))];
+    this.noteMissing(draftId, attachments, missing); // (a new window: it asks again)
     return {
       draftId,
       accountId: d.account_id,
@@ -599,7 +687,8 @@ export class ComposeService implements DraftsApi {
       html: content.html,
       inReplyToMessageId: d.source_message_pk,
       mode: d.mode as ComposeMode,
-      attachments: this.attachmentsFor(content.attachmentTokens),
+      attachments,
+      ...(missing.length > 0 ? { missingAttachments: missing.map(forWindow) } : {}),
       pausedSendAt: d.paused_send_at ?? null,
     };
   }
@@ -622,9 +711,22 @@ export class ComposeService implements DraftsApi {
     }
     const account = this.requireAccount(row.account_id);
     const src = await this.messages.get(row.id);
-    const attachments = await this.forwardAttachments(src);
+    const files = await this.forwardAttachments(src);
     const before = opened === undefined ? null : this.repo.draft(opened);
     if (before && parseContent(before.content_json)) return this.reopen(before.draft_id); // saved meanwhile
+    if (files.missing.length > 0) {
+      // Saving replaces the copy on the server, and that is the only one with the missing file. So this is a draft of its
+      // own, and the other one stays as it is.
+      return this.createDraft(
+        randomUUID(),
+        account,
+        'new',
+        { to: src.header.to, cc: src.header.cc, bcc: src.bcc, subject: src.header.subject, html: `<div>${textToHtml(quotableText(src))}</div>`, ...files },
+        null,
+        src.inReplyTo,
+        src.references,
+      );
+    }
     const draftId = before?.draft_id ?? randomUUID();
     const draft = this.createDraft(
       draftId,
@@ -636,7 +738,7 @@ export class ComposeService implements DraftsApi {
         bcc: src.bcc,
         subject: src.header.subject,
         html: `<div>${textToHtml(quotableText(src))}</div>`,
-        attachments,
+        attachments: files.attachments,
       },
       null,
       src.inReplyTo,
@@ -671,7 +773,7 @@ export class ComposeService implements DraftsApi {
 
   // ---------- validation & message building ----------
 
-  private validate(req: SendReq): { account: Account; attachments: DraftAttachment[] } {
+  private async validate(req: SendReq): Promise<{ account: Account; attachments: DraftAttachment[] }> {
     const account = this.requireAccount(req.accountId);
     if (!account.enabled) {
       throw new AppException('INVALID_INPUT', 'This account is turned off.');
@@ -682,11 +784,11 @@ export class ComposeService implements DraftsApi {
     if (bad) {
       throw new AppException('INVALID_INPUT', `"${bad.address}" is not a valid email address.`);
     }
-    const attachments = req.attachmentTokens.map((t) => {
-      const f = this.repo.file(t);
-      if (!f) throw new AppException('NOT_FOUND', 'An attachment is no longer available. Add it again.');
-      return { tokenId: t, filename: f.filename, size: f.size, contentType: f.content_type };
-    });
+    const { attachments, lost } = await this.filesOf(req.attachmentTokens);
+    if (lost.length > 0) {
+      const name = lost.find((l) => l.filename !== null)?.filename;
+      throw new AppException('NOT_FOUND', name ? `"${displayFileName(name)}" is no longer available. Remove it and add it again.` : 'An attachment is no longer available. Add it again.');
+    }
     if (attachments.reduce((n, a) => n + a.size, 0) > MAX_TOTAL_BYTES) {
       throw new AppException('INVALID_INPUT', 'The attachments are larger than 25 MB in total.');
     }
@@ -707,7 +809,11 @@ export class ComposeService implements DraftsApi {
     inReplyTo: string | null,
     references: string | null,
   ): Promise<Buffer> {
-    const files = req.attachmentTokens.map((t) => this.repo.file(t)!).filter(Boolean);
+    const files = req.attachmentTokens.map((t) => {
+      const f = this.repo.file(t);
+      if (!f) throw new AppException('NOT_FOUND', 'An attachment is no longer available. Add it again.');
+      return f;
+    });
     return buildRaw({
       from: this.fromAddress(account),
       to: req.to,
@@ -767,8 +873,9 @@ export class ComposeService implements DraftsApi {
       const row = this.localRow(prev);
       if (row) this.ctx.messages.replaceMessageId(row.id, messageId);
     }
-    // Missing files must not block autosave: skip tokens we no longer know.
+    // Missing files must not block autosave: skip tokens we no longer know. The next window says that they are missing.
     const known = req.attachmentTokens.filter((t) => this.repo.file(t));
+    const lost = req.attachmentTokens.filter((t) => !known.includes(t));
     const content: SendReq = {
       ...req,
       to: validOnly(req.to),
@@ -795,6 +902,12 @@ export class ComposeService implements DraftsApi {
       source_key: prev?.source_key ?? null,
     });
     this.repo.clearOrigin(req.draftId); // the user wants this text, wherever it came from
+    if (lost.length > 0) {
+      const note = this.repo.missing(req.draftId);
+      const fresh = lost.filter((t) => !note?.files.some((f) => f.token === t));
+      const files = fresh.map((token) => ({ filename: null, reason: 'gone' as const, have: 0, token }));
+      if (fresh.length > 0) this.repo.setMissing(req.draftId, { told: null, files: [...(note?.files ?? []), ...files] });
+    }
     if (folder) {
       const d = this.repo.draft(req.draftId)!;
       this.showLocal(d, content, account, folder, this.canUpload(account) ? 'saving' : 'queued');
@@ -1565,12 +1678,14 @@ export class ComposeService implements DraftsApi {
 
   /** Same checks for Send and Send later. Freezes From, signature, quote and attachments. */
   async buildForSchedule(req: SendReq): Promise<{ account: Account; raw: Buffer; meta: OutboxMeta }> {
-    const { account } = this.validate(req);
+    const { account, attachments } = await this.validate(req);
+    this.askMissing(req.draftId, attachments);
     const d = this.repo.draft(req.draftId);
     const messageId = this.newMessageId(d, account);
     const inReplyTo = d?.in_reply_to ?? null;
     const references = d?.references_h ?? null;
     const raw = await this.build(req, account, messageId, inReplyTo, references);
+    this.repo.setMissing(req.draftId, null); // the user has decided
     const meta: OutboxMeta = {
       req,
       mode: (d?.mode as ComposeMode) ?? 'new',

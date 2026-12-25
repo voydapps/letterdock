@@ -507,3 +507,12 @@ export const LEADING_URL_SQL = (() => {
     `substr(${s}, 1, instr(${s} || ' ', ' ') - 1) GLOB '*[a-z0-9].[a-z][a-z]*[/?#]*')`
   );
 })();
+
+/**
+ * A picture that the text of the mail shows (a logo): Forward leaves it out. Another file that the text only points at is
+ * a real attachment, and no window lists it: it goes along.
+ */
+export function isPictureInText(a: { inline: boolean; contentType: string; filename: string | null }): boolean {
+  if (!a.inline) return false;
+  return /^image\//i.test(a.contentType) || (/^application\/octet-stream$/i.test(a.contentType) && /\.(png|jpe?g|jfif|gif|webp|bmp|svg|tiff?)$/i.test(a.filename ?? ''));
+}

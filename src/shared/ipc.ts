@@ -1005,6 +1005,14 @@ export interface DraftAttachment {
   size: number;
   contentType: string;
 }
+/** A file that belongs to a message and is not attached to it (text: `missingFilesText` in shared/missingFiles.ts). */
+export interface MissingAttachment {
+  /** Null: not known. */
+  filename: string | null;
+  /** With `filename` null: all attachments of the message that is forwarded; their names could not be read. */
+  original?: boolean;
+  reason: 'gone' | 'tooLarge' | 'offline' | 'diskFull' | 'unreadable';
+}
 export interface ComposeDraft {
   draftId: string; // local session id (uuid)
   accountId: AccountId;
@@ -1016,6 +1024,12 @@ export interface ComposeDraft {
   inReplyToMessageId: MessageId | null;
   mode: ComposeMode;
   attachments: DraftAttachment[];
+  /**
+   * Files that should be here and could not be attached (Forward, or a saved draft that lost a file). Kept with the draft
+   * until it is sent or the user adds a file with that name. `compose.send` and `scheduled.create` are refused once
+   * (INVALID_INPUT, with the names in the message); the same order again goes out without them.
+   */
+  missingAttachments?: MissingAttachment[];
   /**
    * Set when this draft was a scheduled message that "Edit" (or "Cancel send" in the Outbox) turned
    * back into a draft: the time it was scheduled for. The compose window offers "Same time" with

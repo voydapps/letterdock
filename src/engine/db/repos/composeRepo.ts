@@ -1,5 +1,6 @@
 // Outbox, local draft state and picked compose files.
 import { basename, dirname } from 'node:path';
+import type { MissingAttachment } from '../../../shared/ipc';
 import type { Db } from '../connection';
 
 export interface OutboxRow {
@@ -90,8 +91,47 @@ function joinWords(words: Iterable<string>): string {
   return [...uids, ...marks].join(' ');
 }
 
+/** Files that a draft should have and does not have (see MissingAttachment). */
+export interface MissingFile extends MissingAttachment {
+  /** So many attached files had the same name then: one more, and the user has added it. */
+  have: number;
+  /** The file of a saved draft that is gone. */
+  token?: string;
+}
+export interface MissingNote {
+  /** When "Send" was refused because of them. */
+  told: number | null;
+  files: MissingFile[];
+}
+const MISSING_KEY = 'compose.missing';
+
 export class ComposeRepo {
   constructor(private readonly db: Db) {}
+
+  // ---------- files that are missing (one row in kv: hardly any draft has some) ----------
+  private missingNotes(): Record<string, MissingNote> {
+    const v = this.db.prepare('SELECT v FROM kv WHERE k = ?').pluck().get(MISSING_KEY) as string | undefined;
+    try {
+      return v ? (JSON.parse(v) as Record<string, MissingNote>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  missing(draftId: string): MissingNote | null {
+    return this.missingNotes()[draftId] ?? null;
+  }
+
+  /** The draft must have its row already: notes without one are dropped here. */
+  setMissing(draftId: string, note: MissingNote | null): void {
+    const all = this.missingNotes();
+    if (!note && !all[draftId]) return;
+    if (note) all[draftId] = note;
+    else delete all[draftId];
+    for (const id of Object.keys(all)) if (!this.draft(id)) delete all[id];
+    if (Object.keys(all).length === 0) this.db.prepare('DELETE FROM kv WHERE k = ?').run(MISSING_KEY);
+    else this.db.prepare('INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)').run(MISSING_KEY, JSON.stringify(all));
+  }
 
   // ---------- outbox ----------
   insertOutbox(r: {

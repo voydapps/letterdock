@@ -84,13 +84,13 @@ it('the list has the files of the mail in their order; nothing is downloaded for
   expect(files()).toEqual([]);
 });
 
-it('the mail is stored again while its file is open: its files get other numbers, and they are found by the mail', async () => {
+it('the mail is stored again while its file is open: its files keep their numbers', async () => {
   const f = await get(ids[0]!);
   h.engine.ctx.messages.evictBodies([messageId]);
   forget();
   const body = (await h.engine.handle('messages.get', { messageId })) as { attachments: { id: number }[] };
-  expect(body.attachments.map((a) => a.id)).not.toContain(ids[0]);
-  await expect(listFiles(engine, { attachmentId: ids[0]! })).rejects.toBeTruthy(); // by the old number: nothing
+  expect(body.attachments.map((a) => a.id)).toEqual(ids);
+  expect((await listFiles(engine, { attachmentId: ids[0]! })).files).toHaveLength(3);
   const list = await listFiles(engine, { attachmentId: ids[0]! }, messageId);
   expect(list).toMatchObject({ messageId, files: [{ filename: 'one.pdf', size: PDF.length }, { filename: 'notes.txt' }, { filename: 'two.png' }] });
   expect(list.files.map((x) => x.id)).toEqual(body.attachments.map((a) => a.id));

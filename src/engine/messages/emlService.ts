@@ -9,7 +9,7 @@ import { AppException } from '../../shared/errors';
 import { displayFileName } from '../../shared/fileName';
 import type { PreviewList } from '../../shared/internal';
 import type { EngineContext } from '../context';
-import { hasRemoteImages, makeSnippet } from './bodyUtils';
+import { hasRemoteImages, isPictureInText, makeSnippet } from './bodyUtils';
 import { fallbackText, htmlToLines } from './fallbackBody';
 import { MailReader, ParseFailure } from './mailReader';
 import { parseSource, type ParsedSource } from './parseSource';
@@ -227,7 +227,8 @@ export class EmlService {
       flagged: false,
       answered: false,
       draft: false,
-      hasAttachments: atts.some((a) => !a.info.inline),
+      // (A file that could not be read: its text tells that there are some. Forward then says so.)
+      hasAttachments: atts.some((a) => !a.info.inline) || (incomplete && atts.length === 0 && /^content-disposition:[ \t]*attachment/im.test(raw.toString('latin1'))),
       size: raw.length,
       bodyCached: true,
     };
@@ -328,7 +329,7 @@ export class EmlService {
     const files =
       mode === 'forward'
         ? e.attachments
-            .filter((a) => !a.info.inline)
+            .filter((a) => !isPictureInText(a.info))
             .map((a) => ({
               filename: a.info.filename ?? `attachment-${a.info.id}`,
               contentType: a.info.contentType,

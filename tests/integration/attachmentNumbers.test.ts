@@ -1,7 +1,7 @@
-// SQLite gives the number of a deleted row to the next one. An attachment loses its row when its mail is moved out of the
-// download space, deleted or stored again; whoever still has the number (a window, a download that is running) must never
-// get or change the file of ANOTHER mail. Real engine, fake server.
-import { readFileSync } from 'node:fs';
+// The number of an attachment: a window that is open can use it as long as the mail has that file, also when the mail lost its
+// download or was stored again. Whoever has the number of a file that is gone (a window, a download that is running) must never
+// get or change ANOTHER file: SQLite would give the number of a deleted row to the next one. Real engine, fake server.
+import { readFileSync, writeFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { PreparedAttachment } from '../../src/shared/internal';
 import { createHarness, waitFor, type Harness } from '../fakes/engineHarness';
@@ -40,13 +40,73 @@ const ofWhom = (f: PreparedAttachment) => /of (\w+)/.exec(readFileSync(f.path, '
 /** What the cleaning of the download space does with the mail that was not opened for the longest time. */
 const evict = (messageId: number) => h.engine.ctx.messages.evictBodies([messageId]);
 
-it('a window still has the number of a mail that lost its download: it does not get the file of the next mail', async () => {
+/** What the mail has now. */
+const parts = (messageId: number) => h.engine.ctx.messages.attachments(messageId).map((a) => [a.id, a.filename] as [number, string]);
+const P = (partId: string, filename: string, size = 5) => ({ partId, filename, contentType: 'application/pdf', size, contentId: null, inline: false });
+const store = (messageId: number, attachments: ReturnType<typeof P>[]) =>
+  h.engine.ctx.messages.saveBody(messageId, { text: 'x', html: null, snippet: 'x', ftsBodyText: 'x', incomplete: false, attachments } as never, Date.now());
+
+it('a window is open and its mail loses its download: the file is still found, and it is the right one', async () => {
   const old = await open(anna);
   evict(anna);
   const next = await open(ben);
-  const got = await file(old).then(ofWhom, (e: { appError?: { code: string } }) => e.appError?.code);
-  expect(got).toBe('NOT_FOUND');
+  expect(ofWhom(await file(old))).toBe('Anna');
   expect(ofWhom(await file(next))).toBe('Ben');
+  // Its text is not on this PC, so the cleaning of the download space would never find this file: it is not noted.
+  expect(h.engine.ctx.messages.attachmentRow(old)!.cached_path).toBeNull();
+});
+
+it('stored again: preview, open, save and forward work with the number that the window has', async () => {
+  const old = await open(anna);
+  evict(anna);
+  expect(await open(anna)).toBe(old);
+  expect(ofWhom(await file(old))).toBe('Anna'); // "Open" and "Save as"
+  expect(await h.engine.handle('preview.list', { attachmentId: old })).toMatchObject({ messageId: anna, files: [{ id: old, filename: 'report.pdf' }] });
+  expect(ofWhom((await h.engine.handle('preview.prepare', { attachmentId: old, hold: 'h1' })) as PreparedAttachment)).toBe('Anna');
+  await h.engine.handle('attachments.release', { hold: 'h1' });
+  const d = (await h.engine.handle('compose.prepare', { mode: 'forward', sourceMessageId: anna })) as { attachments: { filename: string }[]; missingAttachments?: unknown };
+  expect([d.attachments.map((a) => a.filename), d.missingAttachments]).toEqual([['report.pdf'], undefined]);
+});
+
+it('the parts are others now: the same part keeps its number, a new one gets a new number, and a number is never given again', async () => {
+  store(ben, [P('0', 'a.pdf'), P('1', 'b.pdf'), P('2', 'c.pdf')]);
+  const [a, b, c] = parts(ben).map(([id]) => id) as [number, number, number];
+  store(ben, [P('0', 'new.pdf'), P('1', 'b.pdf'), P('2', 'c.pdf', 6)]);
+  const now = parts(ben);
+  expect(now.map(([, name]) => name)).toEqual(['new.pdf', 'b.pdf', 'c.pdf']); // in the order of the mail
+  expect(now[1]![0]).toBe(b);
+  expect(Math.min(now[0]![0], now[2]![0])).toBeGreaterThan(c);
+  await expect(file(a)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+  store(ben, []);
+  store(ben, [P('0', 'a.pdf')]);
+  expect(parts(ben)[0]![0]).toBeGreaterThan(now[2]![0]);
+});
+
+it('a draft gets another text on the server: the numbers of its old files are gone', async () => {
+  const old = await open(anna);
+  const row = h.engine.ctx.messages.row(anna)!;
+  h.engine.ctx.messages.replaceHeader(anna, { uid: row.uid, messageId: row.message_id, inReplyTo: null, references: null, subject: 'other', from: null, to: [], cc: [], bcc: [], replyTo: [], dateMs: 1, internalMs: 1, size: 1, modseq: null, hasAttachments: true } as never);
+  await expect(file(old)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+});
+
+it('the row and the mail do not fit: never the file of another part', async () => {
+  const old = await open(anna);
+  h.engine.ctx.db.prepare("UPDATE attachment SET filename = 'other.pdf', size = 7 WHERE id = ?").run(old);
+  await expect(file(old)).rejects.toMatchObject({ appError: { code: 'NOT_FOUND' } });
+});
+
+it('stored again: a file that is on this PC stays, unless it is not what the mail has', async () => {
+  const old = await open(anna);
+  const { path } = await file(old);
+  const again = async () => {
+    h.engine.ctx.db.prepare("UPDATE message SET body_state = 'none' WHERE id = ?").run(anna);
+    expect(await open(anna)).toBe(old);
+    return h.engine.ctx.messages.attachmentRow(old)!.cached_path;
+  };
+  expect(await again()).toBe(path);
+  writeFileSync(path, Buffer.alloc(data('Anna').length, 'z')); // the same size
+  expect(await again()).toBeNull();
+  expect(ofWhom(await file(old))).toBe('Anna');
 });
 
 it('a download ends after its row is gone: the next mail keeps its own file', async () => {

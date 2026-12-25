@@ -27,14 +27,14 @@ import { clearCommandFailure, jobStartOf, takeCommandFailure, type JobStart, typ
 import { mapNetworkError } from '../imap/errors';
 import { forgetRowsChecked } from '../imap/rowCheck';
 import { MAX_PREFETCH_BYTES, type PrefetchResult } from './prefetch';
-import { rowToHeader, type MessageRow } from '../db/repos/messageRepo';
+import { rowToHeader, type AttachmentRow, type MessageRow } from '../db/repos/messageRepo';
 import { attachmentDir, usingFiles } from './attachmentFiles';
 import { ftsText, hasRemoteImages, makeSnippet, safeFileName } from './bodyUtils';
 import { authClearlyFailed, authServerTrusted, evaluateAuth, readListHeaders, type ListHeaders } from '../../shared/listUnsubscribe';
 import { headerPart } from './unsubscribeService';
 import { fallbackText, htmlToLines } from './fallbackBody';
 import { MailReader, ParseFailure, WORKER_MIN_BYTES } from './mailReader';
-import type { ParsedSource } from './parseSource';
+import type { ParsedAttachment, ParsedSource } from './parseSource';
 import { displayFileName } from '../../shared/fileName';
 import { markFromInternet } from '../../shared/zoneMark';
 
@@ -45,6 +45,29 @@ const MAX_CID_BYTES = 2 * 1024 * 1024;
 
 /** Attachment files on disk carry the Windows "from the internet" mark, also when an old cached file is used again. */
 const markCached = (path: string) => markFromInternet(path, (p, text) => writeFile(p, text), process.platform === 'win32');
+
+/** Does this file have exactly these bytes? */
+async function isSameFile(path: string, content: Uint8Array): Promise<boolean> {
+  try {
+    return (await stat(path)).size === content.byteLength && (await readFile(path)).equals(content);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The part that a row stands for. Its place alone is not enough: when the parts are others now, that would be another file.
+ * (A new version of the parser may write a name or count a size in another way, so one of the two is enough at its place.)
+ */
+function partOf(parts: ParsedAttachment[], row: AttachmentRow): ParsedAttachment | undefined {
+  const sameName = (p: ParsedAttachment) => p.filename === row.filename;
+  const sameSize = (p: ParsedAttachment) => row.size === null || p.size === row.size;
+  const there = parts[Number(row.part_id)];
+  if (there && sameName(there) && sameSize(there)) return there;
+  const moved = parts.filter((p) => p.filename !== null && sameName(p) && p.size === row.size);
+  if (moved.length === 1) return moved[0];
+  return there && ((there.filename !== null && sameName(there)) || there.size === row.size) ? there : undefined;
+}
 
 /** A body download that is running (opened by the user, or by the background download). */
 interface Fetching {
@@ -585,6 +608,8 @@ export class MessageService {
     }[] = [];
     let diskFull = false;
     let index = 0;
+    // Stored again: a file that is here already stays.
+    const before = new Map(this.ctx.messages.attachmentRows(row.id).map((r) => [r.part_id, r]));
     for (const a of parsed?.attachments ?? []) {
       const cid = a.cid;
       const inline = !!cid && !!html && html.includes(`cid:${cid}`);
@@ -600,6 +625,11 @@ export class MessageService {
           diskFull = true;
           await rm(cachedPath, { force: true }).catch(() => undefined);
           cachedPath = null;
+        }
+      } else {
+        const was = before.get(String(index));
+        if (was?.filename === a.filename && was.cached_path && dirname(was.cached_path) === attDir && (await isSameFile(was.cached_path, a.content))) {
+          cachedPath = was.cached_path;
         }
       }
       atts.push({
@@ -769,7 +799,7 @@ export class MessageService {
   }
 
   private async fileOf(
-    att: NonNullable<ReturnType<EngineContext['messages']['attachmentRow']>>,
+    att: AttachmentRow,
     row: MessageRow,
     ctl?: PreviewFetch,
   ): Promise<PreparedAttachment> {
@@ -802,7 +832,7 @@ export class MessageService {
         details: e.message,
       });
     });
-    const found = parsed.attachments[Number(att.part_id)];
+    const found = partOf(parsed.attachments, att);
     if (!found) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);

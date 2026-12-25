@@ -14,13 +14,15 @@ const DEAD_PROXY = 'http://127.0.0.1:1';
 const PARTITION = 'letterdock-view'; // no "persist:" = in memory only
 
 /**
- * Tested with every kind of file in docs: no violation. No WebAssembly, no inline script or style, nothing from outside.
+ * Tested with every kind of file in docs: no violation. No inline script or style, nothing from outside.
+ *  - WebAssembly may run ('wasm-unsafe-eval'), in this page only: scans in JPEG 2000 take ten times as long without it.
+ *    It allows no `eval`.
  *  - `sandbox` without `allow-modals`: `window.print()` does nothing. (It opened the print dialog of Windows, and main
  *    stood still until then.) `allow-forms` is for the password.
  */
 export const PREVIEW_CSP = [
   "default-src 'none'",
-  "script-src 'self'",
+  "script-src 'self' 'wasm-unsafe-eval'",
   "worker-src 'self'",
   "style-src 'self'",
   "img-src 'self' blob: data:",
@@ -43,6 +45,7 @@ const MIME: Readonly<Record<string, string>> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.wasm': 'application/wasm',
 };
 
 /** The file of a view: sent one time, and only for its token. */

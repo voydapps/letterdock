@@ -118,7 +118,8 @@ describe('what a view may load', () => {
   });
   it('the content policy stays as it was tested', () => {
     expect(PREVIEW_CSP).toContain("default-src 'none'");
-    expect(PREVIEW_CSP).not.toMatch(/unsafe|\*|https?:/);
+    expect(PREVIEW_CSP.replace(" 'wasm-unsafe-eval'", '')).not.toMatch(/unsafe|\*|https?:/); // (WebAssembly, and only in scripts of our own)
+    expect(PREVIEW_CSP).toMatch(/script-src 'self' 'wasm-unsafe-eval';/);
     // window.print() needs `allow-modals`.
     expect(PREVIEW_CSP.split('; ').find((p) => p.startsWith('sandbox'))).toBe('sandbox allow-scripts allow-same-origin allow-forms');
     expect(PERMISSIONS_POLICY).toMatch(/^picture-in-picture=\(\), fullscreen=\(\), clipboard-read=\(\), clipboard-write=\(\)/);

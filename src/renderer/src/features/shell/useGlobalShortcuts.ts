@@ -12,6 +12,7 @@ import { printOpenMessage } from '../../lib/print';
 import { toast } from '../../store/toasts';
 import { useMenu } from '../../components/ui';
 import { syncAll } from './TitleBar';
+import { isPreviewOpen } from '../../store/preview';
 import { toggleSidebar } from '../sidebar/SidebarToggle';
 
 /** Keys that act on messages only when focus is in the list or reading pane (or nowhere). */
@@ -63,7 +64,8 @@ export function useGlobalShortcuts(): void {
     // The held key started on ticked or several rows (or none): its repeats must not go on to other mail.
     let bulkPress = false;
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      // With a preview open main takes the keys (3.17.7); only the ones it gives back (PreviewHost) may act.
+      if (e.defaultPrevented || e.isComposing || (isPreviewOpen() && e.isTrusted)) return;
       if (['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key)) return; // a modifier alone is not a key press
       const preset = activePreset();
       const previousKey = prev && Date.now() - prev.at < SEQUENCE_MS ? prev.key : null;

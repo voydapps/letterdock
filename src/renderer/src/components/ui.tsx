@@ -827,7 +827,7 @@ function ToastView({ id }: { id: number }) {
   if (!t) return null;
   return (
     <div
-      className={`toast ${t.tone}`}
+      className={`toast plain ${t.tone}`}
       role={t.tone === 'danger' ? 'alert' : 'status'}
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}

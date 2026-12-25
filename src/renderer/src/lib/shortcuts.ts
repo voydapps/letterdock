@@ -54,11 +54,22 @@ export type ShortcutId =
   | 'sendLater'
   | 'quickReplies'
   | 'insertLink'
+  | 'pvClose'
+  | 'pvStep'
+  | 'pvZoom'
+  | 'pvReset'
+  | 'pvRotate'
+  | 'pvSearch'
+  | 'pvFind'
+  | 'pvPage'
+  | 'pvCopy'
+  | 'pvSave'
+  | 'pvPart'
   | 'back';
 
 export interface Shortcut {
   id: ShortcutId;
-  group: 'Global' | 'Message list and reading' | 'Writing a message';
+  group: 'Global' | 'Message list and reading' | 'Writing a message' | 'Attachment preview';
   label: string;
   /** Display text. Alternatives are separated by " / ". */
   keys: string;
@@ -390,6 +401,18 @@ export const SHORTCUTS: Shortcut[] = [
     match: [],
     external: true,
   },
+  // Only shown in the table: main takes these keys while a preview is open (main/preview/keys.ts).
+  { id: 'pvClose', group: 'Attachment preview', label: 'Close the preview', keys: 'Esc / Ctrl+W / Alt+Left', match: [], external: true },
+  { id: 'pvStep', group: 'Attachment preview', label: 'Previous or next file', keys: 'Ctrl+Left / Ctrl+Right', match: [], external: true },
+  { id: 'pvZoom', group: 'Attachment preview', label: 'Zoom the file in or out', keys: 'Ctrl+Plus / Ctrl+-', match: [], external: true },
+  { id: 'pvReset', group: 'Attachment preview', label: 'Zoom back to how it opened', keys: 'Ctrl+0', match: [], external: true },
+  { id: 'pvRotate', group: 'Attachment preview', label: 'Rotate right or left', keys: 'R / Shift+R', match: [], external: true },
+  { id: 'pvSearch', group: 'Attachment preview', label: 'Search in a PDF', keys: 'Ctrl+F / F4', match: [], external: true },
+  { id: 'pvFind', group: 'Attachment preview', label: 'Next or previous match', keys: 'F3 / Shift+F3', match: [], external: true },
+  { id: 'pvPage', group: 'Attachment preview', label: 'Go to a page', keys: 'Ctrl+G', match: [], external: true },
+  { id: 'pvCopy', group: 'Attachment preview', label: 'Copy, or select the text of the page', keys: 'Ctrl+C / Ctrl+A', match: [], external: true },
+  { id: 'pvSave', group: 'Attachment preview', label: 'Save the file', keys: 'Ctrl+S', match: [], external: true },
+  { id: 'pvPart', group: 'Attachment preview', label: 'Move between the bar, the tools and the file', keys: 'F6 / Shift+F6 / Tab', match: [], external: true },
 ];
 
 /** The shortcuts of one style, with the extra Gmail keys merged into `keys` and `match`. */

@@ -24,6 +24,7 @@ import { Notices } from './features/shell/Notices';
 import { StatusBar, useStatusBarVisible } from './features/shell/StatusBar';
 import { useAppEvents, useLayoutModeEffect, useThemeEffect } from './lib/hooks';
 import { loadErrorNotice } from './lib/loadError';
+import { PreviewHost } from './features/preview/PreviewHost';
 
 export function App() {
   useThemeEffect();
@@ -80,8 +81,10 @@ export function App() {
       <TitleBar />
       <UpdateBanner />
       <Notices />
-      {body}
-      <UndoDock />
+      <PreviewHost>
+        {body}
+        <UndoDock />
+      </PreviewHost>
       {statusBar ? <StatusBar /> : null}
       {addAccount ? <AddAccountDialog request={addAccount} /> : null}
       <FolderDialogHost />

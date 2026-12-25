@@ -257,7 +257,7 @@ function KeyChips({ keys }: { keys: string }) {
 export function ShortcutTable() {
   const preset = useApp((s) => (s.settings?.shortcutPreset === 'gmail' ? 'gmail' : 'outlook'));
   const shortcuts = shortcutsFor(preset);
-  const groups = ['Global', 'Message list and reading', 'Writing a message'] as const;
+  const groups = ['Global', 'Message list and reading', 'Writing a message', 'Attachment preview'] as const;
   return (
     <table className="keys">
       <caption className="sr-only">Keyboard shortcuts</caption>

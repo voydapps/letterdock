@@ -19,6 +19,8 @@ import { matchShortcut, isTypingTarget } from '../../lib/shortcuts';
 import { activePreset } from '../../store/app';
 import { useUi } from '../../store/ui';
 import { AppLogo } from '../../components/AppLogo';
+import { PreviewHost } from '../preview/PreviewHost';
+import { isPreviewOpen } from '../../store/preview';
 
 const UNDO_PANEL_MS = 6000;
 
@@ -180,7 +182,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
   // Keys (DESIGN-SPEC 3.9). Esc first closes an open menu or dialog, else the window.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing || messageId === null) return;
+      if (e.defaultPrevented || e.isComposing || messageId === null || (isPreviewOpen() && e.isTrusted)) return;
       const sc = matchShortcut(e, activePreset());
       if (!sc) return;
       if (document.querySelector('.modal') || useMenu.getState().menu) return;
@@ -287,9 +289,11 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
         <AppLogo />
         <b>{subject ?? 'Message'}</b>
       </header>
-      <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>
-        {content}
-      </main>
+      <PreviewHost>
+        <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>
+          {content}
+        </main>
+      </PreviewHost>
       <MailDialogsHost />
       <MenuHost />
       <ContactPopoverHost />

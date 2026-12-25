@@ -5,6 +5,7 @@ import { IconButton, ToastHost } from '../../components/ui';
 import { useBulk } from '../../lib/bulk';
 import { OfferCard, useOfferOpen } from '../senders/OfferCard';
 import { useUi } from '../../store/ui';
+import { usePreview } from '../../store/preview';
 import { countMessages, registerUndoHost, summarize, undoShown, useUndo } from '../../store/undo';
 
 /** How long the toast stays after the last action. */
@@ -136,7 +137,9 @@ function UndoAnnouncer() {
 
 /** The main window's toasts. Wide and medium: the undo toast sits at the bottom of the stack. */
 export function ToastStack() {
-  const narrow = useUi((s) => s.mode === 'narrow');
+  // With a preview open every toast is here, in the strip under it: the narrow window's dock lies behind the layer.
+  const preview = usePreview((s) => s.state !== null);
+  const narrow = useUi((s) => s.mode === 'narrow') && !preview;
   const ref = useRef<HTMLDivElement>(null);
   const open = useUndoToastOpen();
 
@@ -195,7 +198,8 @@ export function ToastStack() {
 
 /** Narrow window: the strip between the content and the status bar. */
 export function UndoDock() {
-  const narrow = useUi((s) => s.mode === 'narrow');
+  const preview = usePreview((s) => s.state !== null);
+  const narrow = useUi((s) => s.mode === 'narrow') && !preview;
   const open = useUndoToastOpen();
   if (!narrow || !open) return null;
   return (

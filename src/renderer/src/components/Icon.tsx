@@ -89,6 +89,8 @@ const P = {
   pin: '<path d="M9 4h6l-1 5 3 3v1.500H7V12l3-3z"/><path d="M12 13.500V20"/>',
   /** Shield: tracking was blocked. */
   shield: '<path d="M12 3 4.500 6v5.500c0 4.500 3.100 7.800 7.500 9.500 4.400-1.700 7.500-5 7.500-9.500V6z"/>',
+  /** The attachment preview (DESIGN-SPEC 3.17). */
+  'open-ext': '<path d="M13 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7"/><path d="M15 4h5v5M20 4l-9 9"/>',
   /** Speech bubble with lines: quick replies. */
   'msg-text': '<path d="M4 5h16v11H9l-5 4z"/><path d="M8 9h8M8 12.500h5"/>',
   /** Magnifier with a keyboard key look: the command box. */

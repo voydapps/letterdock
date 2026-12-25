@@ -20,6 +20,8 @@ import { matchShortcut, isTypingTarget } from '../../lib/shortcuts';
 import { toastError } from '../../store/toasts';
 import { AppLogo } from '../../components/AppLogo';
 import { MiddleEllipsis } from '../../components/MiddleEllipsis';
+import { PreviewHost } from '../preview/PreviewHost';
+import { isPreviewOpen } from '../../store/preview';
 
 type Load = { status: 'loading' } | { status: 'error'; error: AppError } | { status: 'ready'; message: EmlMessage };
 
@@ -133,7 +135,7 @@ export function EmlViewerApp({ token }: { token: string | null }) {
   useEffect(() => {
     if (token === null) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || (isPreviewOpen() && e.isTrusted)) return;
       const sc = matchShortcut(e, activePreset());
       if (!sc) return;
       if (document.querySelector('.modal') || useMenu.getState().menu) return;
@@ -209,9 +211,11 @@ export function EmlViewerApp({ token }: { token: string | null }) {
         <AppLogo />
         <b>{subject ?? 'Message'}</b>
       </header>
-      <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>
-        {content}
-      </main>
+      <PreviewHost>
+        <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>
+          {content}
+        </main>
+      </PreviewHost>
       <MenuHost />
       <ContactPopoverHost />
       <ToastHost />

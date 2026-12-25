@@ -21,6 +21,7 @@ import { Toolbar } from './Toolbar';
 import { HeaderBlock } from './HeaderBlock';
 import { BodyView } from './BodyView';
 import { Attachments } from './Attachments';
+import { senderName } from '../../lib/format';
 
 type BodyState =
   | { status: 'loading' }
@@ -341,7 +342,7 @@ export function MessageView({
               trackerNote={!outgoing}
             />
           )}
-          {body ? <Attachments list={body.attachments.filter((a) => !a.inline)} /> : null}
+          {body ? <Attachments list={body.attachments.filter((a) => !a.inline)} sender={file || !header.from ? null : senderName(header.from)} /> : null}
         </div>
       </div>
       {showSource ? <SourceDialog id={header.id} onClose={() => setShowSource(false)} /> : null}
@@ -383,7 +384,7 @@ export function SourceDialog({ id, onClose }: { id: number; onClose: () => void 
  * A loaded message body with its own state for images and dark-mode colors, and its attachments.
  * Used by the cards of a conversation and by the read-only view of a scheduled message.
  */
-export function BodyPanel({ body, senderAddress, attachments, trackerNote = true, colorRef }: { body: MessageBody; senderAddress: string | null; attachments?: React.ReactNode; trackerNote?: boolean; colorRef?: React.RefObject<ColorToggle | null> }) {
+export function BodyPanel({ body, senderAddress, sender = null, attachments, trackerNote = true, colorRef }: { body: MessageBody; senderAddress: string | null; sender?: string | null; attachments?: React.ReactNode; trackerNote?: boolean; colorRef?: React.RefObject<ColorToggle | null> }) {
   const remoteImages = useApp((s) => s.settings?.remoteImages ?? 'block');
   const [imagesLoaded, setImagesLoaded] = useState(false);
   const [bannerDismissed, setBannerDismissed] = useState(false);
@@ -424,7 +425,7 @@ export function BodyPanel({ body, senderAddress, attachments, trackerNote = true
         toggleLabel={toggleColors?.button ? { label: toggleColors.label, icon: toggleColors.icon } : null}
         trackerNote={trackerNote}
       />
-      {attachments ?? <Attachments list={body.attachments.filter((a) => !a.inline)} />}
+      {attachments ?? <Attachments list={body.attachments.filter((a) => !a.inline)} sender={sender} />}
     </>
   );
 }
@@ -479,7 +480,7 @@ export function CardBody({ header, held = false, colorRef }: { header: MessageHe
       </div>
     );
   const role = roleOf(header);
-  return <BodyPanel colorRef={colorRef} body={state.body} senderAddress={header.from?.address ?? null} trackerNote={role !== 'sent' && role !== 'drafts' && !header.draft} />;
+  return <BodyPanel colorRef={colorRef} body={state.body} senderAddress={header.from?.address ?? null} sender={header.from ? senderName(header.from) : null} trackerNote={role !== 'sent' && role !== 'drafts' && !header.draft} />;
 }
 
 export { cleanUpEntry } from './Toolbar';

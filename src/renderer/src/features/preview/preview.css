@@ -1,0 +1,228 @@
+/* The attachment preview (DESIGN-SPEC 3.17). Loaded with the layer, on the first use. */
+.pv-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 70;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  animation: pv-in 167ms var(--ease);
+}
+.pv-layer.pv-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 100ms var(--ease);
+}
+@keyframes pv-in {
+  from {
+    opacity: 0;
+  }
+}
+.pv-barbox {
+  flex: none;
+  container: pv-bar / inline-size;
+}
+.pv-bar {
+  height: 48px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+}
+.pv-bar .btn,
+.pv-bar .ibtn {
+  flex: none;
+}
+.pv-bar .ibtn:disabled {
+  color: var(--tdis);
+}
+.pv-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  flex: none;
+}
+.pv-name {
+  flex: 1;
+  min-width: 0;
+  line-height: 18px;
+}
+.pv-file {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.pv-meta {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--t2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pv-gone {
+  color: var(--warn);
+}
+.pv-gone svg.i {
+  width: 12px;
+  height: 12px;
+  vertical-align: -2px;
+}
+.pv-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  margin-right: 8px;
+}
+.pv-count {
+  font-size: 12px;
+  color: var(--t2);
+  white-space: nowrap;
+}
+/* The widths of 3.17.2, less the 24px of padding. */
+@container pv-bar (max-width: 759px) {
+  .pv-bar .pv-openwith {
+    width: 32px;
+    padding: 0;
+  }
+  .pv-openwith span {
+    display: none;
+  }
+}
+@container pv-bar (max-width: 559px) {
+  .pv-bar .pv-save {
+    width: 32px;
+    padding: 0;
+  }
+  .pv-save span,
+  .pv-count {
+    display: none;
+  }
+  .pv-nav {
+    margin-right: 0;
+  }
+}
+.pv-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+}
+.pv-body.pv-has-view,
+.pv-strip {
+  background: var(--bg-app);
+}
+.pv-strip {
+  flex: none;
+}
+.pv-state {
+  margin: auto;
+  width: 100%;
+  max-width: 420px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.pv-state > svg.i {
+  color: var(--t3);
+}
+.pv-state > svg.i.pv-bad {
+  color: var(--danger);
+}
+.pv-state h2 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+}
+.pv-state p {
+  color: var(--t2);
+}
+.pv-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.pv-progress {
+  width: 240px;
+  max-width: 100%;
+  height: 4px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--border);
+  overflow: hidden;
+}
+.pv-progress i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.pv-progress.pv-unknown i {
+  width: 40%;
+  animation: pv-move 1.2s linear infinite;
+}
+@keyframes pv-move {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
+/* Toasts while a preview is open (3.17.4): centred in the free strip, only the newest one. The others stay in the page,
+   so their time runs on. A plain toast is newer than what the undo stack holds. */
+html[data-preview] .toasts,
+html[data-preview] .toasts.corner {
+  left: 50%;
+  right: auto;
+  bottom: 8px;
+  transform: translateX(-50%);
+  align-items: center;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 32px));
+}
+html[data-preview] .app.has-sbar .toasts,
+html[data-preview] .app.has-sbar .toasts.corner {
+  bottom: 34px;
+}
+html[data-preview] .toasts > .toast.plain:has(~ .plain),
+html[data-preview] .toasts:has(> .plain) > :not(.plain),
+html[data-preview] .toasts > :not(.plain):has(~ *) {
+  display: none;
+}
+html[data-preview] .toasts > .toast {
+  width: auto;
+  align-self: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-layer,
+  .pv-progress.pv-unknown i {
+    animation: none;
+  }
+  .pv-layer.pv-leaving {
+    display: none;
+  }
+}
+@media (forced-colors: active) {
+  .pv-bar {
+    border-bottom-color: CanvasText;
+  }
+  .pv-sep {
+    background: CanvasText;
+  }
+  .pv-progress {
+    forced-color-adjust: none;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+  .pv-progress i {
+    background: Highlight;
+  }
+}

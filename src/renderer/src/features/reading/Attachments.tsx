@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { AttachmentInfo, MessageBody } from '../../../../shared/ipc';
 import { displayFileName, fileRisk } from '../../../../shared/fileName';
 import { windowsExtension } from '../../../../shared/attachmentTypes';
+import { canPreview, previewKind } from '../../../../shared/previewTypes';
 import { Icon } from '../../components/Icon';
 import { MiddleEllipsis } from '../../components/MiddleEllipsis';
 import { Banner, Button, IconButton, openMenuAt, useMenu } from '../../components/ui';
@@ -10,10 +11,12 @@ import { call } from '../../lib/api';
 import { fileKind, fileSize } from '../../lib/format';
 import { reportActionError, toast, toastError } from '../../store/toasts';
 import { copyText } from '../../lib/clipboard';
+import { openPreview } from '../../store/preview';
 import { SourceDialog } from './ReadingPane';
 
 // ---------- attachments ----------
-export function Attachments({ list }: { list: AttachmentInfo[] }) {
+/** `sender`: the name for the bar of the preview; none in a .eml window. */
+export function Attachments({ list, sender = null }: { list: AttachmentInfo[]; sender?: string | null }) {
   const file = useFileMode();
   if (list.length === 0) return null;
   const saveAll = async () => {
@@ -46,14 +49,14 @@ export function Attachments({ list }: { list: AttachmentInfo[] }) {
       </h4>
       <div className="achips">
         {list.map((a) => (
-          <AttachmentChip key={a.id} a={a} />
+          <AttachmentChip key={a.id} a={a} sender={sender} />
         ))}
       </div>
     </div>
   );
 }
 
-function AttachmentChip({ a }: { a: AttachmentInfo }) {
+function AttachmentChip({ a, sender }: { a: AttachmentInfo; sender: string | null }) {
   const file = useFileMode();
   const [busy, setBusy] = useState(false);
   const name = displayFileName(a.filename ?? '') || 'attachment';
@@ -81,15 +84,23 @@ function AttachmentChip({ a }: { a: AttachmentInfo }) {
       setBusy(false);
     }
   };
+  // A picture or a PDF is shown inside Letterdock (3.17.5); main decides again from the real file.
+  const shows = canPreview(a.filename);
+  const show = () => openPreview(a, { sender, token: file?.token ?? null });
   // A file message never runs its attachments: Save only (DESIGN-SPEC 3.14.5).
   const items = () => [
-    ...(file ? [] : [{ label: 'Open', onSelect: () => void open() }]),
-    { label: 'Save as...', onSelect: () => void save() },
+    ...(shows ? [{ label: 'Show', icon: 'eye' as const, onSelect: show }] : []),
+    ...(file ? [] : [{ label: shows ? 'Open in another program' : 'Open', ...(shows ? { icon: 'open-ext' as const } : {}), onSelect: () => void open() }]),
+    { label: 'Save as...', ...(shows ? { icon: 'save' as const } : {}), onSelect: () => void save() },
     {
       label: 'Copy file name',
+      ...(shows ? { icon: 'copy' as const } : {}),
       onSelect: () => void copyText(name).then((ok) => (ok ? toast('File name copied.') : toastError('Could not copy.'))),
     },
   ];
+  const label = shows
+    ? `Show ${name}, ${previewKind(a.filename) === 'picture' ? 'picture' : 'PDF'}, ${fileSize(a.size)}`
+    : `${file ? 'Save' : 'Open'} ${name}, ${fileSize(a.size)}${risky ? ', this type of file can harm your PC' : ''}`;
   return (
     <div
       className="achip"
@@ -100,15 +111,18 @@ function AttachmentChip({ a }: { a: AttachmentInfo }) {
     >
       <button
         type="button"
-        style={{ display: 'flex', alignItems: 'center', gap: 10, flex: 1, minWidth: 0, textAlign: 'left', height: '100%' }}
-        onClick={() => void (file ? save() : open())}
-        aria-label={`${file ? 'Save' : 'Open'} ${name}, ${fileSize(a.size)}${risky ? ', this type of file can harm your PC' : ''}`}
+        className={`achip-main ${shows ? 'shows' : ''}`}
+        data-att={a.id}
+        title={shows ? `Show ${name} here` : undefined}
+        onClick={() => (shows ? show() : void (file ? save() : open()))}
+        aria-label={label}
       >
         <span className={`ft ${risky ? 'risk' : kind.cls}`}>
           {busy ? <i className="spin" /> : risky ? <Icon name="warn" /> : kind.label}
+          {shows ? <Icon name="eye" className="peek" /> : null}
         </span>
         <span className="tx">
-          <div className="n" title={name}><MiddleEllipsis text={name} tail={Math.min(12, windowsExtension(name).length + 4)} /></div>
+          <div className="n" title={shows ? undefined : name}><MiddleEllipsis text={name} tail={Math.min(12, windowsExtension(name).length + 4)} /></div>
           <div className="z">{fileSize(a.size)}</div>
         </span>
       </button>

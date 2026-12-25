@@ -1,34 +1,231 @@
-/* The page that shows an attachment: only what it needs to work. The look (DESIGN-SPEC 3.17.3) is the frontend part. */
+/* The page that shows an attachment (DESIGN-SPEC 3.17.3). The colours are those of the app (styles/app.css). */
 :root {
   color-scheme: light;
-  --bg: #f3f3f3;
-  --text: #1a1a1a;
+  --bg-app: #f3f3f3;
+  --bg-surface: #ffffff;
+  --bg-elev: #ffffff;
+  --hover: rgba(0, 0, 0, 0.045);
+  --pressed: rgba(0, 0, 0, 0.07);
+  --sel: #e5f0fa;
+  --border: #e5e5e5;
+  --ctrl: #8a8a8a;
+  --t1: #1a1a1a;
+  --t2: #5c5c5c;
+  --t3: #6b6b6b;
+  --accent: #0f6cbd;
+  --accent-h: #115ea3;
+  --on-accent: #ffffff;
+  --danger: #c42b1c;
+  --e2: 0 4px 12px rgba(0, 0, 0, 0.14);
+  --ring-o: #0f6cbd;
+  --ring-i: #ffffff;
   --check-1: #ffffff;
   --check-2: #e6e6e6;
   font:
-    12px 'Segoe UI Variable Text',
+    14px/20px 'Segoe UI Variable Text',
+    'Segoe UI Variable',
     'Segoe UI',
+    system-ui,
     sans-serif;
 }
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --bg: #202020;
-  --text: #ffffff;
+  --bg-app: #202020;
+  --bg-surface: #2b2b2b;
+  --bg-elev: #2f2f2f;
+  --hover: rgba(255, 255, 255, 0.06);
+  --pressed: rgba(255, 255, 255, 0.04);
+  --sel: #1f3a52;
+  --border: #3a3a3a;
+  --ctrl: #9a9a9a;
+  --t1: #ffffff;
+  --t2: #cfcfcf;
+  --t3: #adadad;
+  --accent: #479ef5;
+  --accent-h: #62abf5;
+  --on-accent: #0b0b0b;
+  --danger: #ff7b6e;
+  --e2: 0 4px 12px rgba(0, 0, 0, 0.5);
+  --ring-o: #479ef5;
+  --ring-i: #0b0b0b;
   --check-1: #3a3a3a;
   --check-2: #2f2f2f;
 }
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
 html,
 body {
-  margin: 0;
   height: 100%;
   overflow: hidden;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--bg-app);
+  color: var(--t1);
 }
 body {
   display: flex;
   flex-direction: column;
 }
+[hidden] {
+  display: none !important;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+button {
+  background: none;
+  border: 1px solid transparent;
+  cursor: default;
+}
+:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 1px var(--ring-i),
+    0 0 0 3px var(--ring-o);
+}
+svg.i {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* ---------- tool row ---------- */
+#tools:not(:empty) {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  font-size: 12px;
+  line-height: 16px;
+  user-select: none;
+}
+.tb {
+  flex: none;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+.tb:hover {
+  background: var(--hover);
+}
+.tb:active {
+  background: var(--pressed);
+}
+.tb[aria-pressed='true'] {
+  background: var(--sel);
+  border-color: var(--accent);
+}
+.tb.square {
+  width: 28px;
+  padding: 0;
+}
+.tb.pct {
+  min-width: 48px;
+}
+.tb.wide svg.i {
+  display: none;
+}
+.sep {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: var(--border);
+}
+.lbl {
+  color: var(--t2);
+  white-space: nowrap;
+}
+.end {
+  margin-left: auto;
+}
+.field {
+  height: 26px;
+  border: 1px solid var(--ctrl);
+  border-radius: 4px;
+  background: var(--bg-surface);
+  padding: 0 8px;
+}
+.field:focus,
+.field:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: 2px solid var(--accent);
+  padding: 0 7px;
+}
+.field.page {
+  width: 44px;
+  margin: 0 2px;
+  text-align: center;
+}
+.find {
+  margin-left: auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.find-field {
+  width: 200px;
+  min-width: 0;
+}
+.found {
+  color: var(--t2);
+  margin: 0 4px;
+}
+.found:empty {
+  margin: 0;
+}
+@media (max-width: 799px) {
+  .find {
+    flex-basis: 100%;
+    height: 40px;
+  }
+  .find-field {
+    flex: 1;
+    max-width: 320px;
+  }
+  .find .found + .tb {
+    margin-left: auto;
+  }
+}
+@media (max-width: 639px) {
+  .tb.wide {
+    width: 28px;
+    padding: 0;
+  }
+  .tb.wide span {
+    display: none;
+  }
+  .tb.wide svg.i {
+    display: block;
+  }
+}
+@media (max-width: 519px) {
+  .size {
+    display: none;
+  }
+}
+
+/* ---------- the file ---------- */
 #stage {
   position: relative;
   flex: 1;
@@ -40,14 +237,20 @@ body {
   overflow: auto;
   outline: none;
 }
-#cover:empty {
-  display: none;
+#document:focus-visible {
+  box-shadow: none;
 }
-#cover {
+:root[data-kb] #document:focus-visible {
+  outline: 2px solid var(--ring-o);
+  outline-offset: -2px;
+}
+.unseen,
+.edge {
   position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 #address {
   position: absolute;
@@ -58,18 +261,151 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: var(--bg);
+  font-size: 12px;
+  line-height: 16px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-left: 0;
+  border-bottom: 0;
+  border-radius: 0 4px 0 0;
 }
-.unseen,
-.edge {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
+.menu {
+  position: fixed;
+  z-index: 10;
+  min-width: 160px;
+  padding: 6px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--e2);
+}
+.menu button {
+  display: block;
+  width: 100%;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 4px;
+  text-align: left;
+}
+.menu button:hover {
+  background: var(--hover);
 }
 
-/* PDF */
+/* ---------- spinner and password ---------- */
+#cover:empty {
+  display: none;
+}
+#cover {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  display: grid;
+  place-items: safe center;
+  background: var(--bg-app);
+}
+.opening {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  color: var(--t2);
+}
+.spin {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.password {
+  width: min(340px, 100%);
+  padding: 24px;
+  box-sizing: content-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  text-align: center;
+}
+.password > svg.i {
+  width: 48px;
+  height: 48px;
+  stroke-width: 1.2;
+  color: var(--t3);
+}
+.password h1 {
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+}
+.password p {
+  color: var(--t2);
+}
+.password label {
+  align-self: stretch;
+  text-align: left;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: -8px;
+}
+.pw {
+  align-self: stretch;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  padding: 0 1px;
+  border: 1px solid var(--ctrl);
+  border-radius: 4px;
+  background: var(--bg-surface);
+}
+.pw:focus-within {
+  border: 2px solid var(--accent);
+  padding: 0;
+}
+.pw.bad {
+  border: 2px solid var(--danger);
+  padding: 0;
+}
+.pw input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 9px;
+  border: 0;
+  background: none;
+  outline: none;
+  box-shadow: none;
+}
+.password p.wrong {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: -4px;
+  font-size: 12px;
+  color: var(--danger);
+}
+.primary {
+  min-width: 120px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 4px;
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+.primary:hover {
+  background: var(--accent-h);
+}
+
+/* ---------- PDF: white paper in both themes ---------- */
 .pdfViewer.removePageBorders {
   --page-margin: 0;
   box-sizing: border-box;
@@ -80,15 +416,30 @@ body {
 .pdfViewer.removePageBorders .page {
   margin: 0 auto 12px;
   color-scheme: light;
+  forced-color-adjust: none;
+  /* A shadow, not a border: PDF.js measures the page. */
+  box-shadow:
+    0 0 0 1px #d6d6d6,
+    0 1px 2px rgba(0, 0, 0, 0.1);
+}
+/* (:root: pdf_viewer.css comes after this file and sets the same) */
+:root .textLayer .highlight {
+  --highlight-bg-color: rgb(255 224 102 / 0.45);
+  --highlight-selected-bg-color: rgb(255 154 60 / 0.55);
+}
+:root .textLayer .highlight.selected {
+  outline: 1px solid #8a4b00;
 }
 .pageProblem {
   position: absolute;
-  inset: 40% 0 auto;
+  /* Near the top of the page: a page is often taller than the view. */
+  inset: 48px 0 auto;
+  padding: 0 16px;
   text-align: center;
   color: #1a1a1a;
 }
 
-/* Pictures */
+/* ---------- pictures ---------- */
 #document:has(> .picture) {
   display: grid;
   place-items: safe center;
@@ -97,6 +448,8 @@ body {
 .picture {
   position: relative;
   margin: 16px;
+  forced-color-adjust: none;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
   background: repeating-conic-gradient(var(--check-2) 0 25%, var(--check-1) 0 50%) 0 0 / 24px 24px;
 }
 .picture > * {
@@ -110,4 +463,27 @@ body {
 }
 .moving {
   cursor: grabbing;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spin {
+    animation: none;
+  }
+}
+@media (forced-colors: active) {
+  #tools:not(:empty) {
+    border-bottom-color: CanvasText;
+  }
+  .sep {
+    background: CanvasText;
+  }
+  .tb[aria-pressed='true'] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
 }

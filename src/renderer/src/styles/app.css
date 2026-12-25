@@ -1893,6 +1893,60 @@ mark {
 .achip:hover {
   background: var(--hover);
 }
+.achip-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  text-align: left;
+}
+/* The ring goes round the whole chip (3.17.5). */
+.achip:has(> .achip-main:focus-visible) {
+  box-shadow:
+    0 0 0 1px var(--ring-i),
+    0 0 0 3px var(--ring-o);
+}
+.achip-main:focus-visible {
+  box-shadow: none;
+}
+/* A picture or PDF: under the mouse or with the keyboard, the type tile says that a click shows it. */
+.achip .peek {
+  display: none;
+}
+.achip:hover .shows .ft,
+.achip .shows:focus-visible .ft {
+  background: var(--accent);
+  color: var(--on-accent);
+  /* (one row: the letters, now without size, must not push the eye down) */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0;
+}
+.achip:hover .shows .peek,
+.achip .shows:focus-visible .peek {
+  display: block;
+}
+.achip:hover .shows .ft .spin,
+.achip .shows:focus-visible .ft .spin {
+  display: none;
+}
+/* The place of the attachment preview (3.17.1): the content area of a window. */
+.pv-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.pv-under {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .achip .ft {
   width: 28px;
   height: 28px;

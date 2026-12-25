@@ -1,0 +1,311 @@
+// @vitest-environment jsdom
+// The attachment preview in the app window (DESIGN-SPEC 3.17): the chip and its menu, the bar and the states with their
+// texts and delays, "close first", the strip for a toast, where the focus goes and what is said.
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as Host from '../../src/renderer/src/features/preview/PreviewHost';
+import type * as Atts from '../../src/renderer/src/features/reading/Attachments';
+import type * as Store from '../../src/renderer/src/store/preview';
+import type * as Ui from '../../src/renderer/src/components/ui';
+import type * as App from '../../src/renderer/src/store/ui';
+import type * as Toasts from '../../src/renderer/src/store/toasts';
+import type * as File from '../../src/renderer/src/features/reading/fileMode';
+import type { PreviewState } from '../../src/shared/ipc';
+
+(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const calls: [string, unknown][] = [];
+let listener: ((e: unknown) => void) | null = null;
+let answers: Record<string, () => unknown> = {};
+let resized: (() => void)[] = [];
+
+(window as unknown as { api: unknown }).api = {
+  invoke: async (channel: string, req: unknown) => {
+    calls.push([channel, req]);
+    return answers[channel]?.();
+  },
+  on: (f: (e: unknown) => void) => {
+    listener = f;
+    return () => (listener = null);
+  },
+};
+vi.stubGlobal(
+  'ResizeObserver',
+  class {
+    constructor(private f: () => void) {
+      resized.push(f);
+    }
+    observe() {}
+    disconnect() {
+      resized = resized.filter((f) => f !== this.f);
+    }
+  },
+);
+
+type Mod = {
+  host: typeof Host;
+  atts: typeof Atts;
+  store: typeof Store;
+  ui: typeof Ui;
+  app: typeof App;
+  toasts: typeof Toasts;
+  file: typeof File;
+};
+let m: Mod;
+beforeAll(async () => {
+  m = {
+    host: await import('../../src/renderer/src/features/preview/PreviewHost'),
+    atts: await import('../../src/renderer/src/features/reading/Attachments'),
+    store: await import('../../src/renderer/src/store/preview'),
+    ui: await import('../../src/renderer/src/components/ui'),
+    app: await import('../../src/renderer/src/store/ui'),
+    toasts: await import('../../src/renderer/src/store/toasts'),
+    file: await import('../../src/renderer/src/features/reading/fileMode'),
+  };
+  await import('../../src/renderer/src/features/preview/PreviewLayer'); // (the lazy part, so that a test need not wait)
+});
+
+const LIST = [
+  { id: 1, filename: 'budget.pdf', contentType: 'application/pdf', size: 245760, contentId: null, inline: false },
+  { id: 2, filename: 'path.jpg', contentType: 'image/jpeg', size: 1024, contentId: null, inline: false },
+  { id: 3, filename: 'list.xlsx', contentType: 'application/octet-stream', size: 1024, contentId: null, inline: false },
+  { id: 4, filename: 'logo.svg', contentType: 'image/svg+xml', size: 1024, contentId: null, inline: false },
+  { id: 5, filename: 'page.html', contentType: 'text/html', size: 1024, contentId: null, inline: false },
+];
+
+let root: Root;
+let host: HTMLElement;
+const el = <T extends HTMLElement = HTMLElement>(sel: string) => host.querySelector<T>(sel)!;
+const chip = (id: number) => el<HTMLButtonElement>(`[data-att="${id}"]`);
+const text = () => el('.pv-layer')?.textContent ?? '';
+const spoken = () => el('.pv-layer [role="status"]').textContent;
+const button = (name: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>('.pv-layer button')].find((b) => b.getAttribute('aria-label') === name || b.textContent === name);
+const sent = (channel: string) => calls.filter(([c]) => c === channel);
+const flush = () => act(async () => {});
+
+async function mount(eml = false): Promise<void> {
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+  const atts = createElement(m.atts.Attachments, { list: LIST as never, sender: eml ? null : 'Jane Cooper' });
+  const body = eml ? createElement(m.file.FileModeContext.Provider, { value: { token: 't1' } as never }, atts) : atts;
+  await act(async () => root.render(createElement(m.host.PreviewHost, null, body)));
+}
+
+const state = (over: Partial<PreviewState> = {}): PreviewState => ({
+  id: 7, attachmentId: 1, filename: 'budget.pdf', kind: 'pdf', size: 245760, position: 1, count: 3, phase: 'shown',
+  progress: null, problem: null, mailGone: false, canPrevious: false, canNext: true, canUse: true, ...over,
+});
+const say = (e: unknown) => act(async () => listener!(e));
+const main = (over: Partial<PreviewState> = {}) => say({ type: 'preview:state', state: state(over) });
+const open = async (id = 1) => {
+  await act(async () => chip(id).click());
+  await flush();
+};
+
+beforeEach(async () => {
+  calls.length = 0;
+  answers = {};
+  await mount();
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  await act(async () => m.store.closePreview());
+  await act(async () => root.unmount());
+  await new Promise((r) => setTimeout(r, m.store.FADE_OUT_MS + 20));
+  m.store.usePreview.setState({ state: null, click: null, leaving: null });
+  m.toasts.useToasts.setState({ items: [] });
+  m.ui.useMenu.setState({ menu: null });
+  m.app.useUi.setState({ commandBoxOpen: false });
+  document.body.innerHTML = '';
+});
+
+describe('the chip', () => {
+  it('says what a click does, for pictures and PDF files only', () => {
+    expect(chip(1).getAttribute('aria-label')).toBe('Show budget.pdf, PDF, 240 KB');
+    expect(chip(1).title).toBe('Show budget.pdf here');
+    expect(chip(2).getAttribute('aria-label')).toBe('Show path.jpg, picture, 1 KB');
+    expect(chip(1).querySelector('.peek')).not.toBeNull();
+    for (const id of [3, 4, 5]) {
+      expect(chip(id).getAttribute('aria-label')).toMatch(/^Open /);
+      expect(chip(id).querySelector('.peek')).toBeNull();
+    }
+  });
+
+  const labels = () => m.ui.useMenu.getState().menu!.items.map((i) => (i as { label: string }).label);
+  const more = async (name: string) => act(async () => el<HTMLButtonElement>(`[aria-label="More for ${name}"]`).click());
+
+  it('has a menu with "Show" first', async () => {
+    await more('budget.pdf');
+    expect(labels()).toEqual(['Show', 'Open in another program', 'Save as...', 'Copy file name']);
+    await more('list.xlsx');
+    expect(labels()).toEqual(['Open', 'Save as...', 'Copy file name']);
+  });
+
+  it('never offers another program for a .eml file', async () => {
+    await act(async () => root.unmount());
+    document.body.innerHTML = '';
+    await mount(true);
+    await more('budget.pdf');
+    expect(labels()).toEqual(['Show', 'Save as...', 'Copy file name']);
+    await act(async () => m.ui.useMenu.setState({ menu: null }));
+    await open();
+    expect(sent('preview.open')).toEqual([['preview.open', { attachmentId: 1, token: 't1' }]]);
+    await main();
+    expect(button('Open in another program')).toBeUndefined();
+    expect(el('.pv-meta').textContent).toBe('PDF · 240 KB');
+    await say({ type: 'preview:key', combo: 'Ctrl+P' });
+    expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('To print, save the file first.');
+    await main({ phase: 'problem', problem: { code: 'tooLarge', bytes: 81 * 1048576 }, canUse: true });
+    expect(text()).toContain('81 MB. The limit is 50 MB. Save it to your PC.');
+    await main({ phase: 'problem', problem: { code: 'gone' }, canUse: false });
+    expect(text()).toContain('The mail file was closed or changed.');
+  });
+});
+
+describe('the layer', () => {
+  it('opens once, says where the view goes, makes the rest inert and takes the focus', async () => {
+    await open();
+    await open();
+    expect(sent('preview.open')).toEqual([['preview.open', { attachmentId: 1 }]]);
+    expect(sent('preview.layout')[0]![1]).toMatchObject({ y: 48, strip: 0 });
+    expect(el('.pv-under').hasAttribute('inert')).toBe(true);
+    expect('preview' in document.documentElement.dataset).toBe(true);
+    expect(el('.pv-layer').getAttribute('aria-label')).toBe('File preview');
+    expect(document.activeElement).toBe(button('Close preview'));
+    await main();
+    expect(el('.pv-file').textContent).toBe('budget.pdf');
+    expect(el('.pv-meta').textContent).toBe('PDF · 240 KB · Jane Cooper');
+    expect(el('.pv-count').textContent).toBe('1 of 3');
+    expect(button('Previous file')!.disabled).toBe(true);
+    expect(button('Next file')!.disabled).toBe(false);
+    expect(spoken()).toBe('budget.pdf, 1 of 3');
+    await main({ count: 1, canNext: false, mailGone: true });
+    expect(el('.pv-nav')).toBeNull();
+    expect(el('.pv-meta').textContent).toContain('Mail moved or deleted.');
+  });
+
+  it('shows "Downloading..." only after 300 ms, and says each quarter once', async () => {
+    vi.useFakeTimers();
+    await open();
+    await main({ phase: 'downloading', canUse: false, progress: { received: 0, total: 4 * 1048576, slow: false } });
+    await act(async () => vi.advanceTimersByTime(290));
+    expect(text()).not.toContain('Downloading...');
+    await act(async () => vi.advanceTimersByTime(20));
+    expect(text()).toContain('Downloading...');
+    await main({ phase: 'downloading', canUse: false, progress: { received: 2 * 1048576, total: 4 * 1048576, slow: true } });
+    expect(text()).toContain('2 MB of 4 MB (50%)');
+    expect(text()).toContain('The connection is slow.');
+    expect(spoken()).toBe('Downloading, 50%');
+    await main({ phase: 'downloading', canUse: false, progress: { received: 1048576, total: null, slow: false } });
+    expect(el('[role="progressbar"]').getAttribute('aria-valuenow')).toBeNull();
+    expect(button('Cancel')).toBeDefined();
+    expect(button('Save as')!.disabled).toBe(true);
+    await act(async () => button('Cancel')!.click());
+    expect(sent('preview.close')).toHaveLength(1);
+  });
+
+  const problems: [PreviewState['problem'], string[], string[]][] = [
+    [{ code: 'offline' }, ['You are offline', 'This file is not on your PC yet. Connect to the internet to see it.'], ['Try again']],
+    [{ code: 'failed' }, ['Download failed', 'Letterdock could not download this file.'], ['Try again']],
+    [{ code: 'diskFull' }, ['Your disk is full', 'Letterdock needs space to show this file. Free some space, then try again.'], ['Try again']],
+    [{ code: 'gone' }, ['This file is no longer there', 'The message was moved or deleted before the file arrived.'], ['Close']],
+    [{ code: 'cannotShow' }, ['This file cannot be shown', 'It may be damaged, or it is not really a PDF.'], ['Open in another program', 'Save as...']],
+    [{ code: 'tooLarge', bytes: 81 * 1048576 }, ['This file is too large to show here', '81 MB. The limit is 50 MB. Open it in another program, or save it.'], ['Open in another program', 'Save as...']],
+    [{ code: 'tooManyPixels', width: 12000, height: 9000 }, ['This file is too large to show here', '12000 × 9000 pixels. Open it in another program, or save it.'], ['Open in another program', 'Save as...']],
+    [{ code: 'stopped' }, ['This file took too long', 'Letterdock stopped showing it. Your mail is fine.'], ['Try again', 'Open in another program', 'Save as...']],
+  ];
+  it.each(problems)('says the problem %o', async (problem, words, buttons) => {
+    await open();
+    await main({ phase: 'problem', problem });
+    expect(el('.pv-state h2').textContent).toBe(words[0]);
+    expect(el('.pv-state h2').getAttribute('role')).toBe('alert');
+    expect(el('.pv-state p').textContent).toBe(words[1]);
+    expect([...host.querySelectorAll('.pv-state button')].map((b) => b.textContent)).toEqual(buttons);
+  });
+
+  it('closes, tells main, ignores late states and puts the focus back on the chip', async () => {
+    await open();
+    await main();
+    await act(async () => {
+      button('Close preview')!.click();
+    });
+    expect(sent('preview.close')).toHaveLength(1);
+    expect(el('.pv-under').hasAttribute('inert')).toBe(false);
+    expect('preview' in document.documentElement.dataset).toBe(false);
+    expect(document.activeElement).toBe(chip(1));
+    expect(m.store.isPreviewOpen()).toBe(false);
+  });
+
+  it('follows main when main closes it, with the focus on the chip of the file shown last', async () => {
+    await open();
+    await main({ attachmentId: 2, filename: 'path.jpg', kind: 'picture' });
+    await say({ type: 'preview:state', state: null });
+    expect(document.activeElement).toBe(chip(2));
+    expect(sent('preview.close')).toHaveLength(0);
+  });
+
+  it.each([
+    ['the command box', () => m.app.useUi.setState({ commandBoxOpen: true })],
+    ['a menu', () => m.ui.useMenu.getState().open(1, 1, [])],
+    ['a dialog, wherever it keeps its state', () => document.body.appendChild(Object.assign(document.createElement('div'), { className: 'modal' }))],
+    ['files dragged over the window', () => window.dispatchEvent(Object.assign(new Event('dragenter'), { dataTransfer: { types: ['Files'] } }))],
+  ])('closes first for %s', async (_what, show) => {
+    await open();
+    await main();
+    await act(async () => {
+      show();
+      await new Promise((r) => setTimeout(r, 0)); // (the observer of the page tells a moment later)
+    });
+    expect(m.store.isPreviewOpen()).toBe(false);
+    expect(sent('preview.close')).toHaveLength(1);
+    expect(el('.pv-under').hasAttribute('inert')).toBe(false);
+  });
+
+  it('asks main to make room for a toast', async () => {
+    const toasts = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'toasts' }));
+    let height = 0;
+    Object.defineProperty(toasts, 'offsetHeight', { get: () => height });
+    await open();
+    await main();
+    expect(el('.pv-strip')).toBeNull();
+    height = 44;
+    await act(async () => resized.forEach((f) => f()));
+    expect(sent('preview.layout').at(-1)![1]).toMatchObject({ strip: 60 });
+    expect(el('.pv-strip').style.height).toBe('60px');
+  });
+
+  it('saves with Ctrl+S and says so; a cancelled dialog says nothing', async () => {
+    await open();
+    await main();
+    answers['preview.saveAs'] = () => ({ saved: true });
+    await say({ type: 'preview:key', combo: 'Ctrl+S' });
+    await flush();
+    expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('Saved budget.pdf.');
+    answers['preview.saveAs'] = () => ({ saved: false });
+    m.toasts.useToasts.setState({ items: [] });
+    await say({ type: 'preview:key', combo: 'Ctrl+S' });
+    await flush();
+    expect(m.toasts.useToasts.getState().items).toEqual([]);
+    await say({ type: 'preview:key', combo: 'Ctrl+P' });
+    expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('To print, open it in another program.');
+    await say({ type: 'preview:linkRefused' });
+    expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('Letterdock does not open this kind of link.');
+  });
+
+  it('keeps Tab inside: into the view at the ends of the bar, and back to the asked end', async () => {
+    await open();
+    await main();
+    const tab = (shiftKey = false) => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })));
+    await tab(true);
+    expect(sent('preview.focus').at(-1)![1]).toEqual({ at: 'end' });
+    button('Open in another program')!.focus();
+    await tab();
+    expect(sent('preview.focus').at(-1)![1]).toEqual({ at: 'start' });
+    await say({ type: 'preview:focusBar', at: 'start' });
+    expect(document.activeElement).toBe(button('Close preview'));
+    await say({ type: 'preview:focusBar', at: 'end' });
+    expect(document.activeElement).toBe(button('Open in another program'));
+  });
+});

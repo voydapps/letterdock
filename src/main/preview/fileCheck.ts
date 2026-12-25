@@ -15,6 +15,7 @@ export interface CheckedFile {
 export type ReadAt = (at: number, length: number) => Promise<Uint8Array>;
 
 const HEAD = 1024;
+const PIECE = 256 * 1024;
 /** Parts of a JPEG that are looked at before its size (a photo has about ten). */
 const MAX_JPEG_PARTS = 2000;
 
@@ -40,13 +41,12 @@ export async function checkFile(read: ReadAt): Promise<CheckedFile | null> {
   const mime = sniffPreview(head);
   if (!mime) return null;
   if (mime === 'application/pdf') return { kind: 'pdf', mime };
-  const pixels = mime === 'image/jpeg' ? await jpegSize(read) : pictureSize(mime, head);
+  const pixels = mime === 'image/jpeg' ? await jpegSize(read) : mime === 'image/gif' ? await gifSize(read) : pictureSize(mime, head);
   return pixels && pixels.width > 0 && pixels.height > 0 ? { kind: 'picture', mime, pixels } : null;
 }
 
 function pictureSize(mime: PreviewMime, b: Uint8Array): { width: number; height: number } | null {
   if (mime === 'image/png') return b.length >= 24 && ascii(b, 12, 4) === 'IHDR' ? { width: u32(b, 16), height: u32(b, 20) } : null;
-  if (mime === 'image/gif') return b.length >= 10 ? { width: u16le(b, 6), height: u16le(b, 8) } : null;
   if (b.length < 30) return null;
   switch (ascii(b, 12, 4)) {
     case 'VP8X':
@@ -60,6 +60,39 @@ function pictureSize(mime: PreviewMime, b: Uint8Array): { width: number; height:
       return ascii(b, 23, 3) === '\x9d\x01\x2a' ? { width: u16le(b, 26) & 0x3fff, height: u16le(b, 28) & 0x3fff } : null;
   }
   return null;
+}
+
+/**
+ * The size at the start of a GIF is only a wish: Chromium makes the picture as large as its first frame when that is
+ * larger (measured: 267 KB that say 10 x 10 took 2.8 GB). So every frame counts. The other kinds cannot lie like this:
+ * their decoders refuse a frame that does not fit (tried with a file for each).
+ */
+async function gifSize(read: ReadAt): Promise<{ width: number; height: number } | null> {
+  let piece = await read(0, PIECE);
+  let start = 0;
+  let at = 0;
+  // (No `await` for bytes that are here: a file can have millions of tiny parts.)
+  const here = (n: number): boolean => at >= start && at + n <= start + piece.length;
+  const load = async (n: number): Promise<boolean> => (piece = await read((start = at), PIECE)).length >= n;
+  const byte = (i: number) => piece[at - start + i]!;
+  const word = (i: number) => u16le(piece, at - start + i);
+  const palette = (flags: number) => (flags & 0x80 ? 3 * 2 ** ((flags & 7) + 1) : 0);
+  if (!here(13)) return null;
+  const size = { width: word(6), height: word(8) };
+  at += 13 + palette(byte(10));
+  while (here(1) || (await load(1))) {
+    const sign = byte(0);
+    if (sign === 0x2c) {
+      if (!here(10) && !(await load(10))) break;
+      size.width = Math.max(size.width, word(1) + word(5));
+      size.height = Math.max(size.height, word(3) + word(7));
+      at += 11 + palette(byte(9)); // (and one byte before the data)
+    } else if (sign === 0x21) at += 2;
+    else break; // the end
+    while ((here(1) || (await load(1))) && byte(0) !== 0) at += 1 + byte(0);
+    at += 1;
+  }
+  return size;
 }
 
 /** The size is behind the camera data, the colour profile and a small picture: go from part to part. */

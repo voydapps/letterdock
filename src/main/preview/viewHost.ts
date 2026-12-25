@@ -13,7 +13,16 @@ import type { HostWindow, PreviewDeps, ViewPort } from './manager';
 export const SWITCHED_OFF = {
   // A small window with any page in it, above all others (the one for videos has no such switch: PERMISSIONS_POLICY in
   // viewSession.ts), and the dialogs of Windows for files and folders.
-  disableBlinkFeatures: 'DocumentPictureInPictureAPI,FileSystemAccess,FileSystemAccessLocal',
+  // The rest: more doors that the page removes anyway (takeAway.ts there). Here they are also closed for a new frame and in
+  // the workers. Each name was tried in Electron 44; there is none for locks, caches, IndexedDB, WebRTC or WebGPU.
+  disableBlinkFeatures: [
+    'DocumentPictureInPictureAPI', 'FileSystemAccess', 'FileSystemAccessLocal',
+    'SharedWorker', 'WebBluetooth', 'WebUSB', 'WebHID', 'Serial', 'StorageBuckets', 'Presentation', 'SharedStorageAPI', 'Notifications', 'PushMessaging',
+    'BackgroundFetch', 'PeriodicBackgroundSync', 'MediaSession', 'WakeLock', 'WebSocketStream', 'EyeDropperAPI', 'WebXR', 'RemotePlayback',
+    'InstalledApp', 'NavigatorContentUtils', 'FileSystem', 'FileSystemObserver', 'ComputePressure', 'FontAccess', 'FencedFrames', 'FetchLaterAPI',
+    'Fledge', 'TopicsAPI', 'TopicsDocumentAPI', 'AIPromptAPI', 'TranslationAPI', 'LanguageDetectionAPI', 'AISummarizationAPI',
+    'ScriptedSpeechRecognition', 'ScriptedSpeechSynthesis', 'WebAuth',
+  ].join(','),
   // <link rel="dns-prefetch"> asks Windows for any host name (viewSession.ts).
   additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
 };
@@ -40,6 +49,13 @@ export const PAGE_EVENTS = {
 const WINDOW_REFUSED = /^Blocked opening /;
 /** In ten seconds. A damaged PDF gives some hundred lines for the console. */
 const MAX_PAGE_EVENTS = 3000;
+
+/**
+ * A list to choose from (and a calendar, a colour) is a window of its own: it can be larger than the view and lie over the
+ * whole app. The page has no such field. As a style of the "user" it wins over everything that a page can write. What is
+ * left: right after a click of the user, a script can open the small window to choose a colour (always the same content).
+ */
+export const NO_POPUPS = 'select, input:is([type=color], [type=date], [type=datetime-local], [type=month], [type=week], [type=time], [type=file], [list]) { display: none !important; }';
 
 const megabytes = (m: Electron.ProcessMetric) => (m.memory.privateBytes ?? m.memory.workingSetSize) / 1024;
 const sum = (all: Electron.ProcessMetric[], which: (m: Electron.ProcessMetric) => boolean) => all.filter(which).reduce((n, m) => n + megabytes(m), 0);
@@ -106,7 +122,7 @@ export class ViewHost {
     wc.on('will-navigate', (ev) => ev.preventDefault());
     wc.on('will-frame-navigate', (ev) => ev.preventDefault());
     wc.on('will-redirect', (ev) => ev.preventDefault());
-    // Two ways out that neither the content policy nor the session sees: WebRTC (the page removes it, see main.ts there),
+    // Two ways out that neither the content policy nor the session sees: WebRTC (the page removes it, see takeAway.ts there),
     // and a new empty frame, where it would be back.
     wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
     wc.on('frame-created', (_e, d) => d.frame?.parent && gone('it made a frame'));
@@ -146,14 +162,14 @@ export class ViewHost {
     // A field for a file (<input type=file>) opens the dialog "Open" of Windows. It stays when the preview is closed, and
     // the window stands still until the user cancels it. Only this interface can stop it from outside the page (and
     // only with `Page.enable`: tried without). Main uses nothing else of it and listens to none of its events. Nobody waits
-    // for the answers: they come when the page is there.
-    try {
-      wc.debugger.attach('1.3');
-      for (const [command, o] of [['Page.enable'], ['Page.setInterceptFileChooserDialog', { enabled: true }]] as const) void wc.debugger.sendCommand(command, o).catch(() => undefined);
-    } catch {
-      /* the preview works without it; the job `escape` in docs/test-desktop looks at it */
-    }
+    // for the answers: they come when the page is there. If it does not work, there is no preview: nothing inside the page
+    // can close this door as well, and the user can still save the file.
     const there = () => !over && !wc.isDestroyed();
+    const cannotGuard = (e: unknown) => there() && gone(`the dialog for files cannot be stopped: ${String(e)}`);
+    void (async () => {
+      wc.debugger.attach('1.3');
+      await Promise.all([wc.debugger.sendCommand('Page.enable'), wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true })]);
+    })().catch(cannotGuard);
     const port: ViewPort = {
       send: (c) => served.commands.send(c),
       setBounds: (r) => there() && view.setBounds(r),
@@ -196,6 +212,7 @@ export class ViewHost {
         if (!there()) return;
         wc.setZoomFactor(o.zoom);
         void wc.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
+        void wc.insertCSS(NO_POPUPS, { cssOrigin: 'user' }).catch(() => undefined);
       });
       await wc.loadURL(`${served.origin}/index.html`).catch(() => undefined); // (did-fail-load tells)
     });

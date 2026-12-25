@@ -4,13 +4,13 @@ import { EventEmitter } from 'node:events';
 import { beforeEach, expect, it, vi } from 'vitest';
 import type * as ViewHostModule from '../../src/main/preview/viewHost';
 
-const fake = vi.hoisted(() => ({ prefs: [] as Record<string, unknown>[], contents: [] as unknown[], metrics: [] as object[], cleared: [] as unknown[] }));
+const fake = vi.hoisted(() => ({ prefs: [] as Record<string, unknown>[], contents: [] as unknown[], metrics: [] as object[], cleared: [] as unknown[], debugger: {} as { attach?: () => void; sendCommand?: (command: string) => Promise<unknown> } }));
 class Contents extends EventEmitter {
   id = 5;
   gone = false;
   muted: boolean[] = [];
   mainFrame = {};
-  debugger = { attach: vi.fn(), sendCommand: vi.fn(async (_command: string, _o?: object) => ({})) };
+  debugger = { attach: vi.fn(fake.debugger.attach), sendCommand: vi.fn(fake.debugger.sendCommand ?? (async (_command: string, _o?: object) => ({}))) };
   forcefullyCrashRenderer = vi.fn();
   setAudioMuted = (on: boolean) => void this.muted.push(on);
   isDestroyed = () => this.gone;
@@ -21,6 +21,7 @@ class Contents extends EventEmitter {
   setWebRTCIPHandlingPolicy = vi.fn();
   setZoomFactor = vi.fn();
   setVisualZoomLevelLimits = async () => undefined;
+  insertCSS = vi.fn(async (_css: string, _o?: object) => 'key');
   loadURL = async () => undefined;
   use = () => {
     if (this.gone) throw new Error('Object has been destroyed');
@@ -53,9 +54,10 @@ const metrics = (o: { view?: number; gpu?: number; main?: number; network?: numb
 ];
 
 let ViewHost: typeof ViewHostModule.ViewHost;
+let NO_POPUPS: string;
 beforeEach(async () => {
-  Object.assign(fake, { prefs: [], contents: [], metrics: metrics(), cleared: [] });
-  ({ ViewHost } = await import('../../src/main/preview/viewHost'));
+  Object.assign(fake, { prefs: [], contents: [], metrics: metrics(), cleared: [], debugger: {} });
+  ({ ViewHost, NO_POPUPS } = await import('../../src/main/preview/viewHost'));
 });
 
 function make() {
@@ -69,7 +71,7 @@ function make() {
 it('everything the page does not need is off, by the exact names', () => {
   const { wc } = make();
   expect(fake.prefs[0]).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, webSecurity: true, webgl: false, disableDialogs: true });
-  expect((fake.prefs[0]!.disableBlinkFeatures as string).split(',')).toEqual(expect.arrayContaining(['DocumentPictureInPictureAPI', 'FileSystemAccess', 'FileSystemAccessLocal']));
+  expect((fake.prefs[0]!.disableBlinkFeatures as string).split(',')).toEqual(expect.arrayContaining(['DocumentPictureInPictureAPI', 'FileSystemAccess', 'FileSystemAccessLocal', 'SharedWorker', 'StorageBuckets', 'FileSystem', 'Notifications', 'WebUSB', 'ScriptedSpeechSynthesis']));
   expect(fake.prefs[0]!.additionalArguments).toEqual(['--blink-settings=dnsPrefetchingEnabled=false']);
   expect(fake.prefs[0]).not.toHaveProperty('preload');
   expect(wc.muted).toEqual([true]);
@@ -116,9 +118,31 @@ it('a field for a file in the page opens no dialog of Windows', () => {
   const { wc } = make();
   expect(wc.debugger.attach).toHaveBeenCalledTimes(1);
   expect(wc.debugger.sendCommand.mock.calls).toEqual([
-    ['Page.enable', undefined],
+    ['Page.enable'],
     ['Page.setInterceptFileChooserDialog', { enabled: true }],
   ]);
+});
+it('no preview when that dialog cannot be stopped: said one time, with the reason', async () => {
+  fake.debugger = { attach: () => { throw new Error('Another debugger is already attached'); } };
+  const first = make();
+  expect(first.on.gone).not.toHaveBeenCalled(); // (not before the caller has the view)
+  await vi.waitFor(() => expect(first.on.gone).toHaveBeenCalledWith(expect.stringMatching(/dialog for files.*already attached/)));
+  fake.debugger = { sendCommand: async (c) => { if (c !== 'Page.enable') throw new Error('unknown command'); } };
+  const second = make();
+  await vi.waitFor(() => expect(second.on.gone).toHaveBeenCalledWith(expect.stringMatching(/unknown command/)));
+  expect(second.on.gone).toHaveBeenCalledTimes(1);
+  // The answer that never comes because the user closed the preview is no reason to say anything.
+  const third = make();
+  third.port.destroy();
+  await new Promise((r) => setTimeout(r, 10));
+  expect(third.on.gone).not.toHaveBeenCalled();
+});
+it('a field that opens a window of its own (a list, a calendar) is never there, and the page cannot change that', async () => {
+  const { wc } = make();
+  await new Promise((r) => setTimeout(r, 10));
+  wc.emit('dom-ready');
+  expect(wc.insertCSS).toHaveBeenCalledWith(NO_POPUPS, { cssOrigin: 'user' });
+  expect(NO_POPUPS).toMatch(/^select, .*display: none !important/);
 });
 it('a page that closes itself ends the preview, and nothing throws after that', () => {
   const { on, port, wc, win } = make();

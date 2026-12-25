@@ -35,7 +35,8 @@ function fitButton(name: IconName, text: string, onclick: () => void): HTMLButto
 const sep = () => el('span', { className: 'sep' });
 const label = (text: string) => el('span', { className: 'lbl', textContent: text });
 
-export function makeUi(preview: Preview): PreviewUi {
+/** `copy`: the user chose "Copy" in our own menu. */
+export function makeUi(preview: Preview, copySelection: (choice: MouseEvent) => void): PreviewUi {
   const tools = document.getElementById('tools')!;
   const cover = document.getElementById('cover')!;
   const address = document.getElementById('address')!;
@@ -193,8 +194,8 @@ export function makeUi(preview: Preview): PreviewUi {
   document.body.append(menu);
   const hideMenu = () => (menu.hidden = true);
   copy.addEventListener('mousedown', (e) => e.preventDefault()); // (the selection stays)
-  copy.addEventListener('click', () => {
-    document.execCommand('copy');
+  copy.addEventListener('click', (e) => {
+    copySelection(e);
     hideMenu();
     area.focus();
   });

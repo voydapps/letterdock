@@ -1,0 +1,52 @@
+{
+  "global": [
+    "caches", "indexedDB", "localStorage", "sessionStorage", "sharedStorage", "cookieStore", "webkitRequestFileSystem", "webkitRequestFileSystemSync", "webkitResolveLocalFileSystemURL", "webkitResolveLocalFileSystemSyncURL",
+    "BroadcastChannel", "SharedWorker", "EventSource", "WebSocket", "WebSocketStream", "WebTransport", "RTCPeerConnection", "webkitRTCPeerConnection", "RTCCertificate", "RTCRtpSender", "RTCRtpReceiver", "fetchLater",
+    "open", "close", "stop", "print", "alert", "confirm", "prompt", "find", "focus", "blur", "moveTo", "moveBy", "resizeTo", "resizeBy", "getScreenDetails", "queryLocalFonts", "name", "status", "history", "navigation", "external", "fence", "launchQueue", "crashReport", "chrome",
+    "Notification", "PaymentRequest", "PresentationRequest", "IdleDetector", "EyeDropper", "PressureObserver", "Profiler", "ReportingObserver", "FileSystemObserver", "CloseWatcher", "CaptureController", "CropTarget", "RestrictionTarget",
+    "LanguageModel", "LanguageDetector", "Translator", "Summarizer", "PublicKeyCredential", "IdentityCredential", "IdentityProvider", "DigitalCredential", "PasswordCredential", "FederatedCredential", "OTPCredential",
+    "Accelerometer", "LinearAccelerationSensor", "GravitySensor", "Gyroscope", "OrientationSensor", "AbsoluteOrientationSensor", "RelativeOrientationSensor",
+    "speechSynthesis", "SpeechSynthesisUtterance", "SpeechRecognition", "SpeechRecognitionPhrase", "SpeechGrammar", "SpeechGrammarList", "webkitSpeechRecognition", "webkitSpeechGrammar", "webkitSpeechGrammarList",
+    "Audio", "AudioContext", "OfflineAudioContext", "AudioWorkletNode", "MediaRecorder", "MediaSource", "MediaStream", "webkitMediaStream", "MediaStreamTrackGenerator", "MediaStreamTrackProcessor", "MediaMetadata", "ImageCapture", "VideoDecoder", "VideoEncoder", "AudioDecoder", "AudioEncoder"
+  ],
+  "navigator": [
+    "locks", "storage", "storageBuckets", "webkitTemporaryStorage", "webkitPersistentStorage", "serviceWorker", "sendBeacon", "gpu", "clipboard", "credentials", "permissions", "geolocation", "mediaDevices", "getUserMedia", "webkitGetUserMedia", "mediaCapabilities", "mediaSession", "requestMediaKeySystemAccess", "requestMIDIAccess",
+    "bluetooth", "usb", "hid", "serial", "xr", "getGamepads", "getBattery", "vibrate", "wakeLock", "keyboard", "virtualKeyboard", "windowControlsOverlay", "devicePosture", "presentation", "connection", "login", "managed", "ink", "cpuPerformance",
+    "setAppBadge", "clearAppBadge", "registerProtocolHandler", "unregisterProtocolHandler", "getInstalledRelatedApps", "cookieEnabled", "plugins", "mimeTypes", "javaEnabled",
+    "protectedAudience", "adAuctionComponents", "canLoadAdAuctionFencedFrame", "clearOriginJoinedAdInterestGroups", "createAuctionNonce", "deprecatedReplaceInURN", "deprecatedRunAdAuctionEnforcesKAnonymity", "deprecatedURNToURL", "getInterestGroupAdAuctionData", "joinAdInterestGroup", "leaveAdInterestGroup", "runAdAuction", "updateAdInterestGroups"
+  ],
+  "document": [
+    "execCommand", "queryCommandEnabled", "queryCommandIndeterm", "queryCommandState", "queryCommandSupported", "queryCommandValue", "open", "close", "write", "writeln", "cookie", "domain", "designMode", "browsingTopics", "hasPrivateToken", "hasRedemptionRecord", "hasStorageAccess", "hasUnpartitionedCookieAccess", "requestStorageAccess", "requestStorageAccessFor",
+    "exitFullscreen", "webkitExitFullscreen", "webkitCancelFullScreen", "exitPictureInPicture", "exitPointerLock", "startViewTransition"
+  ],
+  "Element": [
+    "requestFullscreen", "webkitRequestFullscreen", "webkitRequestFullScreen", "requestPointerLock"
+  ],
+  "HTMLFormElement": [
+    "submit", "requestSubmit"
+  ],
+  "HTMLInputElement": [
+    "showPicker"
+  ],
+  "HTMLSelectElement": [
+    "showPicker"
+  ],
+  "HTMLMediaElement": [
+    "play", "load", "captureStream", "setSinkId", "setMediaKeys", "remote"
+  ],
+  "HTMLVideoElement": [
+    "requestPictureInPicture"
+  ],
+  "HTMLCanvasElement": [
+    "captureStream"
+  ],
+  "ScreenOrientation": [
+    "lock", "unlock"
+  ],
+  "Performance": [
+    "measureUserAgentSpecificMemory"
+  ],
+  "worker": [
+    "Worker", "importScripts"
+  ]
+}

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Preview, PreviewUi } from '../../src/renderer/preview/main';
 import { LONG_WAIT_AFTER_MS, makeUi, OPENING_AFTER_MS, SAY_ZOOM_AFTER_MS, SEARCH_AFTER_MS } from '../../src/renderer/preview/ui';
 
+const copy = vi.fn();
 const did: unknown[][] = [];
 const record = (name: string) => (...a: unknown[]) => void did.push([name, ...a]);
 const shown = (over: object = {}) => ({
@@ -30,7 +31,7 @@ beforeEach(() => {
   document.body.innerHTML = html.slice(html.indexOf('<body>') + 6, html.indexOf('</body>')).replace(/<script[^>]*><\/script>/g, '');
   const p = { shown: null as unknown, tryPassword: record('password'), openSearch: (open: boolean) => ui.search(open) };
   preview = p as unknown as Preview;
-  ui = makeUi(preview);
+  ui = makeUi(preview, copy);
 });
 afterEach(() => vi.useRealTimers());
 
@@ -253,8 +254,6 @@ describe('opening and password', () => {
 describe('"Copy"', () => {
   it('is offered only for selected text, and copies it', () => {
     show();
-    const copy = vi.fn(() => true);
-    document.execCommand = copy;
     const menu = () => $('.menu');
     const rightClick = () => $('#document').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     expect(rightClick()).toBe(false);
@@ -271,7 +270,7 @@ describe('"Copy"', () => {
     expect(document.activeElement).toBe($('#document'));
     rightClick();
     menu().querySelector('button')!.click();
-    expect(copy).toHaveBeenCalledWith('copy');
+    expect(copy).toHaveBeenCalledWith(expect.any(MouseEvent));
     expect(menu().hidden).toBe(true);
     select.mockRestore();
   });

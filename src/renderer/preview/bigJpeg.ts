@@ -22,6 +22,5 @@ export function guard(real: Int16ArrayConstructor, leftOut: () => void): Int16Ar
 }
 
 if ('WorkerGlobalScope' in globalThis) {
-  const channel = new BroadcastChannel(LEFT_OUT);
-  globalThis.Int16Array = guard(Int16Array, () => channel.postMessage(1));
+  globalThis.Int16Array = guard(Int16Array, () => postMessage(LEFT_OUT));
 }

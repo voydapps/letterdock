@@ -4,7 +4,7 @@
 //    no editor, no download manager;
 //  - a click on a link never goes anywhere by itself: main asks the user (`onLink`).
 import * as pdfjs from 'pdfjs-dist';
-import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url';
+import rendererUrl from './pdfRenderer?worker&url';
 import { EventBus, FindState, LinkTarget, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { PREVIEW_MAX_PIXELS } from '../../shared/previewTypes';
@@ -40,7 +40,12 @@ export interface PdfOptions {
 
 export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: Promise<void> }> {
   const options = pdfjs.GlobalWorkerOptions as unknown as { workerPort: Worker; rendererSrc: string };
-  options.workerPort = new Worker(new URL('./pdfWorker.ts', import.meta.url), { type: 'module' });
+  const worker = new Worker(new URL('./pdfWorker.ts', import.meta.url), { type: 'module' });
+  // PDF.js draws one page after the other, so a picture that is left out belongs to the page it is working on.
+  const tooBig = new Set<number>();
+  let drawing = 1;
+  worker.addEventListener('message', (e) => e.data === LEFT_OUT && tooBig.add(drawing));
+  options.workerPort = worker;
   options.rendererSrc = rendererUrl;
   const here = new URL('./pdfjs/', location.href).href;
   const task = pdfjs.getDocument({
@@ -142,11 +147,7 @@ export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: P
     p.textContent = text;
     div.append(p);
   });
-  // PDF.js draws one page after the other, so a picture that is left out belongs to the page it is working on.
-  const tooBig = new Set<number>();
-  let drawing = 1;
   bus.on('pagerender', (e: PageEvent) => (drawing = e.pageNumber));
-  new BroadcastChannel(LEFT_OUT).onmessage = () => tooBig.add(drawing);
   bus.on('textlayerrendered', (e: PageEvent) => {
     const layer = e.source.textLayer?.div;
     if (!layer) return;

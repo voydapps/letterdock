@@ -1,9 +1,11 @@
 // The page that shows an attachment (DESIGN-SPEC 3.17). It runs alone in its own process, without any way out except
 // the channel (channel.ts). It gets one file, shows it, and is thrown away; the next file gets a new page.
 //
+//   takeAway.ts what the page never needs is gone before anything else runs
 //   main.ts     what main says, the keys, the focus, loading (this file)
 //   pdf.ts, picture.ts   show the file; both give a `Shown` (shown.ts)
 //   ui.ts       everything that can be seen around the file
+import { copySelection } from './takeAway'; // (always first)
 import type { PageKey, PreviewCommand, PreviewLook } from '../../shared/previewChannel';
 import { listen, say } from './channel';
 import type { Shown, ShownEvents, Tell } from './shown';
@@ -36,9 +38,6 @@ export interface PreviewUi {
   changed: { [K in keyof ShownEvents]: (value: ShownEvents[K]) => void };
   look(l: PreviewLook): void;
 }
-
-// Not needed, and the only thing in a page that could reach the network past the content policy.
-for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete (globalThis as unknown as Record<string, unknown>)[k];
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const area = byId<HTMLDivElement>('document');
@@ -78,7 +77,7 @@ const preview: Preview = {
     }
   },
 };
-const ui = makeUi(preview);
+const ui = makeUi(preview, (choice) => choice.isTrusted && copySelection()); // (a real click, not one that a script made)
 const tell: Tell = (what, value) => ui.changed[what](value);
 
 // ---------- the file ----------

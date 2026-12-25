@@ -87,6 +87,16 @@ describe('key map, Gmail style', () => {
     expect(idOf(key('i', { ctrlKey: true, shiftKey: true }), 'gmail')).toBe('goInbox');
   });
 
+  it('F1 opens the list of shortcuts, like Ctrl+/, also while the user types, and the list says so', () => {
+    for (const style of ['outlook', 'gmail'] as const) {
+      const sc = matchShortcut(key('F1'), style)!;
+      expect(sc.id).toBe('cheatsheet');
+      expect(sc.keys).toBe('Ctrl+/ / F1');
+      expect(worksWhileTyping(sc, key('F1'))).toBe(true);
+      for (const held of ['ctrlKey', 'shiftKey', 'altKey']) expect(matchShortcut(key('F1', { [held]: true }), style), held).toBeNull();
+    }
+  });
+
   it('a single key does not fire with Ctrl or Alt held alone', () => {
     expect(idOf(key('j', { ctrlKey: true }), 'gmail')).toBeNull();
     expect(idOf(key('c', { ctrlKey: true }), 'gmail')).toBeNull(); // Ctrl+C is copy

@@ -11,6 +11,7 @@ import type * as Ui from '../../src/renderer/src/components/ui';
 import type * as App from '../../src/renderer/src/store/ui';
 import type * as Toasts from '../../src/renderer/src/store/toasts';
 import type * as File from '../../src/renderer/src/features/reading/fileMode';
+import { matchShortcut } from '../../src/renderer/src/lib/shortcuts';
 import type { PreviewState } from '../../src/shared/ipc';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -331,6 +332,20 @@ describe('the layer', () => {
     expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('To print, open it in another program.');
     await say({ type: 'preview:linkRefused' });
     expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('Letterdock does not open this kind of link.');
+  });
+
+  it('gives F1 and Ctrl+/ back to the app when main has closed for them', async () => {
+    const got: string[] = [];
+    const onKey = (e: KeyboardEvent) => got.push(`${m.store.isPreviewOpen()} ${matchShortcut(e)?.id}`);
+    window.addEventListener('keydown', onKey);
+    for (const combo of ['F1', 'Ctrl+/']) {
+      await open();
+      await main();
+      await closed();
+      await say({ type: 'preview:key', combo });
+    }
+    window.removeEventListener('keydown', onKey);
+    expect(got).toEqual(['false cheatsheet', 'false cheatsheet']);
   });
 
   it('keeps Tab inside: into the view at the ends of the bar, and back to the asked end', async () => {

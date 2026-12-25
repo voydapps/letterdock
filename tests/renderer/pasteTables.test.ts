@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RichEditor } from '../../src/renderer/src/features/compose/RichEditor';
 import { htmlToPlainText } from '../../src/renderer/src/lib/composeRescue';
 import { tablesToLines } from '../../src/renderer/src/lib/pasteTables';
+import { slowOnes } from '../fixtures/unfinished';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let calls: [string, string][] = [];
@@ -104,6 +105,22 @@ describe('pasting a table', () => {
     expect(tablesToLines(`<table><tr><td><p>${'<b>a</b>'.repeat(n)}</table>`)).toBe(`<div>${'<b>a</b>'.repeat(n)}</div>`);
     expect(tablesToLines(`<table><caption>${'a<br>'.repeat(n)}</caption><tr><td>b</table>`)).toBe(`<div>${'a<br>'.repeat(n)}</div><div>b</div>`);
   }, 120_000);
+
+  it.each([256 * 1024, 1024 * 1024])('%i characters of things that never end: our look at the text is about as quick as for a plain paste', (chars) => {
+    // (Without the parser: the one of jsdom needs many seconds for a deep tree.)
+    const empty = new DOMParser().parseFromString('', 'text/html');
+    const spy = vi.spyOn(DOMParser.prototype, 'parseFromString').mockReturnValue(empty);
+    try {
+      expect(slowOnes(tablesToLines, '<tr><td>', chars)).toEqual([]);
+      expect(spy).toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  }, 120_000);
+
+  it('a cell whose tag never ends takes the rest of the text with it, as in a browser', () => {
+    expect(tablesToLines('<tr><td>a</td><td class="x')).toBe('<div>a</div>');
+  });
 
   it('when something goes wrong, or the HTML is far too big, the plain text is pasted', () => {
     const spy = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => {

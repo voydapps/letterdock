@@ -27,7 +27,7 @@ function withTables(html: string): string {
   let out = '';
   let inTable = false;
   let inCell = false;
-  for (const piece of html.split(new RegExp(`(</?(?:${PART})(?=[\\s>/])[^>]*>)`, 'i'))) {
+  for (const piece of html.split(new RegExp(`(</?(?:${PART})(?=[\\s>/])[^>]*(?:>|$))`, 'i'))) {
     const tag = /^<(\/?)([a-z]+)/i.exec(piece);
     if (tag && new RegExp(`^(?:${PART})$`, 'i').test(tag[2]!)) {
       if (!inTable && !tag[1]) {

@@ -472,6 +472,22 @@ describe('leaving and saving while a file is still being read', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it.each([1000, 5000])('Esc on that question is "Keep waiting", and does not reach the window (after %s ms)', async (ms) => {
+    await drop([['offer.pdf', 3000]]);
+    await send();
+    await escape();
+    await tick(ms);
+    expect(document.activeElement?.textContent).toBe('Keep waiting');
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    await tick(100);
+    expect(dialog()).toBeNull();
+    if (ms === 1000) expect(sendButton().textContent).toBe('Adding file...');
+    await tick(10_000);
+    expect(sent()).toEqual([['t1']]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(calls.at(-1)!.channel).toBe('compose.send'); // no draft after it
+  });
+
   it('an open menu (From, a recipient) stops it when the file comes', async () => {
     await drop([['offer.pdf', 3000]]);
     await send();

@@ -14,7 +14,7 @@ import type {
   MessageHeader,
   MessageId,
 } from '../../shared/ipc';
-import type { PreparedAttachment } from '../../shared/internal';
+import type { PreparedAttachment, PreviewList, PreviewProgress } from '../../shared/internal';
 import { AppException } from '../../shared/errors';
 import { isDiskFull } from '../db/dbErrors';
 import { MAX_BODY_TRIES } from '../db/repos/messageRepo';
@@ -58,13 +58,16 @@ interface Fetching {
   aborted: boolean;
   /** The user waits for it (not a background download that nobody opened yet). */
   wanted: boolean;
-  /** The connection that is reading the message now. */
+  /** The connection that is reading the message now, and what it had received before. */
   client?: ImapFlow | null;
+  receivedBefore?: number;
   /** Bytes the cache holds for the saved body (for the cache size count). */
   savedBytes: number;
   /** Where the time went (for the log line about a slow open). */
   times: Partial<JobStart> & { /** Until the account was connected, or a move was over. */ beforeMs?: number; /** Silence: asked for on a second connection after this time. */ askedAgainMs?: number; openFolderMs?: number; fetchMs?: number; parseMs?: number; saveMs?: number };
 }
+
+type Reading = Pick<Fetching, 'started' | 'aborted' | 'times' | 'client' | 'receivedBefore'>;
 
 /** An open that took longer than this gets a line in the log. */
 const SLOW_OPEN_MS = 2000;
@@ -72,6 +75,15 @@ const SLOW_OPEN_MS = 2000;
 /** What a server says when it refuses to serve us because we ask too much. */
 const RATE_LIMIT_RE =
   /too many|rate.?limit|throttl|\blimit\b|exceeded|bandwidth|try again (later|in)|temporar|unavailable|\bbusy\b|overquota/i;
+
+/** A file on its way to the preview. */
+interface PreviewFetch extends Reading {
+  accountId?: string;
+  /** Bytes of the file and of the mail it is in. */
+  expected: { file: number; message: number | null } | null;
+}
+
+const cancelled = () => new AppException('CANCELLED', 'Cancelled.');
 
 export class MessageService {
   private inflight = new Map<MessageId, Fetching>();
@@ -407,7 +419,7 @@ export class MessageService {
   private async fetchSource(
     row: MessageRow,
     lane: Priority = 'user',
-    ctl?: Pick<Fetching, 'started' | 'aborted' | 'times' | 'client'>,
+    ctl?: Reading,
   ): Promise<Buffer> {
     const asked = performance.now();
     const pending = this.ctx.pendingOps;
@@ -419,6 +431,7 @@ export class MessageService {
       if (ctl) {
         ctl.started = true;
         ctl.client = c;
+        ctl.receivedBefore = c.stats().received;
       }
       const start = jobStartOf(c);
       Object.assign(times, start);
@@ -681,27 +694,74 @@ export class MessageService {
   // ---------- attachments ----------
 
   /** The file of an attachment, downloaded if needed. `use` can read it before anything may delete it. */
-  async withAttachment<T>(attachmentId: number, use: (a: PreparedAttachment) => Promise<T>): Promise<T> {
+  async withAttachment<T>(attachmentId: number, use: (a: PreparedAttachment) => Promise<T>, ctl?: PreviewFetch): Promise<T> {
     const att = this.ctx.messages.attachmentRow(attachmentId);
     if (!att) throw new AppException('NOT_FOUND', 'Attachment not found.');
     const row = this.requireRow(att.message_pk);
     // It counts as just opened: the space for downloads is made with older ones first.
     this.opened(row.id);
-    return usingFiles(attachmentDir(this.ctx, row.account_id, row.id), async () => use(await this.fileOf(att, row)));
+    return usingFiles(attachmentDir(this.ctx, row.account_id, row.id), async () => use(await this.fileOf(att, row, ctl)));
   }
 
   private held = new Map<string, () => void>();
 
   /** `hold`: keep the file until `releaseAttachment(hold)` (a window is asking the user what to do with it). */
-  prepareAttachment(attachmentId: number, hold?: string): Promise<PreparedAttachment> {
+  prepareAttachment(attachmentId: number, hold?: string, ctl?: PreviewFetch): Promise<PreparedAttachment> {
     if (hold === undefined) return this.withAttachment(attachmentId, (a) => Promise.resolve(a));
     return new Promise((resolve, reject) => {
       this.withAttachment(attachmentId, (a) => {
+        if (ctl?.aborted) throw cancelled(); // nobody waits any more: nothing is kept
         const released = new Promise<void>((r) => this.held.set(hold, r));
         resolve(a);
         return released;
-      }).catch(reject);
+      }, ctl).catch(reject);
     });
+  }
+
+  // ---------- attachments shown inside Letterdock (DESIGN-SPEC 3.17) ----------
+
+  private previews = new Map<string, PreviewFetch>();
+
+  /** The files of the same message, in the order of the window. */
+  previewList(attachmentId: number): PreviewList {
+    const att = this.ctx.messages.attachmentRow(attachmentId);
+    const row = att && this.ctx.messages.row(att.message_pk);
+    if (!att || !row) throw new AppException('NOT_FOUND', 'Attachment not found.');
+    const files = this.ctx.messages.attachments(row.id).filter((a) => !a.inline);
+    return { messageId: row.id, accountId: row.account_id, files: files.map((a) => ({ id: a.id, filename: a.filename, size: a.size })) };
+  }
+
+  /** Like `prepareAttachment` with a hold, but `previewProgress` tells how far it is and `cancelPreview` ends it. */
+  async preparePreview(attachmentId: number, hold: string): Promise<PreparedAttachment> {
+    const ctl: PreviewFetch = { started: false, aborted: false, times: {}, client: null, expected: null };
+    this.previews.set(hold, ctl);
+    try {
+      return await this.prepareAttachment(attachmentId, hold, ctl);
+    } catch (e) {
+      throw ctl.aborted ? cancelled() : e;
+    } finally {
+      this.previews.delete(hold);
+    }
+  }
+
+  /** Null: nothing is downloaded (not yet, or the message is on this PC). The numbers are those of the file, not of the mail. */
+  previewProgress(hold: string): PreviewProgress | null {
+    const ctl = this.previews.get(hold);
+    if (!ctl?.client || !ctl.expected) return null;
+    const got = Math.max(0, ctl.client.stats().received - (ctl.receivedBefore ?? 0));
+    const { file, message } = ctl.expected;
+    return message ? { received: Math.round(file * Math.min(1, got / message)), total: file } : { received: got, total: null };
+  }
+
+  /** The user does not want it any more. What was downloaded is thrown away; a file that is held is let go. */
+  cancelPreview(hold: string): void {
+    const ctl = this.previews.get(hold);
+    if (ctl) {
+      ctl.aborted = true;
+      // A download that has begun can only be ended with its connection.
+      if (ctl.client && ctl.accountId && this.sessions.has(ctl.accountId)) this.sessions.get(ctl.accountId).drop(ctl.client);
+    }
+    this.releaseAttachment(hold);
   }
 
   releaseAttachment(hold: string): void {
@@ -712,6 +772,7 @@ export class MessageService {
   private async fileOf(
     att: NonNullable<ReturnType<EngineContext['messages']['attachmentRow']>>,
     row: MessageRow,
+    ctl?: PreviewFetch,
   ): Promise<PreparedAttachment> {
     const filename = safeFileName(att.filename, `attachment-${att.id}`);
     if (att.cached_path) {
@@ -728,7 +789,13 @@ export class MessageService {
         /* cache file vanished: fetch again */
       }
     }
-    const source = await this.fetchSource(row);
+    if (ctl) {
+      ctl.accountId = row.account_id;
+      ctl.expected = { file: att.size ?? 0, message: att.size ? row.size : null };
+    }
+    // A mail that was opened is on this PC with its files: nothing to download, and it works offline.
+    const source = (await this.storedSource(row.id)) ?? (await this.fetchSource(row, 'user', ctl).finally(() => ctl && (ctl.client = null)));
+    if (ctl?.aborted) throw cancelled();
     const parsed = await this.reader.read(source).catch((e: Error) => {
       throw new AppException('INTERNAL', 'This attachment could not be read. Save the message as a file instead.', {
         details: e.message,
@@ -739,7 +806,12 @@ export class MessageService {
     const dir = attachmentDir(this.ctx, row.account_id, row.id);
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);
-    await writeFile(path, found.content);
+    try {
+      await writeFile(path, found.content);
+    } catch (e) {
+      await rm(path, { force: true }).catch(() => undefined); // (half a file, when the disk is full)
+      throw e;
+    }
     await markCached(path);
     this.ctx.messages.setAttachmentPath(att.id, path);
     return {

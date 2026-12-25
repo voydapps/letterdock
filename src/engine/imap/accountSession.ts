@@ -761,7 +761,7 @@ export class AccountSession {
     await this.bootstrap(gen);
   }
 
-  /** See `ConnTimings.openSilenceMs`, `WorkPool.doubt`, `giveUp` and `keepForUser`. */
+  /** See `ConnTimings.openSilenceMs`, `WorkPool.doubt`, `giveUp`, `drop` and `keepForUser`. */
   get openSilenceMs(): number {
     return this.t.openSilenceMs;
   }
@@ -773,6 +773,10 @@ export class AccountSession {
   }
   giveUp(client: ImapFlow): void {
     this.pool?.giveUp(client);
+  }
+
+  drop(client: ImapFlow): void {
+    this.pool?.drop(client);
   }
 
   /** The connection is up and can take commands (queued changes are only sent then). */

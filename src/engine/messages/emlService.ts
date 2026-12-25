@@ -7,6 +7,7 @@ import type { Address, AttachmentInfo, EmlComposeMode, EmlMessage, MessageBody, 
 import { EML_ERROR_TEXT, EML_MAX_BYTES, EML_MAX_OPEN, hasMsgMagic, type EmlErrorCode } from '../../shared/emlErrors';
 import { AppException } from '../../shared/errors';
 import { displayFileName } from '../../shared/fileName';
+import type { PreviewList } from '../../shared/internal';
 import type { EngineContext } from '../context';
 import { hasRemoteImages, makeSnippet } from './bodyUtils';
 import { fallbackText, htmlToLines } from './fallbackBody';
@@ -302,6 +303,13 @@ export class EmlService {
       contentType: a.info.contentType,
       data: new Uint8Array(a.content),
     };
+  }
+
+  /** The files of the message, in the order of the window (DESIGN-SPEC 3.17). */
+  previewList(token: string, attachmentId: number): PreviewList {
+    const files = this.require(token).attachments.filter((a) => !a.info.inline);
+    if (!files.some((a) => a.info.id === attachmentId)) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
+    return { messageId: null, accountId: null, files: files.map((a) => ({ id: a.info.id, filename: a.info.filename, size: a.info.size })) };
   }
 
   attachments(token: string): { filename: string; contentType: string; data: Uint8Array }[] {

@@ -387,6 +387,10 @@ export function createEngine(opts: EngineOptions): Engine {
       | 'engine.settings'
       | 'attachments.prepare'
       | 'attachments.release'
+      | 'preview.list'
+      | 'preview.prepare'
+      | 'preview.progress'
+      | 'preview.cancel'
       | 'messages.sourceBytes'
       | 'eml.open'
       | 'eml.close'
@@ -415,6 +419,10 @@ export function createEngine(opts: EngineOptions): Engine {
     'system.powerChanged': (r) => sessions.setOnBattery(r.onBattery),
     'attachments.prepare': (r) => messages.prepareAttachment(r.attachmentId, r.hold),
     'attachments.release': (r) => messages.releaseAttachment(r.hold),
+    'preview.list': (r) => (r.token === undefined ? messages.previewList(r.attachmentId) : eml.previewList(r.token, r.attachmentId)),
+    'preview.prepare': (r) => messages.preparePreview(r.attachmentId, r.hold),
+    'preview.progress': (r) => messages.previewProgress(r.hold),
+    'preview.cancel': (r) => messages.cancelPreview(r.hold),
     'messages.sourceBytes': (r) => messages.sourceBytes(r.messageId),
     'eml.open': (r) => eml.open(r),
     'eml.close': (r) => eml.close(r.token),

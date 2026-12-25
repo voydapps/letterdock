@@ -119,6 +119,19 @@ export interface PreparedAttachment {
   contentType: string;
 }
 
+/** The files of one message, for the preview (DESIGN-SPEC 3.17). Pictures inside the text are not in it. */
+export interface PreviewList {
+  /** Null for a message from a .eml file. */
+  messageId: number | null;
+  accountId: string | null;
+  files: { id: number; filename: string | null; size: number }[];
+}
+
+export interface PreviewProgress {
+  received: number;
+  total: number | null;
+}
+
 /** Main asks the engine (not in the public contract). */
 export interface MainToEngineMethods {
   'engine.init': { req: EngineInit; res: EngineInitResult };
@@ -135,6 +148,13 @@ export interface MainToEngineMethods {
   /** `hold`: a new word. The file is not deleted until `attachments.release` with the same word. */
   'attachments.prepare': { req: { attachmentId: number; hold?: string }; res: PreparedAttachment };
   'attachments.release': { req: { hold: string }; res: void };
+  /** All files of the message this one belongs to. `token`: of a .eml window. Rejects NOT_FOUND when it is gone. */
+  'preview.list': { req: { attachmentId: number; token?: string }; res: PreviewList };
+  /** Like `attachments.prepare`; main asks how far it is, and can end it (then it rejects with CANCELLED). */
+  'preview.prepare': { req: { attachmentId: number; hold: string }; res: PreparedAttachment };
+  'preview.progress': { req: { hold: string }; res: PreviewProgress | null };
+  /** Ends the download, or lets go of the file when it is here already. */
+  'preview.cancel': { req: { hold: string }; res: void };
   /** The raw message (RFC 822 bytes) and its subject, for "Save as .eml". Needs a connection. */
   'messages.sourceBytes': { req: { messageId: number }; res: { data: Uint8Array; subject: string } };
   /** Files picked in the native dialog: the engine copies them and returns opaque tokens. */

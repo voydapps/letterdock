@@ -605,6 +605,11 @@ export class WorkPool {
     this.onSilent();
   }
 
+  /** The user cancelled what this connection does. Nothing is wrong with the others. */
+  drop(client: ImapFlow): void {
+    if (this.busy.has(client)) this.discard(client);
+  }
+
   /** The connection ended while it was asked. Closed by the server says nothing about the others; silence does. */
   private gone(old: ImapFlow): void {
     if (silent.has(old)) this.dead(old);

@@ -32,7 +32,8 @@ const MAX_NAME = 56;
 export function widthOf(char: string): number {
   if (char > '\uFFFF') return 2.5;
   if (char > '\u024F') return 1.8;
-  if (/[MWmw@%&]/.test(char)) return 1.65;
+  if (/[MW@]/.test(char)) return 1.65;
+  if (/[mw%&]/.test(char)) return 1.5;
   return /[A-Z+=~<>#^\u00C0-\u00DE]/.test(char) ? 1.3 : 1;
 }
 

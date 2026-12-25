@@ -39,6 +39,27 @@ describe('words of HTML in the index and in previews', () => {
     expect(htmlToLines(html).split(/\s+/).join(' ')).toBe(text);
   });
 
+  it('words that are only in the HTML are found too, each once, and nothing else is added', () => {
+    const plain = 'Our Caf\u00e9 opens at nine every day, except on Sunday. See you there! https://shop.example.com/a/b/c?d=1';
+    expect(ftsText(plain, '<p>our CAFE opens, every day</p>')).toBe(plain);
+    expect(ftsText(plain, '<td>Terrace</td><td>terrace caf\u00e9</td><td>Garden</td>')).toBe(`${plain}\nTerrace Garden`);
+    expect(ftsText('store opensnine daily, and more than that', '<td>store opens</td><td>nine daily</td>')).toBe('store opensnine daily, and more than that\nopens nine');
+    // A word is added when it is only behind the end of what is indexed of the text; the added words have a limit.
+    const long = 'word '.repeat(30_000);
+    expect(ftsText(long, '<p>word other</p>')).toHaveLength(100 * 1024);
+    const many = Array.from({ length: 5000 }, (_, i) => `only${i}`).join(' ');
+    const got = ftsText('x'.repeat(60_000), `<p>${many}</p>`).slice(60_001);
+    expect(got.length).toBeGreaterThan(8000);
+    expect(got.length).toBeLessThanOrEqual(8 * 1024);
+    expect(many.startsWith(`${got} `)).toBe(true); // whole words
+  });
+
+  it('a break without a width inside a word of the text part', () => {
+    expect(ftsText('zero\u200bwidth news\u00adletter auto&#8203;mobile', null)).toBe('zerowidth newsletter automobile');
+    const thai = '\u0e2a\u0e27\u0e31\u0e2a\u0e14\u0e35\u200b\u0e04\u0e23\u0e31\u0e1a'; // there it stands between two words
+    expect(ftsText(thai, null)).toBe(thai);
+  });
+
   it('random mail: the same words, none joined and none split', () => {
     const LETTER = ['b', 'i', 'u', 'em', 'strong', 'span', 'font color="red"', 'sub', 'small'];
     const APART = ['td', 'th', 'tr', 'li', 'div', 'p', 'h1', 'center', 'dt', 'dd', 'a href="x"', 'span class="a"', 'b style="display:block"', 'address', 'caption', 'option', 'pre'];

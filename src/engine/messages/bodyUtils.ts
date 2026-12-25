@@ -422,20 +422,49 @@ function finishSnippet(s: string, max: number): string {
   return s.slice(0, max);
 }
 
+const LETTER = '[\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{N}]';
+/** A place where a word may be broken. (Not in other scripts: there it can stand between two words, as in Thai.) */
+const SOFT_BREAK = new RegExp(`(?<=${LETTER})[\\u00ad\\u200b]+(?=${LETTER})`, 'gu');
+
 /** A text part for the search index: "perch&eacute;" is found as a word, and padding is not text. */
 function wordsOfText(text: string): string {
   const head = text.length > SEARCH_INPUT_CHARS ? text.slice(0, SEARCH_INPUT_CHARS) : text;
-  const s = decodeText(head);
+  const s = decodeText(head).replace(SOFT_BREAK, '');
   return s === head ? text : stripInvisible(s).replace(/\u00a0/g, ' ');
+}
+
+const FTS_CHARS = 100 * 1024;
+/** Words that are only in the HTML: not more than this. */
+const MISSING_CHARS = 8 * 1024;
+/** A word as the search index sees it (unicode61: letters and digits, without accents and capitals). */
+const WORD = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
+const plainWord = (w: string): string => w.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase();
+
+/** The words of `html` that are not in `plain`, each once: the text part can leave out or join some of them. */
+function missingWords(plain: string, html: string): string {
+  const known = new Set<string>();
+  for (const [w] of plain.matchAll(WORD)) known.add(plainWord(w));
+  let out = '';
+  for (const [w] of html.matchAll(WORD)) {
+    const key = plainWord(w);
+    if (!key || known.has(key)) continue;
+    known.add(key);
+    if (out.length + w.length >= MISSING_CHARS) break;
+    out += (out ? ' ' : '') + w;
+  }
+  return out;
 }
 
 /** Text stored in the search index, capped at 100 KB (ARCHITECTURE 5.5). */
 export function ftsText(text: string | null, html: string | null): string {
   const plain = text && text.trim() ? wordsOfText(text) : '';
   const fromHtml = html ? stripHtml(html.slice(0, SEARCH_INPUT_CHARS)) : '';
+  if (!plain || !fromHtml) return (plain || fromHtml).slice(0, FTS_CHARS);
   // The text part can be just a footer, or "open this in your browser": then the words are in the HTML.
-  const src = !plain ? fromHtml : fromHtml.length > plain.trim().length ? `${plain}\n${fromHtml}` : plain;
-  return src.slice(0, 100 * 1024);
+  if (fromHtml.length > plain.trim().length) return `${plain}\n${fromHtml}`.slice(0, FTS_CHARS);
+  const start = plain.slice(0, FTS_CHARS);
+  const missing = missingWords(start, fromHtml.slice(0, FTS_CHARS));
+  return missing ? `${start}\n${missing}`.slice(0, FTS_CHARS) : start;
 }
 
 /** Hint for the UI: does the HTML pull in remote content (http/https images, srcset, CSS url())? */

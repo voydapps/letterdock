@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { AccountId, AppEvent, ScheduledCount, ScheduledItem } from '../../../shared/ipc';
+import { subjectLine } from '../../../shared/personName';
 import { call } from '../lib/api';
 import { whenText } from '../lib/schedule';
 import { toast, toastError } from './toasts';
@@ -86,7 +87,7 @@ export function handleScheduledEvent(e: AppEvent): void {
     );
     void useScheduled.getState().refetch();
   } else if (e.type === 'scheduled:failed') {
-    toastError(`Couldn't send "${e.subject || '(no subject)'}" on time.`, {
+    toastError(`Couldn't send "${subjectLine(e.subject)}" on time.`, {
       actionLabel: 'Open',
       onAction: () => useUi.getState().setView({ kind: 'outbox' }),
     });

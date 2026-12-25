@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { AppEvent, OutboxItem } from '../../../shared/ipc';
+import { subjectLine } from '../../../shared/personName';
 import { asAppError, call } from '../lib/api';
 import { toast, toastError } from './toasts';
 import { useUi } from './ui';
@@ -71,7 +72,7 @@ export function handleOutboxEvent(e: AppEvent): void {
   if (e.type === 'outbox:changed') {
     void useOutbox.getState().refetch();
   } else if (e.type === 'send:result') {
-    const subject = subjects.get(e.outboxId);
+    const subject = subjectLine(subjects.get(e.outboxId), '');
     const name = subject ? ` "${subject}"` : '';
     if (e.ok && !e.error) {
       // Messages that had an Undo toast need no second toast.

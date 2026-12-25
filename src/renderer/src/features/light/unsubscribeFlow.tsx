@@ -1,8 +1,7 @@
 // The Unsubscribe dialogs and steps (DESIGN-SPEC 3.13.1). This file loads the first time the user
 // presses Unsubscribe (dynamic import), so it costs nothing at start-up.
 import type { MessageHeader, UnsubscribeInfo, UnsubscribeMethodKind } from '../../../../shared/ipc';
-import { displayFileName } from '../../../../shared/fileName';
-import { personAddress, personName } from '../../../../shared/personName';
+import { displayLine, personAddress, personName, subjectLine } from '../../../../shared/personName';
 import { Button, Dialog, TextField } from '../../components/ui';
 import { Icon } from '../../components/Icon';
 import { useApp } from '../../store/app';
@@ -19,7 +18,7 @@ type Ctx = Pick<UnsubscribeRequest, 'header' | 'info' | 'onDone' | 'onBusy'>;
 const close = () => useUi.getState().set({ unsubscribe: null });
 
 function listLabel(h: MessageHeader, info: UnsubscribeInfo): string {
-  return h.from ? personName({ name: info.listName || h.from.name, address: h.from.address }) : displayFileName(info.listName ?? '') || senderName(null);
+  return h.from ? personName({ name: info.listName || h.from.name, address: h.from.address }) : displayLine(info.listName ?? '') || senderName(null);
 }
 
 /** Start from the button: the extra confirm for an unknown sender, else straight to the first method. */
@@ -157,7 +156,7 @@ function MailtoDialog({ req }: { req: UnsubscribeRequest }) {
         Letterdock will send a short email to {personAddress(m?.address ?? '')} from {account?.email} to ask them to stop.
       </p>
       <TextField label="To" value={personAddress(m?.address ?? '')} readOnly />
-      <TextField label="Subject" value={m?.subject || 'unsubscribe'} readOnly />
+      <TextField label="Subject" value={subjectLine(m?.subject, 'unsubscribe')} readOnly />
       <TextField label="From" value={account?.email ?? ''} readOnly />
       <div className="foot">
         <Button onClick={close}>Cancel</Button>

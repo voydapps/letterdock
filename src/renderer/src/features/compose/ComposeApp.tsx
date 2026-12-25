@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { MAX_SCHEDULED, type Account, type Address, type AppError, type ComposeDraft, type DraftAttachment, type PrepareComposeReq, type SendReq } from '../../../../shared/ipc';
+import { subjectLine } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Banner, Button, Dialog, IconButton, MenuHost, ToastHost, openMenuAt, useMenu } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -315,7 +316,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     changed();
   }, [accountId, to, cc, bcc, subject, atts, changed]);
 
-  const title = subject.trim() || 'New message';
+  const title = subjectLine(subject, 'New message');
   useEffect(() => {
     document.title = title;
   }, [title]);
@@ -672,7 +673,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         <span className="appico" aria-hidden="true">
           <Icon name="edit" />
         </span>
-        <b>{title}</b>
+        <b><bdi>{title}</bdi></b>
         <span className="cstatus" role="status">
           {status}
         </span>

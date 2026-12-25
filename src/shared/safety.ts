@@ -45,3 +45,41 @@ const INVISIBLE =
 export function stripInvisible(text: string): string {
   return text.replace(INVISIBLE, '');
 }
+
+/** Scripts that write with U+200C and U+200D: the letters join, or a sign between two consonants makes one of them. */
+const JOINING = [
+  'Arabic', 'Syriac', 'Nko', 'Mongolian', 'Devanagari', 'Bengali', 'Gurmukhi', 'Gujarati', 'Oriya', 'Tamil', 'Telugu',
+  'Kannada', 'Malayalam', 'Sinhala', 'Khmer', 'Myanmar', 'Tibetan',
+];
+/**
+ * An invisible character that does its work where it stands:
+ * - a joiner between two letters of one of these scripts (a vowel sign is part of its letter);
+ * - U+200D after the sign that takes the vowel away: the last letter of many Malayalam names;
+ * - U+200D between two pictures of one emoji, and U+FE0F after a picture or in a keycap;
+ * - the flags of England, Scotland and Wales, letter by letter: other text in these characters is hidden text.
+ */
+const AT_WORK = new RegExp(
+  [
+    ...JOINING.map((s) => `(?<=(?=[\\p{L}\\p{M}])\\p{scx=${s}})[\\u200C\\u200D](?=[\\u200C\\u200D]*(?=[\\p{L}\\p{M}])\\p{scx=${s}})`),
+    '(?<=[\\u094D\\u09CD\\u0A4D\\u0ACD\\u0B4D\\u0BCD\\u0C4D\\u0CCD\\u0D4D\\u0DCA])\\u200D',
+    '(?<=\\p{Extended_Pictographic}[\\uFE0F\\p{Emoji_Modifier}]?)\\u200D(?=\\p{Extended_Pictographic})',
+    '(?<=\\p{Extended_Pictographic})\\uFE0F',
+    '(?<=[0-9#*])\\uFE0F(?=\\u20E3)',
+    '(?<=\\u{1F3F4})\\u{E0067}\\u{E0062}(?:\\u{E0065}\\u{E006E}\\u{E0067}|\\u{E0073}\\u{E0063}\\u{E0074}|\\u{E0077}\\u{E006C}\\u{E0073})\\u{E007F}',
+  ].join('|'),
+  'gu',
+);
+
+/**
+ * For text that is read, not checked (names of people, subjects): like `stripInvisible`, but a character that a word or
+ * an emoji needs stays. Never for file names, links and addresses: two that look the same must be the same there.
+ */
+export function stripHidden(text: string): string {
+  if (text.search(INVISIBLE) < 0) return text;
+  let [out, at] = ['', 0];
+  for (const m of text.matchAll(AT_WORK)) {
+    out += stripInvisible(text.slice(at, m.index)) + m[0];
+    at = m.index + m[0].length;
+  }
+  return out + stripInvisible(text.slice(at));
+}

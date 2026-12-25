@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type MouseEvent as RME, type PointerEvent as RPE } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Account, Address, ConversationSort, DraftSyncState, Folder } from '../../../../shared/ipc';
-import { personAddress, personName } from '../../../../shared/personName';
+import { personAddress, personName, subjectLine } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import {
   AccountBadge,
@@ -1083,9 +1083,10 @@ export const MessageRow = memo(function MessageRow({
   ]
     .filter(Boolean)
     .join(', ');
+  const subject = subjectLine(m.subject);
   const aria = conv
-    ? `${m.snoozeReturnedAt ? 'Snoozed, back from snooze, ' : ''}${m.pinned ? 'Pinned, ' : ''}${m.muted ? 'Muted conversation, ' : ''}${looksRead ? 'Read' : 'Unread'}, ${m.flagged ? 'Flagged, ' : ''}${replied ? `${replied}, ` : ''}${m.hasAttachments ? 'Has attachment, ' : ''}conversation with ${who}, ${conv.count} messages${conv.unreadCount > 0 && !inOutbound ? `, ${conv.unreadCount} unread` : ''}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${conv.latest.fromMe ? 'You: ' : ''}${m.snippet}`
-    : `${label}, from ${who}, ${m.subject || '(no subject)'}, ${date}${account ? `, account ${account.displayName}` : ''}. ${m.snippet}`;
+    ? `${m.snoozeReturnedAt ? 'Snoozed, back from snooze, ' : ''}${m.pinned ? 'Pinned, ' : ''}${m.muted ? 'Muted conversation, ' : ''}${looksRead ? 'Read' : 'Unread'}, ${m.flagged ? 'Flagged, ' : ''}${replied ? `${replied}, ` : ''}${m.hasAttachments ? 'Has attachment, ' : ''}conversation with ${who}, ${conv.count} messages${conv.unreadCount > 0 && !inOutbound ? `, ${conv.unreadCount} unread` : ''}, ${subject}, ${date}${account ? `, account ${account.displayName}` : ''}. ${conv.latest.fromMe ? 'You: ' : ''}${m.snippet}`
+    : `${label}, from ${who}, ${subject}, ${date}${account ? `, account ${account.displayName}` : ''}. ${m.snippet}`;
   const youPrefix = conv?.latest.fromMe ? 'You: ' : '';
   const scopeWord = conv ? `conversation (${conv.count} messages)` : '';
   return (
@@ -1115,7 +1116,7 @@ export const MessageRow = memo(function MessageRow({
         const ids = alone ? [m.id] : useList.getState().selectedIds;
         const dragged = new Set(ids);
         const picked = useList.getState().items.filter((x) => dragged.has(x.id));
-        startDrag(e.nativeEvent, ids, picked.map((x) => x.accountId), m.subject);
+        startDrag(e.nativeEvent, ids, picked.map((x) => x.accountId), subject);
       }}
       onDragEnd={endDrag}
       onContextMenu={(e) => {
@@ -1185,7 +1186,7 @@ export const MessageRow = memo(function MessageRow({
       </div>
       <div className="sub2">
         <span className="t">
-          <Highlight text={m.subject || '(no subject)'} terms={terms} />
+          <bdi><Highlight text={subject} terms={terms} /></bdi>
         </span>
         {density === 'compact' ? <SnoozedChip at={m.snoozeReturnedAt} /> : null}
         {density === 'compact' && showBadge && account ? (

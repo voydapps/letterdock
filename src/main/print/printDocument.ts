@@ -2,7 +2,7 @@
 // strict CSP, so even a body that slipped past the renderer's sanitizer cannot run anything or load
 // anything except data: and the local image cache (letterdock-img:). Colors are always light.
 import { IMAGE_SCHEME } from '../../shared/imageProxy';
-import { personLine } from '../../shared/personName';
+import { personLine, subjectLine } from '../../shared/personName';
 
 export const PRINT_CSP = [
   "default-src 'none'",
@@ -176,7 +176,7 @@ function attachmentsHtml(list: PrintAttachment[]): string {
 }
 
 export function buildPrintDocument(i: PrintInput): string {
-  const subject = i.subject.trim() || '(no subject)';
+  const subject = subjectLine(i.subject);
   const rows: string[] = [];
   const row = (label: string, value: string) =>
     rows.push(`<tr><th>${label}</th><td>${escapeHtml(value)}</td></tr>`);
@@ -194,7 +194,7 @@ export function buildPrintDocument(i: PrintInput): string {
     `<!doctype html><html lang="en"><head><meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${PRINT_CSP}">` +
     `<title>${escapeHtml(subject)}</title><style>${CSS}</style></head><body>` +
-    `<div class="hdr"><h1>${escapeHtml(subject)}</h1><table>${rows.join('')}</table></div>` +
+    `<div class="hdr"><h1><bdi>${escapeHtml(subject)}</bdi></h1><table>${rows.join('')}</table></div>` +
     `<div class="mail-body"${scale < 1 ? ` style="zoom:${scale}"` : ''}>${body}</div>${attachmentsHtml(i.attachments ?? [])}</body></html>`
   );
 }

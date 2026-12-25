@@ -7,7 +7,7 @@ import { compile } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { isValidEmail } from '../accounts/autodiscover';
 import { tooMuchAt } from '../../shared/nesting';
-import { personLine } from '../../shared/personName';
+import { displayLine, personLine } from '../../shared/personName';
 import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../../shared/wordsApart';
 import { htmlToLines } from '../messages/fallbackBody';
 import { letters, withoutPreview } from './hiddenText';
@@ -215,7 +215,7 @@ export function forwardHtml(src: MessageBody, onFail?: QuoteFail): string {
     '---------- Forwarded message ----------',
     `From: ${whoLine(src.header.from)}`,
     `Date: ${formatDate(src.header.date)}`,
-    `Subject: ${src.header.subject}`,
+    `Subject: ${displayLine(src.header.subject)}`,
     `To: ${src.header.to.map(whoLine).join(', ')}`,
     ...(src.header.cc.length ? [`Cc: ${src.header.cc.map(whoLine).join(', ')}`] : []),
   ];

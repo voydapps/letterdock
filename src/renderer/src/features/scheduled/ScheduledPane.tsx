@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE } from 'react';
 import type { Account, Address, MessageBody, ScheduledDetail, ScheduledItem } from '../../../../shared/ipc';
-import { personName } from '../../../../shared/personName';
+import { personName, subjectLine } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Banner, Button, Dialog, EmptyState, IconButton, Initials, Skeleton, useMenu, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -223,7 +223,7 @@ function ScheduledRow({
   const who = toLine(it.to);
   const when = rowWhenText(it.sendAt, now);
   const busy = it.status === 'sending';
-  const aria = `${who}, ${it.subject || '(no subject)'}, ${st ? st.text : `scheduled for ${whenText(it.sendAt, now)}`}${it.hasAttachments ? ', has attachment' : ''}${account ? `, account ${account.displayName}` : ''}. ${it.snippet}`;
+  const aria = `${who}, ${subjectLine(it.subject)}, ${st ? st.text : `scheduled for ${whenText(it.sendAt, now)}`}${it.hasAttachments ? ', has attachment' : ''}${account ? `, account ${account.displayName}` : ''}. ${it.snippet}`;
   return (
     <div
       id={`sch-${it.id}`}
@@ -256,7 +256,7 @@ function ScheduledRow({
         </span>
       </div>
       <div className="sub2">
-        <span className="t">{it.subject || '(no subject)'}</span>
+        <span className="t"><bdi>{subjectLine(it.subject)}</bdi></span>
         {density === 'compact' && showBadge && account ? <AccountBadge color={color} name={account.displayName} letter={account.badge} /> : null}
       </div>
       {density !== 'compact' ? (
@@ -266,7 +266,7 @@ function ScheduledRow({
         </div>
       ) : null}
       {!busy ? (
-        <div className="hov" role="group" aria-label={`Actions for ${it.subject || 'this message'}`}>
+        <div className="hov" role="group" aria-label={`Actions for ${subjectLine(it.subject, 'this message')}`}>
           <IconButton icon="send" label="Send now" size="sm" tabIndex={-1} onClick={(e) => { e.stopPropagation(); void sendNowScheduled(it); }} />
           <IconButton icon="pencil" label="Edit" size="sm" tabIndex={-1} onClick={(e) => { e.stopPropagation(); void editScheduled(it); }} />
           <IconButton icon="x" label="Cancel send" size="sm" tabIndex={-1} onClick={(e) => { e.stopPropagation(); void cancelScheduled(it); }} />
@@ -344,7 +344,7 @@ function ScheduledMessage({ item }: { item: ScheduledItem }) {
     <div className="rbody">
       <div className="rin centered">
         <ScheduledBanner item={item} now={now} />
-        <div className="rsub">{item.subject || '(no subject)'}</div>
+        <div className="rsub"><bdi>{subjectLine(item.subject)}</bdi></div>
         <div className="rhead">
           <Initials name={account?.displayName ?? ''} className="lg" />
           <div className="who">

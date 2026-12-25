@@ -2,7 +2,7 @@
 // Pure logic: Electron's Notification and the window are injected, so it can be tested.
 import type { AppSettings, MessageHeader } from '../shared/ipc';
 import { messageKey } from '../shared/messageKey';
-import { personName } from '../shared/personName';
+import { displayLine, personName, subjectLine } from '../shared/personName';
 import { TEST_TOAST_CONTEXT, type ToastContext } from './toast';
 import { capLine, mailLines } from './toastText';
 
@@ -124,7 +124,7 @@ export class Notifier {
         prefs.showPreview
           ? {
               title: capLine(sender),
-              lines: mailLines(m.subject, m.snippet),
+              lines: mailLines(displayLine(m.subject), m.snippet),
               silent,
               onClick: () => this.d.focusMain(context),
               ...extra,
@@ -149,7 +149,7 @@ export class Notifier {
       const sender = m.from ? personName(m.from) : 'Unknown sender';
       this.d.show({
         title: 'Snoozed mail is back',
-        lines: [capLine(sender), capLine(m.subject || '(no subject)')],
+        lines: [capLine(sender), capLine(subjectLine(m.subject))],
         silent,
         onClick: () => this.d.focusMain(contextOf(m)),
       });

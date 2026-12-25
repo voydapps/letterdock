@@ -10,7 +10,8 @@
 import { promisify } from 'node:util';
 import { inflate as inflateCb } from 'node:zlib';
 import type { EngineContext } from '../context';
-import { decodeText, dropCutCode, isGeneratedText, isPadded, makeSnippet, PREVIEW_CHARS } from './bodyUtils';
+import { decodeText, dropCutCode, isPadded, makeSnippet, PREVIEW_CHARS, PREVIEW_INPUT_CHARS } from './bodyUtils';
+import { ownTextPart } from './fallbackBody';
 
 const inflate = promisify(inflateCb);
 const PAGE = 50;
@@ -23,11 +24,11 @@ const CODES_DONE = 'snippet_codes_done';
 /** Rows of the message table that one step of the codes repair looks through. */
 const CODES_SPAN = 1000;
 
-function getKv(ctx: EngineContext, key: string): string | null {
+export function getKv(ctx: EngineContext, key: string): string | null {
   const r = ctx.db.prepare('SELECT v FROM kv WHERE k = ?').get(key) as { v: string } | undefined;
   return r?.v ?? null;
 }
-function setKv(ctx: EngineContext, key: string, value: string): void {
+export function setKv(ctx: EngineContext, key: string, value: string): void {
   ctx.db
     .prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
     .run(key, value);
@@ -37,6 +38,25 @@ interface Row {
   id: number;
   folderId: number;
   snippet: string;
+}
+
+/**
+ * Is this stored text one that the mail parser made from the HTML (before 0.7), not a part of the mail?
+ * `source`: the raw message, when it is stored.
+ */
+function isGeneratedText(text: string, html: string, source: Uint8Array | null): boolean {
+  const start = (s: string | null, h: string | null) => makeSnippet(s, h).slice(0, 40);
+  if (source) {
+    const own = ownTextPart(source);
+    if (own === null) return true;
+    // (Else the text that the parser made can stand before it: a mailing list adds its footer as a text part.)
+    if (own !== undefined && start(own, null) === start(text, null)) return false;
+  }
+  if (/\[data:[a-z]+\//i.test(text.slice(0, PREVIEW_INPUT_CHARS))) return true;
+  // The same words, but some in capitals (headings).
+  const a = start(text, null);
+  const b = start(null, html);
+  return a !== b && a.toLowerCase() === b.toLowerCase();
 }
 
 export class SnippetRepair {
@@ -144,7 +164,7 @@ export class SnippetRepair {
     if (!body) return true;
     const own = body.html && body.text?.trim() && isGeneratedText(body.text, body.html, source) ? null : body.text;
     const snippet = makeSnippet(own, body.html);
-    if (snippet !== r.snippet) {
+    if (snippet && snippet !== r.snippet) {
       this.ctx.messages.rewriteSnippets([{ id: r.id, snippet }]);
       this.changed.push(r);
     }

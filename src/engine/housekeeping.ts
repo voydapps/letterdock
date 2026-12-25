@@ -19,6 +19,8 @@ const FIRST_LOOK_MS = 3 * MINUTE;
 const LOOK_EVERY_MS = 10 * MINUTE;
 /** No request from the windows for this long counts as idle. */
 const IDLE_MS = MINUTE;
+/** Right after a request the engine belongs to the user. */
+const BUSY_MS = 3000;
 /** A job that waits for a quiet moment longer than this runs anyway. */
 const PATIENCE_MS = 2 * DAY;
 /** In a bigger database the check leaves out the stored bodies and the search index (both can be rebuilt). */
@@ -31,6 +33,8 @@ export interface HousekeepingOptions {
   /** The database file, or null (in memory: no backups). */
   dbFile: string | null;
   nativeBinding?: string;
+  /** The mail was opened by an older version since this one closed it. (Runs in a transaction.) */
+  onOlderVersion?: () => void;
 }
 
 /**
@@ -90,6 +94,8 @@ export class Housekeeping {
   private running: Promise<void> | null = null;
   private lastRequest = 0;
   private uncleanStart = false;
+  /** The start is written down. (Else the end is not either: the next start must see who was here before.) */
+  private started = false;
   /** Backups that must not stay (an account was removed). */
   private replaceBackups = false;
 
@@ -116,8 +122,17 @@ export class Housekeeping {
     this.stopped = false;
     this.lastRequest = this.ctx.now();
     try {
-      this.uncleanStart = this.note('hk.clean_exit') === '0';
-      this.setNote('hk.clean_exit', '0');
+      const end = this.note('hk.clean_exit');
+      this.uncleanStart = end === '0';
+      // Up to 0.9.1 the note is 0 while the app runs and 1 after its end. This version ends with 2, and has a note of its
+      // own. (Not noticed: this version crashed, and then the older one did too.)
+      const older = end === '1' || (end === '0' && this.note('hk.own_exit') === 'closed');
+      this.ctx.db.transaction(() => {
+        if (older) this.opts.onOlderVersion?.();
+        this.setNote('hk.clean_exit', '0');
+        this.setNote('hk.own_exit', 'open');
+      })();
+      this.started = true;
     } catch (e) {
       noteDbError(e);
     }
@@ -136,6 +151,11 @@ export class Housekeeping {
   /** The user did something (any request from a window). */
   touch(): void {
     this.lastRequest = this.ctx.now();
+  }
+
+  /** The user did something just now. */
+  busy(): boolean {
+    return Math.abs(this.ctx.now() - this.lastRequest) < BUSY_MS;
   }
 
   private look(ms: number): void {
@@ -157,7 +177,12 @@ export class Housekeeping {
     this.timer = null;
     await this.running?.catch(() => undefined);
     try {
-      this.setNote('hk.clean_exit', '1');
+      if (this.started) {
+        this.ctx.db.transaction(() => {
+          this.setNote('hk.clean_exit', '2');
+          this.setNote('hk.own_exit', 'closed');
+        })();
+      }
     } catch {
       /* the next start checks the database */
     }

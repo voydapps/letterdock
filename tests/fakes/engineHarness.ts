@@ -47,6 +47,8 @@ export interface HarnessOptions {
   connTimings?: Partial<ConnTimings>;
   /** Real pauses between the tries of queued changes, times this. Default: no tries by themselves for a while. */
   actionPauseScale?: number;
+  /** Wait before the repair of the search words. Default: 3600000 (never in a test). */
+  wordsRepairDelayMs?: number;
   log?: Logger;
   appVersion?: string;
   /** The worker thread that reads big mail (see REAL_PARSE_WORKER). Default: none, all in this process. */
@@ -142,6 +144,7 @@ export async function createHarness(
     prefetchPauseMs: opts.prefetchPauseMs,
     gapCheckDelayMs: opts.gapCheckDelayMs ?? 3_600_000,
     snippetRepairDelayMs: 0,
+    wordsRepairDelayMs: opts.wordsRepairDelayMs ?? 3_600_000,
     online: opts.online,
     appVersion: opts.appVersion,
     parseWorkerFile: opts.parseWorkerFile,

@@ -27,6 +27,8 @@ interface Part {
   charset: string;
   encoding: string;
   boundary: string;
+  /** The mail parser gives it as a file, not as text. */
+  attached: boolean;
   body: string;
 }
 
@@ -59,6 +61,7 @@ function readPart(raw: string): Part {
     type: (/^[^\s;]+/.exec(type)?.[0] ?? 'text/plain').toLowerCase(),
     charset: param(type, 'charset'),
     boundary: param(type, 'boundary'),
+    attached: !/^(?:inline)?(?:;|$)/i.test((headers.get('content-disposition') ?? '').replace(/\s/g, '')),
     encoding: (headers.get('content-transfer-encoding') ?? '').trim().toLowerCase(),
     body: end < 0 ? raw.slice(start) : raw.slice(raw[end + 1] === '\n' ? end + 2 : end + 3),
   };
@@ -132,4 +135,33 @@ export function fallbackText(source: Uint8Array): string {
     /* show the source */
   }
   return raw.slice(0, FALLBACK_TEXT_CHARS);
+}
+
+const MAX_START_CHARS = 256 * 1024;
+
+/**
+ * The start of the first part with text that the mail has of its own (not a file, and not empty). Null: it has none.
+ * Undefined: that can not be told.
+ */
+export function ownTextPart(source: Uint8Array): string | null | undefined {
+  try {
+    // In the order of the mail: the last one here is the next one to look at.
+    const todo = [{ raw: Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1'), depth: 0 }];
+    for (let next = todo.pop(); next; next = todo.pop()) {
+      const { raw, depth } = next;
+      const p = readPart(depth > 0 && /^\r?\n/.test(raw) ? `X:\n${raw}` : raw); // (a part can have no headers at all)
+      if (p.type.startsWith('multipart/')) {
+        const inside = children(p);
+        if (depth >= MAX_LEVELS || inside.length === 0 || inside.length + todo.length >= MAX_PARTS) return undefined;
+        for (const c of inside.reverse()) todo.push({ raw: c, depth: depth + 1 });
+      } else if (!p.attached && (p.type === 'text/plain' || !p.type.includes('/'))) {
+        const text = decode({ ...p, body: p.body.slice(0, MAX_START_CHARS) });
+        if (text.trim()) return text;
+      }
+    }
+    return null;
+  } catch {
+    /* (not told) */
+  }
+  return undefined;
 }

@@ -2,7 +2,6 @@
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, nativeTheme, net, shell } from 'electron';
-import { convert as htmlToText } from 'html-to-text';
 import type {
   DraftAttachment,
   IpcReq,
@@ -32,6 +31,7 @@ import { attachmentDialog } from './attachmentOpen';
 import { saveAttachmentsToFolder } from './emlSave';
 import { copyMailFile, markMailFile, writeMailFile } from './mailFile';
 import { buildPrintDocument } from './print/printDocument';
+import { printText } from './print/printText';
 import { printDocument, type PrintDeps } from './print/printWindow';
 import { SavedPaths, saveEml } from './saveEml';
 import { postOneClick } from './unsubscribe/oneClick';
@@ -98,19 +98,8 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
   const savedPaths = new SavedPaths();
 
   async function printMessage(h: MessageHeader, body: MessageBody | null, bodyHtml: string | undefined): Promise<PrintMessageRes> {
-    let text = '';
-    if (bodyHtml === undefined && body) {
-      // No sanitized HTML given: print the plain text (made from the HTML if there is no text part).
-      text =
-        body.text ??
-        (body.html
-          ? htmlToText(body.html, {
-              wordwrap: false,
-              limits: { maxDepth: 500 }, // as in engine/smtp/mime.ts: no stack overflow on hostile mail
-              selectors: [{ selector: 'img', format: 'skip' }],
-            })
-          : '');
-    }
+    // No sanitized HTML given: print the plain text.
+    const text = bodyHtml === undefined && body ? printText(body) : '';
     const html = buildPrintDocument({
       subject: h.subject,
       from: h.from,

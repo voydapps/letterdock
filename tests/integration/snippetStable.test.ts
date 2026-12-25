@@ -101,4 +101,40 @@ describe('repair v4 of stored previews', () => {
     expect(ctx.messages.row(added[0]!)!.snippet).toBe('x');
     db.close();
   });
+
+  it('a text part in the source is believed, and no preview gets empty', async () => {
+    const { ctx, db } = makeCtx();
+    ctx.accounts.insert(makeAccount(), 1);
+    db.prepare("INSERT INTO folder (id, account_id, path, name, role) VALUES (1,'acc-1','INBOX','Inbox','inbox')").run();
+    const html = `<h1>Big news</h1><p>${LONG}</p>`;
+    const caps = `BIG NEWS\n\n${LONG}`;
+    const own = `BIG NEWS ${LONG}`;
+    const fromHtml = `Big news ${LONG}`;
+    const mail = (...parts: string[]) => `Subject: x\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n${parts.map((p) => `--b\r\n${p}\r\n`).join('')}--b--\r\n`;
+    const htmlPart = `Content-Type: text/html\r\n\r\n${html}`;
+    const inner = (head: string) => mail(`Content-Type: multipart/alternative; boundary=c\r\n\r\n--c\r\n${head}\r\n\r\n${caps}\r\n--c\r\n${htmlPart}\r\n--c--`);
+    const rows: { name: string; source: string | null; text: string | null; html: string; snippet: string; want: string }[] = [
+      { name: 'a text part in capitals', source: mail(`Content-Type: text/plain\r\n\r\n${caps}`, htmlPart), text: caps, html, snippet: own, want: own },
+      { name: 'without a type', source: mail(`\r\n${caps}`, htmlPart), text: caps, html, snippet: own, want: own },
+      { name: 'only another header', source: inner('Content-Language: en'), text: caps, html, snippet: own, want: own },
+      { name: 'a space in the header', source: inner('Content-Type : text/plain'), text: caps, html, snippet: own, want: own },
+      { name: 'the type on the next line', source: inner('Content-Type:\r\n text/plain; charset=utf-8'), text: caps, html, snippet: own, want: own },
+      { name: 'base64', source: mail(`Content-Transfer-Encoding: base64\r\n\r\n${Buffer.from(caps).toString('base64')}`, htmlPart), text: caps, html, snippet: own, want: own },
+      { name: 'only HTML', source: mail(htmlPart), text: caps, html, snippet: own, want: fromHtml },
+      { name: 'the text is an attachment', source: mail(htmlPart, 'Content-Type: text/plain; name=a.txt\r\nContent-Disposition: attachment\r\n\r\nnotes'), text: caps, html, snippet: own, want: fromHtml },
+      { name: 'the text part has no text', source: mail('Content-Type: text/plain\r\n\r\n \r\n', htmlPart), text: caps, html, snippet: own, want: fromHtml },
+      { name: 'the text part is the footer of a list, after the text that the parser made', source: mail(htmlPart, 'Content-Type: text/plain\r\n\r\nTo leave the list, write to us.'), text: `${caps}\nTo leave the list, write to us.`, html, snippet: own, want: fromHtml },
+      { name: 'a text part one level down, and a footer after it', source: `Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\n${inner('Content-Type: text/plain').replaceAll('boundary="b"', 'boundary="d"').replaceAll('--b', '--d')}\r\n--b\r\nContent-Type: text/plain\r\n\r\nTo leave the list, write to us.\r\n--b--`, text: `${caps}\nTo leave the list, write to us.`, html, snippet: `${own} To leave the list, write to us.`, want: `${own} To leave the list, write to us.` },
+      { name: 'nothing to read in the HTML', source: mail('Content-Type: text/html\r\n\r\n<img src=x>'), text: '[x]', html: '<img src="x">', snippet: 'Hello Ann', want: 'Hello Ann' },
+      { name: 'the same, without a source', source: null, text: null, html: '<img src="x">', snippet: 'Hello Ann', want: 'Hello Ann' },
+    ];
+    const { added } = ctx.messages.upsertHeaders(rows.map((_, i) => header({ folderId: 1, uid: i + 1 })));
+    rows.forEach((r, i) => ctx.messages.saveBody(added[i]!, { ...r, rawZ: r.source === null ? null : raw(r.source), attachments: [], ftsBodyText: '' }, 1));
+    const job = new SnippetRepair(ctx);
+    job.start();
+    await job.whenDone();
+    const got = ctx.messages.headers(added).map((m, i) => [rows[i]!.name, m.snippet]);
+    expect(got).toEqual(rows.map((r) => [r.name, r.want]));
+    db.close();
+  });
 });

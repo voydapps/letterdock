@@ -3,9 +3,12 @@
 // attachment files that MailComposer streams.
 import { randomUUID } from 'node:crypto';
 import MailComposer from 'nodemailer/lib/mail-composer';
-import { convert } from 'html-to-text';
+import { compile } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { isValidEmail } from '../accounts/autodiscover';
+import { tooMuchAt } from '../../shared/nesting';
+import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../../shared/wordsApart';
+import { htmlToLines } from '../messages/fallbackBody';
 import { letters, withoutPreview } from './hiddenText';
 
 // ---------- small text helpers ----------
@@ -30,22 +33,33 @@ export function textToHtml(text: string): string {
  */
 export const HTML_TO_TEXT_LIMITS = { maxDepth: 500 };
 
+let converter: ((html: string) => string) | null = null;
+
 /** HTML to readable plain text (for the text/plain alternative and for quoting). */
 export function htmlToPlain(html: string): string {
-  return convert(html, {
+  if (tooMuchAt(html) >= 0) return htmlToLines(html); // it would take the converter many seconds
+  // Made once: reading all the settings takes longer than a small mail.
+  converter ??= compile({
     wordwrap: false,
     limits: HTML_TO_TEXT_LIMITS,
+    formatters: APART_FORMATTERS,
     selectors: [
-      { selector: 'a', options: { hideLinkHrefIfSameAsText: true, ignoreHref: false } },
       // Pictures never reach the text: not their address (a hidden tracking pixel would show as
-      // "[https://...]") and not their alt text. Headings keep the sender's capitals.
-      { selector: 'img', format: 'skip' },
+      // "[https://...]") and not their alt text.
+      ...APART_SELECTORS,
+      { selector: 'a', options: { hideLinkHrefIfSameAsText: true, ignoreHref: false } },
+      // Headings keep the sender's capitals.
       ...(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const).map((selector) => ({ selector, options: { uppercase: false } })),
       { selector: 'table', options: { uppercaseHeaderCells: false } },
       { selector: 'style', format: 'skip' },
       { selector: 'script', format: 'skip' },
     ],
   });
+  try {
+    return converter(joinNoWidth(html));
+  } catch {
+    return htmlToLines(html); // (it can not count a list from 10000 in Roman numbers, for example)
+  }
 }
 
 const MAX_QUOTE_CHARS = 200_000;

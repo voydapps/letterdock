@@ -34,6 +34,7 @@ import { ConversationService } from './messages/conversationService';
 import { RulesService } from './messages/rulesService';
 import { ThreadBackfill } from './messages/threadBackfill';
 import { SnippetRepair } from './messages/snippetRepair';
+import { WordsRepair } from './messages/wordsRepair';
 import { ContactService } from './contacts/contactService';
 import { pruneBodyCache } from './messages/bodyCache';
 import { LightUndo } from './messages/lightShared';
@@ -81,6 +82,8 @@ export interface EngineOptions {
   senderFillDelayMs?: number;
   /** Test-only: wait after the start before the one-time repair of list snippets (default 5000). */
   snippetRepairDelayMs?: number;
+  /** Test-only: wait after that before the one-time repair of the search words (default 30000). */
+  wordsRepairDelayMs?: number;
   /** Messages per batch when rules run on a folder (default 500). */
   rulesBatchSize?: number;
   /** What Windows says about the network when the engine starts (default: online). */
@@ -214,6 +217,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const housekeeping = new Housekeeping(ctx, {
     dbFile: opts.db ? null : join(opts.dataDir, DB_FILE),
     nativeBinding: opts.nativeBinding,
+    onOlderVersion: () => wordsRepair.startOver(),
   });
   ctx.onAccountRemoving = (id) => housekeeping.accountRemoving(id);
   ctx.onAccountStays = (id) => housekeeping.accountStays(id);
@@ -224,6 +228,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const senders = new SendersService(ctx, actions, sessions, unsubscribe, jobs);
   const threadBackfill = new ThreadBackfill(ctx);
   const snippetRepair = new SnippetRepair(ctx, () => sessions.readSnippetsAgain());
+  const wordsRepair = new WordsRepair(ctx, () => sessions.onBattery || sessions.workQueued() || housekeeping.busy());
   ctx.hub.threadSource = {
     keysOf: (ids) => ctx.messages.threadKeysOf(ids),
     drain: () => ctx.messages.drainTouchedThreads(),
@@ -579,6 +584,8 @@ export function createEngine(opts: EngineOptions): Engine {
         );
       });
       phase('housekeeping', () => housekeeping.start());
+      // (After it: it knows whether an older version was here.)
+      phase('wordsRepair', () => wordsRepair.start(opts.wordsRepairDelayMs ?? 30_000, snippetRepair.whenDone()));
       if ('repaired' in opened && opened.repaired) repairToldTo(db);
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');
@@ -590,6 +597,7 @@ export function createEngine(opts: EngineOptions): Engine {
       cacheTimer = null;
       threadBackfill.stop();
       snippetRepair.stop();
+      wordsRepair.stop();
       scheduled.stop();
       snooze.stop();
       messages.close();

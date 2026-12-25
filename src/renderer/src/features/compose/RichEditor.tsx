@@ -1,16 +1,21 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from 'react';
 import DOMPurify from 'dompurify';
 import { Icon, type IconName } from '../../components/Icon';
+import { readableText } from '../../lib/composeRescue';
 import { escapeHtml } from '../../lib/format';
 import { ownClassSelector } from '../../lib/quotes';
 import { softBreakCells } from '../../lib/sanitize';
+import { tablesToLines } from '../../lib/pasteTables';
 
 // Only plain formatting survives a paste or a draft reload (no scripts, no foreign styles).
 const purify = DOMPurify(window);
 const PASTE_TAGS = ['a', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'p', 'br', 'div', 'ul', 'ol', 'li', 'blockquote', 'h1', 'h2', 'h3', 'pre', 'code', 'span'];
 
+/** More HTML than this is pasted as plain text. */
+const MAX_PASTE_CHARS = 10 * 1024 * 1024;
+
 function cleanPaste(html: string): string {
-  return purify.sanitize(html, {
+  return purify.sanitize(tablesToLines(html), {
     ALLOWED_TAGS: PASTE_TAGS,
     ALLOWED_ATTR: ['href'],
     ALLOW_DATA_ATTR: false,
@@ -115,7 +120,7 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         if (!el.current) return '';
         const clone = el.current.cloneNode(true) as HTMLElement;
         clone.querySelectorAll(`blockquote, ${ownClassSelector('signature')}, ${ownClassSelector('quote-intro')}`).forEach((n) => n.remove());
-        return clone.textContent ?? '';
+        return readableText(clone);
       },
       focusStart: () => {
         const e = el.current;
@@ -291,7 +296,13 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         }
         if (html) {
           e.preventDefault();
-          const clean = cleanPaste(html);
+          let clean = '';
+          try {
+            // (So much HTML would stop the window for a long time.)
+            if (html.length <= MAX_PASTE_CHARS || !text) clean = cleanPaste(html);
+          } catch {
+            /* the plain text then */
+          }
           if (clean.trim()) document.execCommand('insertHTML', false, clean);
           else if (text) document.execCommand('insertText', false, text);
         }

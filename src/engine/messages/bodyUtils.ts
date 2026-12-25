@@ -1,5 +1,6 @@
 // Pure helpers for cached bodies.
 import {
+  dropTags,
   hasRemoteImageTag,
   hasRemoteValue,
   replaceBlocks,
@@ -190,7 +191,7 @@ export function stripHtml(html: string): string {
   if (unclosed) s = s.slice(0, unclosed.index) + ' ';
   s = s.replace(/<br\s*\/?>|<\/(?:p|div|li|tr|h[1-6])>/gi, ' ');
   // All other tags, and a tag that is cut off at the end of the chunk.
-  s = replaceDelimited(s, '<', '>', 'drop');
+  s = dropTags(s);
   s = stripInvisible(decodeEntities(s));
   return stripCss(s).replace(/\s+/g, ' ').trim();
 }
@@ -399,42 +400,87 @@ function snippetFrom(fullText: string | null, fullHtml: string | null, max: numb
   return fullerPreview(fromText, previewOfHtml(html, max));
 }
 
-/**
- * Is this stored text one that the mail parser made from the HTML (before 0.7), not a part of the mail?
- * `source`: the raw message, when it is stored. For the repair job only.
- */
-export function isGeneratedText(text: string, html: string, source: Uint8Array | null): boolean {
-  if (source) {
-    const raw = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1');
-    if (!/^content-type:\s*text\/plain\b/im.test(raw)) return true;
-  }
-  if (/\[data:[a-z]+\//i.test(text.slice(0, PREVIEW_INPUT_CHARS))) return true;
-  // The same words, but some in capitals (headings).
-  const a = makeSnippet(text, null).slice(0, 40);
-  const b = makeSnippet(null, html).slice(0, 40);
-  return a !== b && a.toLowerCase() === b.toLowerCase();
-}
-
 /** Last guard: escaped markup (&lt;div&gt;) still there after cleaning is stripped once more. */
 function finishSnippet(s: string, max: number): string {
   if (s && looksLikeMarkup(s)) s = cleanSnippetText(stripHtml(s));
   return s.slice(0, max);
 }
 
+const LETTER = '[\\p{Script=Latin}\\p{Script=Greek}\\p{Script=Cyrillic}\\p{N}]';
+/** A place where a word may be broken. (Not in other scripts: there it can stand between two words, as in Thai.) */
+const SOFT_BREAK = new RegExp(`(?<=${LETTER})[\\u00ad\\u200b]+(?=${LETTER})`, 'gu');
+
 /** A text part for the search index: "perch&eacute;" is found as a word, and padding is not text. */
 function wordsOfText(text: string): string {
   const head = text.length > SEARCH_INPUT_CHARS ? text.slice(0, SEARCH_INPUT_CHARS) : text;
-  const s = decodeText(head);
+  const s = decodeText(head).replace(SOFT_BREAK, '');
   return s === head ? text : stripInvisible(s).replace(/\u00a0/g, ' ');
+}
+
+const FTS_CHARS = 100 * 1024;
+/** Words that are only in the HTML: not more than this, on top of it. */
+const MISSING_CHARS = 8 * 1024;
+/** A word as the search index sees it (unicode61: letters and digits, without accents and capitals). */
+const WORD = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
+/** (A very long one keeps its accents: to sort a long row of them takes seconds.) */
+const plainWord = (w: string): string => (w.length > 100 ? w : w.normalize('NFD').replace(/\p{M}+/gu, '')).toLowerCase();
+
+/** The words of `html` that are not in `plain`, each once: the text part can leave out or join some of them. */
+function missingWords(plain: string, html: string): string {
+  const known = new Set<string>();
+  for (const [w] of plain.matchAll(WORD)) known.add(plainWord(w));
+  let out = '';
+  for (const [w] of html.matchAll(WORD)) {
+    const key = plainWord(w);
+    if (!key || known.has(key)) continue;
+    known.add(key);
+    if (out.length + w.length >= MISSING_CHARS) continue;
+    out += (out ? ' ' : '') + w;
+  }
+  return out;
 }
 
 /** Text stored in the search index, capped at 100 KB (ARCHITECTURE 5.5). */
 export function ftsText(text: string | null, html: string | null): string {
   const plain = text && text.trim() ? wordsOfText(text) : '';
   const fromHtml = html ? stripHtml(html.slice(0, SEARCH_INPUT_CHARS)) : '';
+  if (!plain || !fromHtml) return (plain || fromHtml).slice(0, FTS_CHARS);
   // The text part can be just a footer, or "open this in your browser": then the words are in the HTML.
-  const src = !plain ? fromHtml : fromHtml.length > plain.trim().length ? `${plain}\n${fromHtml}` : plain;
-  return src.slice(0, 100 * 1024);
+  if (fromHtml.length > plain.trim().length) return `${plain}\n${fromHtml}`.slice(0, FTS_CHARS);
+  const start = plain.slice(0, FTS_CHARS);
+  const missing = missingWords(start, fromHtml.slice(0, FTS_CHARS));
+  return missing ? `${start}\n${missing}` : start;
+}
+
+/** A word that was cut in pieces has not more of them than this. */
+const MAX_PIECES = 20;
+
+/**
+ * For the repair of stored mail: `now` with the words of the index text `old` that would get lost. The pieces of a word
+ * that is one word now ("W ord") are not lost. Each kept word gets its own line, and only words on one line can be pieces:
+ * so a second time gives the same.
+ */
+export function keepWords(old: string, now: string): string {
+  if (old === now) return now;
+  const have = new Set<string>();
+  for (const [w] of now.matchAll(WORD)) have.add(plainWord(w));
+  const found = [...old.matchAll(WORD)];
+  const words = found.map(([w]) => w);
+  const keys = words.map(plainWord);
+  const newLine = found.map((m, i) => i > 0 && old.slice(found[i - 1]!.index + words[i - 1]!.length, m.index).includes('\n'));
+  /** Up to here the words are pieces of a word. */
+  let end = 0;
+  const lost: string[] = [];
+  keys.forEach((key, i) => {
+    let joined = key;
+    for (let k = i + 1; k < keys.length && k < i + MAX_PIECES && joined.length <= 100 && !newLine[k]; k++) {
+      joined += keys[k]!;
+      if (k >= end && have.has(joined)) end = k + 1;
+    }
+    if (i < end || !key || have.has(key)) return;
+    lost.push(words[i]!);
+  });
+  return lost.length === 0 ? now : `${now}\n${[...new Map(lost.map((w) => [plainWord(w), w])).values()].join('\n')}`;
 }
 
 /** Hint for the UI: does the HTML pull in remote content (http/https images, srcset, CSS url())? */

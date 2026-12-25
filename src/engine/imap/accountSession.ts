@@ -210,8 +210,7 @@ export class AccountSession {
     this.prefetcher = new Prefetcher(ctx, {
       accountId: account.id,
       ready: () => this.isReady(),
-      userWorkQueued: () =>
-        (this.pool?.pending('user') ?? 0) + (this.pool?.pending('sync') ?? 0) > 0,
+      userWorkQueued: () => this.workQueued(),
       onBattery: () => this.shared.power.onBattery,
       statusChanged: () => this.refreshStatus(),
     });
@@ -225,6 +224,10 @@ export class AccountSession {
   prefetchNow(): void {
     this.prefetcher.startNow();
   }
+  workQueued(): boolean {
+    return (this.pool?.pending('user') ?? 0) + (this.pool?.pending('sync') ?? 0) > 0;
+  }
+
   prefetchPowerChanged(): void {
     this.prefetcher.kick();
   }

@@ -5,13 +5,17 @@
 //  - a click on a link never goes anywhere by itself: main asks the user (`onLink`).
 import * as pdfjs from 'pdfjs-dist';
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { EventBus, FindState, LinkTarget, PDFFindController, PDFLinkService, PDFViewer } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
+import { PREVIEW_MAX_PIXELS } from '../../shared/previewTypes';
+import { LEFT_OUT } from './leftOut';
 import { nextStep, scrollArea, type Fit, type Shown, type Tell } from './shown';
 
-/** One picture in a PDF. Bigger ones are left out. */
-const MAX_IMAGE_PIXELS = 100_000_000;
+/**
+ * One picture in a PDF. Bigger ones are left out, and the page says so. The same limit as for picture files. (Measured:
+ * a page with one of 100 megapixels makes the app take 2.5 to 3.2 GB for some seconds. A4 at 600 dpi has 35.)
+ */
+const MAX_IMAGE_PIXELS = PREVIEW_MAX_PIXELS;
 /** One page on the screen (64 MB). Above that PDF.js draws the visible part sharp and the rest softer. */
 const MAX_CANVAS_PIXELS = 2 ** 24;
 const AUTO_MAX = 1.25;
@@ -29,8 +33,8 @@ export interface PdfOptions {
 }
 
 export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: Promise<void> }> {
-  const options = pdfjs.GlobalWorkerOptions as unknown as { workerSrc: string; rendererSrc: string };
-  options.workerSrc = workerUrl;
+  const options = pdfjs.GlobalWorkerOptions as unknown as { workerPort: Worker; rendererSrc: string };
+  options.workerPort = new Worker(new URL('./pdfWorker.ts', import.meta.url), { type: 'module' });
   options.rendererSrc = rendererUrl;
   const here = new URL('./pdfjs/', location.href).href;
   const task = pdfjs.getDocument({
@@ -44,7 +48,7 @@ export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: P
     disableAutoFetch: true,
     maxImageSize: MAX_IMAGE_PIXELS,
     useSystemFonts: true,
-    verbosity: 0,
+    verbosity: pdfjs.VerbosityLevel.WARNINGS, // (pdfWorker.ts listens to them)
   } as Parameters<typeof pdfjs.getDocument>[0]);
   task.onPassword = (answer: (p: string) => void, reason: number) => o.onPassword(answer, reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD);
   const doc = await task.promise;
@@ -104,6 +108,7 @@ export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: P
   });
   bus.on('pagesinit', () => {
     refit();
+    area.scrollTop = 0; // (PDF.js puts the edge of the paper at the top: without the room above it)
     // Not before: the first size it hears about is the one that was just used.
     let [w, h] = [area.clientWidth, area.clientHeight + strip];
     new ResizeObserver(() => {
@@ -123,12 +128,18 @@ export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: P
     div.setAttribute('role', 'group');
     if (!div.hasAttribute('aria-label')) div.setAttribute('aria-label', `Page ${e.pageNumber} of ${doc.numPages}`);
     div.querySelector('.pageProblem')?.remove();
-    if (!e.error) return;
+    const text = e.error ? 'This page cannot be shown.' : tooBig.has(e.pageNumber) ? 'A picture on this page is too large to show here.' : '';
+    if (!text) return;
     const p = document.createElement('p');
     p.className = 'pageProblem';
-    p.textContent = 'This page cannot be shown.';
+    p.textContent = text;
     div.append(p);
   });
+  // PDF.js draws one page after the other, so a picture that is left out belongs to the page it is working on.
+  const tooBig = new Set<number>();
+  let drawing = 1;
+  bus.on('pagerender', (e: PageEvent) => (drawing = e.pageNumber));
+  new BroadcastChannel(LEFT_OUT).onmessage = () => tooBig.add(drawing);
   bus.on('textlayerrendered', (e: PageEvent) => {
     const layer = e.source.textLayer?.div;
     if (!layer) return;

@@ -6,6 +6,9 @@ import { app, WebContentsView, type BrowserWindow, type WebContents } from 'elec
 import { ServedView, ViewSession } from './viewSession';
 import type { HostWindow, PreviewDeps, ViewPort } from './manager';
 
+const megabytes = (m: Electron.ProcessMetric) => (m.memory.privateBytes ?? m.memory.workingSetSize) / 1024;
+const graphics = (all: Electron.ProcessMetric[]) => all.filter((m) => m.type === 'GPU').reduce((sum, m) => sum + megabytes(m), 0);
+
 export class ViewHost {
   private readonly session: ViewSession;
   /** The contents that are being made right now belong to a preview. */
@@ -80,11 +83,12 @@ export class ViewHost {
       setBounds: (r) => !over && view.setBounds(r),
       setBackground: (color) => !over && view.setBackgroundColor(color),
       focus: () => !over && wc.focus(),
-      memoryMb: () => {
+      memory: () => {
         if (over || wc.isDestroyed()) return null;
+        const all = app.getAppMetrics();
         const pid = wc.getOSProcessId();
-        const m = pid ? app.getAppMetrics().find((x) => x.pid === pid)?.memory : undefined;
-        return m ? (m.privateBytes ?? m.workingSetSize) / 1024 : null;
+        const mine = pid ? all.find((x) => x.pid === pid) : undefined;
+        return mine ? { viewMb: megabytes(mine), graphicsMb: graphics(all) - graphicsBefore } : null;
       },
       destroy: () => {
         if (over) return;
@@ -99,6 +103,7 @@ export class ViewHost {
       },
     };
 
+    const graphicsBefore = graphics(app.getAppMetrics());
     view.setBackgroundColor(o.background);
     view.setBounds(o.bounds);
     win.contentView.addChildView(view);

@@ -17,6 +17,7 @@ async function buildPreviewPage(): Promise<void> {
     root: resolve('src/renderer/preview'),
     base: './',
     logLevel: 'warn',
+    worker: { format: 'es' },
     build: {
       outDir: OUT,
       emptyOutDir: true,

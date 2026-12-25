@@ -1,25 +1,38 @@
 // Stops a preview that hangs or eats the memory (DESIGN-SPEC 3.17.6). Three rules:
 //  - no first page FIRST_PAGE_MS after the page got the file (waiting for a password does not count);
 //  - no answer from the page for SILENT_MS;
-//  - its process uses more than MEMORY_LIMIT_MB.
+//  - its process uses more than VIEW_LIMIT_MB, or the graphics process grew by more than GRAPHICS_LIMIT_MB.
 // It counts its own ticks and not the clock: after sleep, or when main itself was busy, the page is not to blame.
 
 export const FIRST_PAGE_MS = 15_000;
 export const SILENT_MS = 10_000;
-/** Measured in the packaged app, see tests/unit/previewWatchdog.test.ts. */
-export const MEMORY_LIMIT_MB = 1200;
+/**
+ * Measured in the installed form of the app (private memory; page / graphics grew by):
+ *   1 page 73 / 60 MB; 500 pages, scrolled 220 / 370; 50 MB of scans, scrolled and at 400 % 360 / 410;
+ *   a picture of 50 megapixels 35 / 450; a PDF with pictures of 50 megapixels 650 / 880.
+ * A file made to eat memory (slow.pdf) passes 800 MB after 2 seconds and would go on to 1.5 GB and more.
+ */
+export const VIEW_LIMIT_MB = 800;
+export const GRAPHICS_LIMIT_MB = 1200;
 export const TICK_MS = 250;
 const PING_EVERY_MS = 2000;
 
 export type StopReason = 'noFirstPage' | 'silent' | 'memory';
 
+export interface Memory {
+  /** Private memory of the process of the view. */
+  viewMb: number;
+  /** What the graphics process (one for the whole app) got since the view is there. */
+  graphicsMb: number;
+}
+
 export interface WatchdogDeps {
   ping: (n: number) => void;
-  /** Private memory of the process of the view in MB. Null: not known (it has just started, or is gone). */
-  memoryMb: () => number | null;
+  /** Null: not known (it has just started, or is gone). */
+  memory: () => Memory | null;
   /** The window is minimised: the page draws nothing then. */
   asleep: () => boolean;
-  onStop: (reason: StopReason, detail: { memoryMb: number | null }) => void;
+  onStop: (reason: StopReason, detail: Partial<Memory>) => void;
 }
 
 export class PreviewWatchdog {
@@ -62,12 +75,12 @@ export class PreviewWatchdog {
   }
 
   private tick(): void {
-    const memoryMb = this.d.memoryMb();
-    if (memoryMb !== null && memoryMb > MEMORY_LIMIT_MB) return this.end('memory', memoryMb);
+    const memory = this.d.memory();
+    if (memory && (memory.viewMb > VIEW_LIMIT_MB || memory.graphicsMb > GRAPHICS_LIMIT_MB)) return this.end('memory', memory);
     this.silentMs += TICK_MS;
     if (!this.painted && !this.password && !this.d.asleep()) this.noPageMs += TICK_MS;
-    if (this.silentMs >= SILENT_MS) return this.end('silent', memoryMb);
-    if (this.noPageMs >= FIRST_PAGE_MS) return this.end('noFirstPage', memoryMb);
+    if (this.silentMs >= SILENT_MS) return this.end('silent', memory);
+    if (this.noPageMs >= FIRST_PAGE_MS) return this.end('noFirstPage', memory);
     this.sincePing += TICK_MS;
     if (this.sincePing >= PING_EVERY_MS) {
       this.sincePing = 0;
@@ -75,8 +88,8 @@ export class PreviewWatchdog {
     }
   }
 
-  private end(reason: StopReason, memoryMb: number | null): void {
+  private end(reason: StopReason, memory: Memory | null): void {
     this.stop();
-    this.d.onStop(reason, { memoryMb });
+    this.d.onStop(reason, memory ?? {});
   }
 }

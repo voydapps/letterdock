@@ -16,7 +16,7 @@ import { KEEP_FREE_TOP, toBounds, toInsets, type Insets, type Rect } from './bou
 import { checkFile } from './fileCheck';
 import { previewKey, type KeyInput } from './keys';
 import { getFile, listFiles, problemOf, type EngineCalls, type HeldFile, type PreviewSource } from './source';
-import { PreviewWatchdog } from './watchdog';
+import { PreviewWatchdog, type Memory } from './watchdog';
 import type { FileToSend } from './viewSession';
 
 /** The parts of a BrowserWindow that are used. */
@@ -39,7 +39,7 @@ export interface ViewPort {
   setBounds(r: Rect): void;
   setBackground(color: string): void;
   focus(): void;
-  memoryMb(): number | null;
+  memory(): Memory | null;
   /** Takes it off the window and ends its process. */
   destroy(): void;
 }
@@ -288,7 +288,7 @@ class WindowPreview {
     );
     cur.dog = new PreviewWatchdog({
       ping: (n) => cur.view?.send({ do: 'ping', n }),
-      memoryMb: () => cur.view?.memoryMb() ?? null,
+      memory: () => cur.view?.memory() ?? null,
       asleep: () => this.win.isMinimized(),
       onStop: (reason, detail) => {
         if (!this.now(cur)) return;

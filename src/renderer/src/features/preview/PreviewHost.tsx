@@ -39,7 +39,8 @@ function usePreviewEvents(): void {
         else if (e.type === 'preview:linkRefused') toast('Letterdock does not open this kind of link.');
         else if (e.type === 'preview:focusBar') {
           const all = document.querySelectorAll<HTMLElement>('.pv-layer button:not(:disabled)');
-          all[e.at === 'start' ? 0 : all.length - 1]?.focus();
+          // (The key was pressed in the view: without this the ring would not show after a click in the app.)
+          all[e.at === 'start' ? 0 : all.length - 1]?.focus({ focusVisible: true } as FocusOptions);
         }
       }),
     [],

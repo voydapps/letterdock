@@ -33,6 +33,8 @@ export const SIGNALS = {
   step: /^(next|prev)$/,
   /** The user chose a link that leaves the file. Main checks the address. */
   link: /^[\s\S]{1,8192}$/,
+  /** Files are being dragged over the page. */
+  drag: /^$/,
   /** The file cannot be shown. */
   failed: /^$/,
   /** The answer to the command `ping`. */

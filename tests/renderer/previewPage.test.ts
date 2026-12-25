@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Preview, PreviewUi } from '../../src/renderer/preview/main';
-import { makeUi, OPENING_AFTER_MS, SAY_ZOOM_AFTER_MS, SEARCH_AFTER_MS } from '../../src/renderer/preview/ui';
+import { LONG_WAIT_AFTER_MS, makeUi, OPENING_AFTER_MS, SAY_ZOOM_AFTER_MS, SEARCH_AFTER_MS } from '../../src/renderer/preview/ui';
 
 const did: unknown[][] = [];
 const record = (name: string) => (...a: unknown[]) => void did.push([name, ...a]);
@@ -169,9 +169,62 @@ describe('opening and password', () => {
     vi.advanceTimersByTime(OPENING_AFTER_MS - 10);
     expect(cover()).toBe('');
     vi.advanceTimersByTime(20);
-    expect(cover()).toBe('Opening...');
+    expect(cover()).toContain('Opening...');
     show();
     expect(cover()).toBe('');
+  });
+
+  describe('a first page that takes long', () => {
+    const why = () => document.querySelector('.long-wait');
+    const slowly = () => vi.advanceTimersByTime(LONG_WAIT_AFTER_MS);
+
+    it('says why after 5 s, in a line that was there all along', () => {
+      ui.opening('pdf');
+      vi.advanceTimersByTime(OPENING_AFTER_MS);
+      const line = why()!;
+      expect(line.textContent).toBe('This file has big pictures. It can take up to a minute.');
+      expect(line.classList.contains('now')).toBe(false);
+      vi.advanceTimersByTime(LONG_WAIT_AFTER_MS - OPENING_AFTER_MS - 10);
+      expect(line.classList.contains('now')).toBe(false);
+      expect($('#say').textContent).toBe('');
+      vi.advanceTimersByTime(10);
+      expect(why()).toBe(line);
+      expect(line.classList.contains('now')).toBe(true);
+      expect($('#say').textContent).toBe(line.textContent);
+    });
+
+    it('has its own words for a picture', () => {
+      ui.opening('picture');
+      slowly();
+      expect(why()!.textContent).toBe('This picture is big. It can take a moment.');
+    });
+
+    it.each([
+      ['the first page', () => show()],
+      ['the question for the password', () => ui.password(false)],
+      ['a failure', () => ui.failed()],
+    ])('goes away with %s', (_what, then) => {
+      ui.opening('pdf');
+      vi.advanceTimersByTime(OPENING_AFTER_MS);
+      then();
+      slowly();
+      expect(why()).toBeNull();
+      expect($('#say').textContent).toBe('');
+    });
+
+    it('counts anew for another file, and after a password', () => {
+      ui.opening('picture');
+      slowly();
+      ui.opening('pdf');
+      vi.advanceTimersByTime(OPENING_AFTER_MS);
+      expect(why()!.textContent).toContain('This file');
+      expect(why()!.classList.contains('now')).toBe(false);
+      ui.password(false);
+      ui.opening(); // the password is tried
+      slowly();
+      expect(why()!.textContent).toContain('This file');
+      expect(why()!.classList.contains('now')).toBe(true);
+    });
   });
 
   it('asks, shows what was typed, and after a wrong one keeps it selected', () => {

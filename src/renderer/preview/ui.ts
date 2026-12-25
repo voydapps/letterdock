@@ -7,6 +7,8 @@ import type { Preview, PreviewUi } from './main';
 import type { Fit, FindResult, Shown } from './shown';
 
 export const OPENING_AFTER_MS = 300;
+/** Still no first page: a second line says why it takes long. */
+export const LONG_WAIT_AFTER_MS = 5000;
 export const SEARCH_AFTER_MS = 200;
 /** A new zoom is said once it stays. */
 export const SAY_ZOOM_AFTER_MS = 500;
@@ -134,7 +136,14 @@ export function makeUi(preview: Preview): PreviewUi {
 
   // ---------- spinner and password ----------
   let slow: ReturnType<typeof setTimeout> | undefined;
+  let long: ReturnType<typeof setTimeout> | undefined;
+  let file: 'pdf' | 'picture' = 'pdf';
   let typed = '';
+  /** The waiting for the first page is over. */
+  const waited = () => {
+    clearTimeout(slow);
+    clearTimeout(long);
+  };
 
   function passwordForm(again: boolean): void {
     const input = el('input', { type: 'password', id: 'password', autocomplete: 'off', spellcheck: false, value: typed });
@@ -215,17 +224,28 @@ export function makeUi(preview: Preview): PreviewUi {
   area.addEventListener('scroll', hideMenu);
 
   return {
-    opening() {
-      clearTimeout(slow);
+    opening(kind) {
+      waited();
+      file = kind ?? file;
+      // It is there from the start, only not to be seen, so that nothing jumps when it shows.
+      const why = el('p', { className: 'long-wait', textContent: file === 'pdf' ? 'This file has big pictures. It can take up to a minute.' : 'This picture is big. It can take a moment.' });
       // What is there stays for a moment (a password form while the password is tried).
-      slow = setTimeout(() => cover.replaceChildren(el('div', { className: 'opening' }, el('i', { className: 'spin' }), 'Opening...')), OPENING_AFTER_MS);
+      slow = setTimeout(() => cover.replaceChildren(el('div', { className: 'opening' }, el('i', { className: 'spin' }), 'Opening...', why)), OPENING_AFTER_MS);
+      long = setTimeout(() => {
+        why.classList.add('now');
+        say(why.textContent);
+      }, LONG_WAIT_AFTER_MS);
     },
     password(again) {
-      clearTimeout(slow);
+      waited();
       passwordForm(again);
     },
+    failed() {
+      waited();
+      cover.replaceChildren();
+    },
     shown(s: Shown) {
-      clearTimeout(slow);
+      waited();
       typed = '';
       cover.replaceChildren();
       const zoom = [iconButton('minus', 'Zoom out (Ctrl+-)', () => s.zoomStep(false)), percent, iconButton('plus', 'Zoom in (Ctrl++)', () => s.zoomStep(true))];

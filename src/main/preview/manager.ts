@@ -574,6 +574,10 @@ class WindowPreview {
           .catch((e) => this.d.log.warn({ err: String(e) }, 'a link of a preview could not be opened'))
           .finally(() => (this.asking = false));
         break;
+      case 'drag':
+        // The .eml drop of the main window is under this view: close first (3.17.4).
+        if (this.d.isMain(this.win)) this.close('files dragged over it');
+        break;
       case 'failed':
         this.d.log.info('the preview page could not show the file');
         this.problem('cannotShow');

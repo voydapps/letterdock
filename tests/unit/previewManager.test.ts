@@ -277,6 +277,15 @@ describe('downloading', () => {
   });
 });
 
+describe('files dragged over the page', () => {
+  it('closes the preview of the main window, so that its .eml drop shows', async () => {
+    const v = await show();
+    say('drag');
+    expect(v.destroyed).toBe(1);
+    expect(state()).toBeNull();
+  });
+});
+
 describe('every way out: the view first and at once, then the file, one time each', () => {
   const ways: Record<string, (v: FakeView) => unknown> = {
     'Close button': () => m.close(win),

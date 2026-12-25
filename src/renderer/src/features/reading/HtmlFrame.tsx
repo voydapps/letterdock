@@ -8,9 +8,9 @@ import { stripInvisible } from '../../../../shared/safety';
 import { verifyContrast, type RenderPlan } from '../../lib/emailTheme';
 import { QUOTE_TOGGLE_ATTR, setQuoteOpen } from '../../lib/quotes';
 import { reportActionError } from '../../store/toasts';
-import { matchShortcut, type ShortcutId } from '../../lib/shortcuts';
+import { passFrameKeys } from './frameKeys';
 import { fittingZoom } from '../../lib/fittingZoom';
-import { activePreset, useApp } from '../../store/app';
+import { useApp } from '../../store/app';
 import { releaseAutoOpen } from '../../lib/autoOpen';
 
 const MIN_FRAME_HEIGHT = 24;
@@ -42,8 +42,6 @@ function setColumnNeed(col: HTMLElement, root: HTMLElement, frame: HTMLElement, 
 function dropColumnNeed(col: HTMLElement | null, root: HTMLElement | null, frame: HTMLElement): void {
   if (col && root && columnNeeds.get(col)?.has(frame)) setColumnNeed(col, root, frame, 0);
 }
-
-const FRAME_KEYS: ShortcutId[] = ['back', 'closeWindow', 'print', 'reply', 'replyAll', 'forward', 'delete', 'archive', 'markUnread', 'move', 'nextPane', 'prevPane'];
 
 /**
  * "Text size of messages": the whole message is zoomed, so mail with fixed pixel sizes grows too, with its pictures
@@ -273,26 +271,7 @@ export function HtmlFrame({
         ev.stopPropagation();
         toggleQuote(btn);
       });
-      // Keys typed inside the message frame never reach the window. The message window forwards its own
-      // shortcuts (reply, print, close...) so they work while the body has focus.
-      if (document.documentElement.dataset.window === 'message') {
-        doc.addEventListener('keydown', (ev) => {
-          const sc = matchShortcut(ev, activePreset());
-          if (!sc || !FRAME_KEYS.includes(sc.id)) return;
-          ev.preventDefault();
-          window.dispatchEvent(
-            new KeyboardEvent('keydown', {
-              key: ev.key,
-              ctrlKey: ev.ctrlKey,
-              shiftKey: ev.shiftKey,
-              altKey: ev.altKey,
-              metaKey: ev.metaKey,
-              bubbles: true,
-              cancelable: true,
-            }),
-          );
-        });
-      }
+      passFrameKeys(doc);
     };
     frame.addEventListener('load', attach);
     // The wrapper and the pinned bar scroll together.

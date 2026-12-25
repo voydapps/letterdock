@@ -1,0 +1,90 @@
+// The words of HTML mail in the search index and in previews: a word that is joined with the next one, or cut in two
+// by a tag, can not be found.
+import { describe, expect, it } from 'vitest';
+import { ftsText, makeSnippet, stripHtml } from '../../src/engine/messages/bodyUtils';
+import { htmlToLines } from '../../src/engine/messages/fallbackBody';
+import { stripHtml as oldStripHtml } from '../fixtures/legacyBodyUtils';
+
+/** Small seeded random generator, so a failure can be repeated. */
+function dice(seed: number) {
+  let a = seed;
+  const next = () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (n: number) => Math.floor(next() * n);
+  return { int, chance: (p: number) => next() < p, pick: <T>(list: readonly T[]): T => list[int(list.length)]! };
+}
+
+describe('words of HTML in the index and in previews', () => {
+  it.each([
+    ['cells', '<table><tr><td>store opens</td><td>nine daily</td></tr><tr><th>a</th></tr></table>', 'store opens nine daily a'],
+    ['blocks', 'a<div>b</div>c<br>d<li>e</li>f<center>g</center>h<dt>i</dt>j<hr>k<img src="x">l<option>m', 'a b c d e f g h i j k l m'],
+    ['a part of a word', '<b>W</b>ord auto<wbr>mobile H<sub>2</sub>O w<font color="red">o</font>rd <b><i>W</i></b>ord', 'Word automobile H2O word Word'],
+    ['signs after a word', '<b>Hello</b>, you: <i>20</i>%', 'Hello, you: 20%'],
+    ['links in a row', '<a href="x">Shop</a><a href="y">Sale</a>', 'Shop Sale'],
+    ['two elements in a row', '<span>Home</span><span>About</span><b>us</b><b>all</b>', 'Home About us all'],
+    ['a class or a style that can set it apart', '<span class="t">a</span>b<b style="display:block">c</b>d<span style="padding-left:9px">e</span>f', 'a b c d e f'],
+    ['end tags in the wrong order', '<b class="x">a<i>b</b>c</i>d', 'ab cd'],
+    ['a letter tag next to a cell', '<td><b>a</b></td><td><b>b</b></td>', 'a b'],
+    ['tags that only begin like one', 'a<body2>b<section>c<strongly>d<b-c>e<big-x>f', 'a b c d e f'],
+    ['cut off', 'a<b>b</b', 'ab'],
+  ])('%s', (_name, html, text) => {
+    expect(stripHtml(html)).toBe(text);
+    expect(makeSnippet(null, html)).toBe(text);
+    expect(ftsText(null, html)).toBe(text);
+    expect(htmlToLines(html).split(/\s+/).join(' ')).toBe(text);
+  });
+
+  it('random mail: the same words, none joined and none split', () => {
+    const LETTER = ['b', 'i', 'u', 'em', 'strong', 'span', 'font color="red"', 'sup', 'small'];
+    const APART = ['td', 'th', 'tr', 'li', 'div', 'p', 'h1', 'center', 'dt', 'dd', 'a href="x"', 'span class="a"', 'b style="display:block"', 'address', 'caption', 'option', 'pre'];
+    const end = (tag: string) => `</${tag.split(' ')[0]}>`;
+    for (let seed = 1; seed <= 3000; seed++) {
+      const { int, chance, pick } = dice(seed);
+      const want: string[] = [];
+      const word = () => {
+        const w = `w${want.length + 1}q`.padEnd(3 + int(6), 'xyz');
+        want.push(w);
+        if (chance(0.5)) return w;
+        const [a, b] = [int(w.length), 1 + int(w.length)].sort((x, y) => x - y) as [number, number];
+        const [t, u] = [pick(LETTER), pick(LETTER)];
+        const both = chance(0.3);
+        return `${w.slice(0, a)}<${t}>${both ? `<${u}>` : ''}${w.slice(a, b)}${chance(0.2) ? '<wbr>' : ''}${both ? end(u) : ''}${end(t)}${w.slice(b)}`;
+      };
+      const part = (depth: number): string => {
+        const tag = pick(APART);
+        const inner = depth > 0 && chance(0.6) ? Array.from({ length: 1 + int(3) }, () => part(depth - 1)).join('') : Array.from({ length: 1 + int(3) }, word).join(pick([' ', '<br>', '<img src="a">', '&nbsp;', '\n']));
+        return `<${tag}>${inner}${chance(0.9) ? end(tag) : ''}`;
+      };
+      const html = Array.from({ length: 1 + int(4) }, () => part(int(4))).join('');
+      expect(stripHtml(html).split(' '), `${seed}: ${html}`).toEqual(want);
+    }
+  });
+
+  it('any tags: the same letters as before, and only a space inside a word is gone', () => {
+    const TAGS = ['<b>', '</b>', '<i>', '</i>', '<span>', '<span class="a">', '</span>', '<font size=1>', '</font>', '<td>', '</td>', '<a href=x>', '</a>', '<wbr>', '<', '>', '</', '<b', '<div>', ' ', 'a', 'b ', ' c', 'word', '&lt;b&gt;', '<!-- x -->'];
+    let shorter = 0;
+    for (let seed = 1; seed <= 5000; seed++) {
+      const { int, pick } = dice(seed);
+      const html = Array.from({ length: 1 + int(20) }, () => pick(TAGS)).join('');
+      const [now, old] = [stripHtml(html), oldStripHtml(html)];
+      let at = 0;
+      for (const c of old) if (c === now[at]) at++;
+      else expect(c, `${seed}: ${html}\n${now}\n${old}`).toBe(' ');
+      expect(at, `${seed}: ${html}`).toBe(now.length);
+      if (now !== old) shorter++;
+    }
+    expect(shorter).toBeGreaterThan(300);
+  });
+
+  it.each(['<b ', '<b>', '</b>', '<span ', '<b></i>', '<b>a</b>', '<b class', '<wbr>', '<font size=1 '])('%j repeated to 1 MB is quick', (piece) => {
+    const html = piece.repeat(Math.ceil((1024 * 1024) / piece.length));
+    const t = performance.now();
+    stripHtml(html);
+    stripHtml(`<b ${html}>x`);
+    expect(performance.now() - t).toBeLessThan(2000);
+  });
+});

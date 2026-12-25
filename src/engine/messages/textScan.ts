@@ -49,6 +49,59 @@ export function replaceBlocks(s: string, names: string[]): string {
   return pos === 0 ? out + s : out + s.slice(pos);
 }
 
+/** Tags for the look of letters: they can stand inside a word. (A link is not one: links in a row are seen apart.) */
+const LETTER_TAGS = new Set('b i u s em strong small big font span sub sup mark ins del strike tt wbr'.split(' '));
+/** With a class or one of these styles, an element can stand apart from the text around it. */
+const MAY_BE_APART = /\b(?:class|id)\b|display|position|float|width|height|padding|margin|border/i;
+const MAX_ATTRS = 500;
+
+/**
+ * Replace every tag with a space, so that no two words are joined; a tag that is cut off at the end removes the
+ * rest. Only a tag that is surely inside the text gives nothing: "<b>W</b>ord" is one word. In doubt it is a space.
+ */
+export function dropTags(s: string): string {
+  let from = s.indexOf('<');
+  if (from < 0) return s;
+  /** The letter tags that are open now: is it a plain one? */
+  const open: { name: string; plain: boolean }[] = [];
+  let out = '';
+  let pos = 0;
+  /** The number of tags since the last text, and whether they set the texts apart (then each one is a space). */
+  let tags = 0;
+  let apart = false;
+  /** One of them was an end tag: when a start tag follows, these are two elements. */
+  let ended = false;
+  while (from >= 0) {
+    if (from > pos) {
+      out += (apart ? ' '.repeat(tags) : '') + s.slice(pos, from);
+      tags = 0;
+      apart = ended = false;
+    }
+    const end = s.indexOf('>', from + 1);
+    if (end < 0) return `${out} `;
+    tags++;
+    const closing = s[from + 1] === '/';
+    const at = from + (closing ? 2 : 1);
+    let k = at;
+    while (k < end && k - at < 8 && /[a-z]/i.test(s[k]!)) k++;
+    const name = s.slice(at, k).toLowerCase();
+    if (!LETTER_TAGS.has(name) || !(k === end || s[k] === '/' || isSpace(s[k]))) apart = true;
+    else if (closing) {
+      ended = true;
+      // Not in order: nobody knows which one this ends.
+      if (open.at(-1)?.name !== name) apart = true;
+      else if (!open.pop()!.plain) apart = true;
+    } else {
+      const plain = end - k <= MAX_ATTRS && !MAY_BE_APART.test(s.slice(k, end));
+      if (!plain || ended) apart = true;
+      if (name !== 'wbr') open.push({ name, plain });
+    }
+    pos = end + 1;
+    from = s.indexOf('<', pos);
+  }
+  return out + (apart ? ' '.repeat(tags) : '') + s.slice(pos);
+}
+
 const isSpace = (c: string | undefined): boolean => c !== undefined && /\s/.test(c);
 
 function skipSpace(s: string, i: number): number {

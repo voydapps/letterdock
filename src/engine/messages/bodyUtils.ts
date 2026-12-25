@@ -1,5 +1,6 @@
 // Pure helpers for cached bodies.
 import {
+  dropTags,
   hasRemoteImageTag,
   hasRemoteValue,
   replaceBlocks,
@@ -190,7 +191,7 @@ export function stripHtml(html: string): string {
   if (unclosed) s = s.slice(0, unclosed.index) + ' ';
   s = s.replace(/<br\s*\/?>|<\/(?:p|div|li|tr|h[1-6])>/gi, ' ');
   // All other tags, and a tag that is cut off at the end of the chunk.
-  s = replaceDelimited(s, '<', '>', 'drop');
+  s = dropTags(s);
   s = stripInvisible(decodeEntities(s));
   return stripCss(s).replace(/\s+/g, ' ').trim();
 }

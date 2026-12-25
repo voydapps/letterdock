@@ -17,6 +17,7 @@
 - Search finds more words in newsletters, also in mail you already have. This runs by itself in the background after the update.
 - After a message was stored again, one of its files could be mixed up with a file of another message. This can no longer happen.
 - Files are no longer lost when you forward your own draft, or when a draft comes back from Trash after some days.
+- A message you just sent no longer comes back into Drafts when you close its window right after Send.
 - A file dropped on the text of a new message is added once, not twice.
 - "New message" to an address with a plus sign keeps the address.
 - A message with endless nested HTML no longer blocks the app when you reply to it or print it.

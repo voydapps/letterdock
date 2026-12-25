@@ -61,4 +61,19 @@ describe('tooMuchAt', () => {
     tooMuchAt(html, 300_000);
     expect(performance.now() - t).toBeLessThan(2000);
   });
+
+  it('counts all that makes a line in many quotes', () => {
+    const inQuotes = (html: string) => tooMuchAt('<blockquote>'.repeat(400) + html);
+    const n = 20_000;
+    expect(inQuotes('x</br>'.repeat(n))).toBeGreaterThan(0);
+    const codes = ['\n', '\r\n', '&#10;', '&#10', '&#010;', '&#000000000010;', '&#xa;', '&#XA;', '&#x0a', '&#x000000a;', '&NewLine;', '</br>', '<br>'];
+    for (const code of codes) expect(inQuotes(`<pre>${`x${code} `.repeat(n)}`), code).toBeGreaterThan(0);
+    // (The address of a link is written into the text.)
+    expect(inQuotes(`<pre>${'<a href="y&#10;z">x</a>'.repeat(n)}`)).toBeGreaterThan(0);
+    // The end tag never comes: all the rest is its text.
+    for (const tag of ['xmp', 'textarea', 'title']) expect(inQuotes(`<pre><${tag}>${'x\n'.repeat(n)}`), tag).toBeGreaterThan(0);
+    // These make no line in the text.
+    for (const code of ['\r', '&#13;', '&#xd;', '&#100;', '&#1010;', '&#xa0;', '&#xab;', '&NewLine', '&#8232;']) expect(inQuotes(`<pre>${`x${code} `.repeat(n)}`), code).toBe(-1);
+    for (const code of ['\n', '&#10;', '&NewLine;']) expect(inQuotes(`x${code}`.repeat(n)), `${code}, not in pre`).toBe(-1);
+  });
 });

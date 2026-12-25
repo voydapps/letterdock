@@ -44,6 +44,9 @@ const VOID = new Set('area base basefont br col command embed frame hr img input
 /** What is in these is text, up to their end tag. */
 const TEXT_ONLY = new Set(['script', 'style', 'title', 'textarea', 'xmp']);
 
+/** A line break in <pre>, also written as a code. (The parser needs no semicolon after a number.) */
+const BREAK = /\n|&(?:#0*10(?!\d)|#x0*a(?![\da-f])|NewLine;)/gi;
+
 const W = '[ \\t\\n\\f\\r]';
 const START = new RegExp(`[a-z][^/> \\t\\n\\f\\r]*`, 'iy');
 const END = new RegExp(`${W}*([a-z][^> \\t\\n\\f\\r]*)`, 'iy');
@@ -63,11 +66,19 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
     if (LEVELS.has(name)) levels--;
     return name;
   };
-  /** The text up to the next tag. */
+  /** The next line break: looked for again only when the text is past it. */
+  let nextBreak = -1;
+  const findBreak = (from: number) => {
+    BREAK.lastIndex = from;
+    nextBreak = BREAK.exec(html)?.index ?? Infinity;
+  };
+  /** The text up to the next tag. (The last tag is in it: <pre> also writes the line breaks of an address.) */
   const text = (from: number, to: number) => {
     if (levels === 0) return;
     work += ((to - from) * levels) / 8;
-    if (count.get('pre')) for (let i = html.indexOf('\n', from); i >= 0 && i < to; i = html.indexOf('\n', i + 1)) work += levels * levels;
+    if (!count.get('pre')) return;
+    if (nextBreak < from) findBreak(from);
+    for (; nextBreak < to; findBreak(nextBreak + 1)) work += levels * levels;
   };
   /** The place after the next `mark`, or the end of the text. */
   const after = (mark: string, from: number) => {
@@ -93,7 +104,7 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
       else if (name === 'p') {
         if (open.length + 1 > max) return at; // (the parser puts an empty one there)
         work += 2 * levels * levels;
-      }
+      } else if (name === 'br') work += levels * levels; // (it reads </br> as <br>)
       at = after('>', m ? END.lastIndex : at + 2);
     } else {
       START.lastIndex = at + 1;
@@ -120,9 +131,7 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
       if (TEXT_ONLY.has(name) && end[1] === '>') {
         const close = new RegExp(`</${name}(?=[> \\t\\n\\f\\r])`, 'ig');
         close.lastIndex = at;
-        const m = close.exec(html);
-        if (!m) return -1;
-        at = m.index;
+        at = close.exec(html)?.index ?? html.length; // (without an end tag all the rest is its text)
       }
     }
   }

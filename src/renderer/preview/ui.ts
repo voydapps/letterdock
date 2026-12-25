@@ -77,6 +77,9 @@ export function makeUi(preview: Preview): PreviewUi {
     fitWidth.setAttribute('aria-pressed', String(fit === 'width'));
     fitPage.setAttribute('aria-pressed', String(fit === 'page'));
     fitAll.setAttribute('aria-pressed', String(fit === 'fit'));
+    // A fitted file is never wider than the view. Without this, Chromium can leave a sideways scroll bar standing
+    // under it (seen at 150 %, from the moment before the upright bar was there).
+    area.style.overflowX = fit === null ? '' : 'hidden';
     clearTimeout(zoomTimer);
     if (zoomSaid === null) zoomSaid = now; // (how it opened is not news)
     else if (now !== zoomSaid) zoomTimer = setTimeout(() => say(`Zoom ${(zoomSaid = now)}%`), SAY_ZOOM_AFTER_MS);

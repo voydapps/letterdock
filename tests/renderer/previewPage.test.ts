@@ -57,6 +57,14 @@ describe('tool row', () => {
     expect(did).toEqual([['zoomStep', false], ['zoomStep', true], ['rotate', true], ['zoomTo', 100], ['fit', 'page']]);
   });
 
+  it('never scrolls sideways while the file is fitted', () => {
+    show();
+    ui.changed.zoom({ percent: 108, fit: 'auto' } as never);
+    expect($('#document').style.overflowX).toBe('hidden');
+    ui.changed.zoom({ percent: 200, fit: null } as never);
+    expect($('#document').style.overflowX).toBe('');
+  });
+
   it('goes to a page with Enter, digits only', () => {
     show();
     ui.changed.page({ page: 1, count: 4 });

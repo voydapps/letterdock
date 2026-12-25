@@ -419,7 +419,7 @@ export function createEngine(opts: EngineOptions): Engine {
     'system.powerChanged': (r) => sessions.setOnBattery(r.onBattery),
     'attachments.prepare': (r) => messages.prepareAttachment(r.attachmentId, r.hold),
     'attachments.release': (r) => messages.releaseAttachment(r.hold),
-    'preview.list': (r) => (r.token === undefined ? messages.previewList(r.attachmentId) : eml.previewList(r.token, r.attachmentId)),
+    'preview.list': (r) => (r.token === undefined ? messages.previewList(r.attachmentId, r.messageId) : eml.previewList(r.token, r.attachmentId)),
     'preview.prepare': (r) => messages.preparePreview(r.attachmentId, r.hold),
     'preview.progress': (r) => messages.previewProgress(r.hold),
     'preview.cancel': (r) => messages.cancelPreview(r.hold),

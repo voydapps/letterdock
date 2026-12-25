@@ -35,6 +35,8 @@ let content: Record<number, Uint8Array>;
 /** What the engine does for an attachment: undefined = gives it at once. */
 let engineDoes: ((id: number) => Promise<never>) | undefined;
 let folderId: number;
+/** The mail was stored again: its files have numbers that are this much higher. */
+let moved: number;
 let progress: { received: number; total: number | null } | null;
 let listFails: unknown;
 let answersPing: boolean;
@@ -58,6 +60,7 @@ beforeEach(() => {
   engineDoes = undefined;
   progress = null;
   folderId = 70;
+  moved = 0;
   listFails = undefined;
   answersPing = true;
   [views, events, order, released, given] = [[], [], [], [], []];
@@ -88,14 +91,17 @@ beforeEach(() => {
   };
   deps = {
     engine: {
-      request: ((channel: string, p: { attachmentId: number; hold: string; token?: string }) => {
-        if (channel === 'preview.list') return listFails ? Promise.reject(listFails as Error) : Promise.resolve({ messageId: p.token ? null : 50, accountId: p.token ? null : 'acc', folderId: p.token ? null : folderId, files: FILES });
+      request: ((channel: string, p: { attachmentId: number; messageId?: number; hold: string; token?: string }) => {
+        if (channel === 'preview.list' && !p.token && p.messageId === undefined && !FILES.some((f) => f.id + moved === p.attachmentId)) return Promise.reject(new AppException('NOT_FOUND', 'x'));
+        if (channel === 'preview.list') return listFails ? Promise.reject(listFails as Error) : Promise.resolve({ messageId: p.token ? null : 50, accountId: p.token ? null : 'acc', folderId: p.token ? null : folderId, files: FILES.map((f) => ({ ...f, id: f.id + moved })) });
         if (channel === 'preview.progress') return Promise.resolve(progress);
         if (channel === 'preview.cancel') return released.push(p.hold), order.push('released'), Promise.resolve();
-        const data = content[p.attachmentId]!;
+        const id = p.attachmentId - moved;
+        const data = content[id];
+        if (!data) return Promise.reject(new AppException('NOT_FOUND', 'x'));
         if (channel === 'eml.attachment') return Promise.resolve({ filename: 'budget.pdf', data });
         given.push(p.hold);
-        return engineDoes?.(p.attachmentId) ?? Promise.resolve({ path: `C:\\cache\\${p.attachmentId}`, filename: FILES.find((f) => f.id === p.attachmentId)!.filename, size: data.length, contentType: '' });
+        return engineDoes?.(id) ?? Promise.resolve({ path: `C:\\cache\\${id}`, filename: FILES.find((f) => f.id === id)!.filename, size: data.length, contentType: '' });
       }) as PreviewDeps['engine']['request'],
     },
     createView: (_w, o, on) => {
@@ -472,6 +478,20 @@ describe('the other files, and what happens to the mail', () => {
     expect(state()!.attachmentId).toBe(4);
     m.key(win, k('ArrowLeft', { control: true, isAutoRepeat: true }));
     expect(state()!.attachmentId).toBe(4);
+  });
+  it('the mail is stored again while its file is open: it is not gone, and the other files are found', async () => {
+    const v = await show();
+    moved = 100;
+    m.engineEvent({ type: 'messages:changed', folderIds: [70], added: [], updated: [50], removed: [] } as never);
+    await settle();
+    expect(state()).toMatchObject({ phase: 'shown', mailGone: false, attachmentId: 101, canNext: true });
+    m.engineEvent({ type: 'accounts:changed' } as never);
+    await settle();
+    expect(state()).toMatchObject({ phase: 'shown' });
+    moved = 200; // (and nobody said so)
+    v.on.key(k('ArrowRight', { control: true }));
+    await settle();
+    expect(state()).toMatchObject({ phase: 'opening', attachmentId: 203, position: 2 });
   });
   it('the mail is moved while its file is open: the file stays, Save as works, no other files', async () => {
     const v = await show();

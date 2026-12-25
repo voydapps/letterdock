@@ -150,8 +150,11 @@ export interface MainToEngineMethods {
   /** `hold`: a new word. The file is not deleted until `attachments.release` with the same word. */
   'attachments.prepare': { req: { attachmentId: number; hold?: string }; res: PreparedAttachment };
   'attachments.release': { req: { hold: string }; res: void };
-  /** All files of the message this one belongs to. `token`: of a .eml window. Rejects NOT_FOUND when it is gone. */
-  'preview.list': { req: { attachmentId: number; token?: string }; res: PreviewList };
+  /**
+   * All files of the message this one belongs to. `token`: of a .eml window. Rejects NOT_FOUND when it is gone.
+   * `messageId`: of this message, whatever the number of the file says (a message that is stored again has new ones).
+   */
+  'preview.list': { req: { attachmentId: number; messageId?: number; token?: string }; res: PreviewList };
   /** Like `attachments.prepare`; main asks how far it is, and can end it (then it rejects with CANCELLED). */
   'preview.prepare': { req: { attachmentId: number; hold: string }; res: PreparedAttachment };
   'preview.progress': { req: { hold: string }; res: PreviewProgress | null };

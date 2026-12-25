@@ -722,11 +722,10 @@ export class MessageService {
 
   private previews = new Map<string, PreviewFetch>();
 
-  /** The files of the same message, in the order of the window. */
-  previewList(attachmentId: number): PreviewList {
-    const att = this.ctx.messages.attachmentRow(attachmentId);
-    const row = att && this.ctx.messages.row(att.message_pk);
-    if (!att || !row) throw new AppException('NOT_FOUND', 'Attachment not found.');
+  /** The files of the same message, in the order of the window. With `messageId` the number of the file does not count. */
+  previewList(attachmentId: number, messageId = this.ctx.messages.attachmentRow(attachmentId)?.message_pk): PreviewList {
+    const row = messageId === undefined ? null : this.ctx.messages.row(messageId);
+    if (!row) throw new AppException('NOT_FOUND', 'Attachment not found.');
     const files = this.ctx.messages.attachments(row.id).filter((a) => !a.inline);
     return { messageId: row.id, accountId: row.account_id, folderId: row.folder_id, files: files.map((a) => ({ id: a.id, filename: a.filename, size: a.size })) };
   }

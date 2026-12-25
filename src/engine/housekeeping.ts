@@ -19,6 +19,8 @@ const FIRST_LOOK_MS = 3 * MINUTE;
 const LOOK_EVERY_MS = 10 * MINUTE;
 /** No request from the windows for this long counts as idle. */
 const IDLE_MS = MINUTE;
+/** Right after a request the engine belongs to the user. */
+const BUSY_MS = 3000;
 /** A job that waits for a quiet moment longer than this runs anyway. */
 const PATIENCE_MS = 2 * DAY;
 /** In a bigger database the check leaves out the stored bodies and the search index (both can be rebuilt). */
@@ -136,6 +138,11 @@ export class Housekeeping {
   /** The user did something (any request from a window). */
   touch(): void {
     this.lastRequest = this.ctx.now();
+  }
+
+  /** The user did something just now. */
+  busy(): boolean {
+    return Math.abs(this.ctx.now() - this.lastRequest) < BUSY_MS;
   }
 
   private look(ms: number): void {

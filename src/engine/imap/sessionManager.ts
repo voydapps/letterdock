@@ -211,6 +211,16 @@ export class SessionManager {
     for (const s of this.sessions.values()) s.prefetchPowerChanged();
   }
 
+  get onBattery(): boolean {
+    return this.shared.power.onBattery;
+  }
+
+  /** The user, or a sync, waits for an answer of a server. */
+  workQueued(): boolean {
+    for (const s of this.sessions.values()) if (s.workQueued()) return true;
+    return false;
+  }
+
   /** The setting `prefetchDays` changed (read live from the settings): a bigger window starts at once. */
   prefetchSettingsChanged(): void {
     for (const s of this.sessions.values()) s.prefetchSettingsChanged();

@@ -524,6 +524,35 @@ export class MessageRepo {
     })();
   }
 
+  // ---------- for the WordsRepair job ----------
+
+  /** The next messages with a stored body. */
+  idsWithBody(afterId: number, limit: number): MessageId[] {
+    return this.db
+      .prepare('SELECT message_pk FROM body WHERE message_pk > ? ORDER BY message_pk LIMIT ?')
+      .pluck()
+      .all(afterId, limit) as number[];
+  }
+
+  /** What the list and the search have of the text of a downloaded message (null: it is not downloaded). */
+  indexedText(id: MessageId): { folderId: FolderId; snippet: string; ftsSnippet: string; words: string } | null {
+    const r = this.db
+      .prepare(
+        `SELECT m.folder_id AS folderId, m.snippet AS snippet, f.snippet AS ftsSnippet, f.body_text AS words
+           FROM message m JOIN message_fts f ON f.rowid = m.id WHERE m.id = ? AND m.body_state = 'cached'`,
+      )
+      .get(id) as { folderId: number; snippet: string; ftsSnippet: string; words: string } | undefined;
+    return r ?? null;
+  }
+
+  /** Replaces only these two texts of a downloaded message. */
+  rewriteIndexedText(id: MessageId, snippet: string, words: string): void {
+    this.db.transaction(() => {
+      this.db.prepare("UPDATE message SET snippet = ? WHERE id = ? AND body_state = 'cached' AND snippet <> ?").run(snippet, id, snippet);
+      this.db.prepare('UPDATE message_fts SET snippet = ?, body_text = ? WHERE rowid = ?').run(snippet, words, id);
+    })();
+  }
+
   /**
    * The next `span` messages after `afterId`: the last id of them (null: there are no more) and the ones whose
    * list snippet has "&...;" in it. `canAsk`: without a body, and `snippetTodo` can give it to the backfill.

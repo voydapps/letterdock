@@ -23,11 +23,11 @@ const CODES_DONE = 'snippet_codes_done';
 /** Rows of the message table that one step of the codes repair looks through. */
 const CODES_SPAN = 1000;
 
-function getKv(ctx: EngineContext, key: string): string | null {
+export function getKv(ctx: EngineContext, key: string): string | null {
   const r = ctx.db.prepare('SELECT v FROM kv WHERE k = ?').get(key) as { v: string } | undefined;
   return r?.v ?? null;
 }
-function setKv(ctx: EngineContext, key: string, value: string): void {
+export function setKv(ctx: EngineContext, key: string, value: string): void {
   ctx.db
     .prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v')
     .run(key, value);

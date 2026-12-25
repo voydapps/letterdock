@@ -222,8 +222,11 @@ export class MessageService {
       if (this.sessions.has(row.account_id)) this.sessions.get(row.account_id).keepForUser();
     }
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
+    // A draft written here whose data is gone: only the mail on the server knows its files.
+    const noFiles =
+      cached !== null && (row.size ?? 0) <= MAX_DISPLAY_BYTES && this.ctx.messages.filesUnknown(id) && !this.ctx.drafts?.hasSavedText(id);
     // Mail that could not be read completely gets another try, until it failed too often.
-    if (cached && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
+    if (cached && !noFiles && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
       opened();
       if (this.ctx.messages.listHeaders(id) === null) {
         return this.fillListHeaders(id)
@@ -232,6 +235,17 @@ export class MessageService {
       }
       return Promise.resolve(this.buildBody(row, false, cached));
     }
+    const loaded = this.download(id, row, auto, opened);
+    // It cannot be downloaded now: its text is here. (Who needs the files asks `filesUnknown` again.)
+    if (!noFiles) return loaded;
+    return loaded.catch(() => {
+      const now = this.requireRow(id);
+      opened();
+      return this.buildBody(now, false, cached);
+    });
+  }
+
+  private download(id: MessageId, row: MessageRow, auto: boolean, opened: () => void): Promise<MessageBody> {
     const running = this.inflight.get(id);
     if (running) {
       if (!running.prefetch && !running.auto) return running.promise;

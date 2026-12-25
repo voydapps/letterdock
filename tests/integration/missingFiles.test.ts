@@ -190,6 +190,125 @@ it('a draft from another program with a file that cannot be attached: saving nev
   expect(d.missingAttachments).toEqual([{ filename: 'lost.pdf', reason: 'gone' }]);
 }, 30_000);
 
+// ---------- a draft written here: its row has the text, and only the draft data (or the server) knows the files ----------
+
+const offer = () => call<{ tokenId: string }>('compose.attachData', { filename: 'offer.pdf', contentType: 'application/pdf', data: new Uint8Array(Buffer.from('the offer')) });
+const box = (path = 'Drafts') => imap.mailbox(path).messages.map((m) => String(m.raw));
+const folder = (role: 'drafts' | 'trash') => h.folderByRole(accountId, role);
+const forwardOf = (id: number) => call<ComposeDraft>('compose.prepare', { mode: 'forward', sourceMessageId: id });
+const edit = (id: number) => call<ComposeDraft>('compose.prepare', { mode: 'new', draftMessageId: id });
+const FILES = [{ filename: null, original: true, reason: 'offline' }];
+
+async function ownDraft(upload = true): Promise<{ id: number; req: SendReq }> {
+  const d = await call<ComposeDraft>('compose.prepare', { mode: 'new', accountId });
+  const req = request(d, { subject: 'mine', html: '<p>hi</p>', attachmentTokens: [(await offer()).tokenId] });
+  if (!upload) h.engine.ctx.draftPushDelayMs = 60_000;
+  await call('compose.saveDraft', req);
+  if (upload) {
+    await waitFor('uploaded', () => box().length === 1);
+    await h.engine.compose.drain();
+  }
+  return { id: h.folderMessages(folder('drafts').id)[0]!.id, req };
+}
+async function move(id: number, to: 'drafts' | 'trash'): Promise<void> {
+  await call('messages.apply', { messageIds: [id], action: { type: 'move', destFolderId: folder(to).id } });
+  await waitFor('moved', () => box(folder(to).path).length === 1);
+  await h.engine.sessions.get(accountId).syncFolderById(folder(to).id);
+  expect(h.folderMessages(folder(to).id).map((m) => m.id)).toEqual([id]);
+}
+/** In Trash for 8 days (the draft data is dropped), then back in Drafts. */
+async function backFromTrash(): Promise<number> {
+  const { id } = await ownDraft();
+  await move(id, 'trash');
+  clock = 8 * 24 * 3600_000;
+  await h.engine.compose.flush(accountId);
+  expect(h.engine.compose.draftIdOfRow(id)).toBeNull();
+  await move(id, 'drafts');
+  return id;
+}
+
+it('Forward of an own draft takes its files along: uploaded or not, in Trash, and without a download', async () => {
+  const load = vi.spyOn(MessageService.prototype as unknown as { fetchSource: () => Promise<Buffer> }, 'fetchSource');
+  const { id, req } = await ownDraft(false);
+  expect(names(await forwardOf(id))).toEqual(['offer.pdf']); // not on the server yet
+  h.engine.ctx.draftPushDelayMs = 0;
+  await call('compose.saveDraft', req);
+  await waitFor('uploaded', () => box().length === 1);
+  await h.engine.compose.drain();
+  const d = await forwardOf(id);
+  expect([names(d), d.missingAttachments]).toEqual([['offer.pdf'], undefined]);
+  await move(id, 'trash');
+  expect(names(await forwardOf(id))).toEqual(['offer.pdf']);
+  expect(load).not.toHaveBeenCalled();
+  await call('compose.discard', { draftId: req.draftId }); // the copy does not need the draft it came from
+  expect(await send(request(d))).toBe('sent');
+  await waitFor('sent', () => smtp.mails.length === 1);
+  expect(smtp.mails[0]!.parsed.attachments.map((a) => a.content.toString())).toEqual(['the offer']);
+}, 30_000);
+
+it('Forward of an own draft that lost a file: it is named', async () => {
+  const { id, req } = await ownDraft();
+  const { path } = h.engine.ctx.db.prepare('SELECT path FROM compose_file WHERE token = ?').get(req.attachmentTokens[0]) as { path: string };
+  await rm(dirname(path), { recursive: true });
+  const d = await forwardOf(id);
+  expect([names(d), d.missingAttachments]).toEqual([[], [{ filename: 'offer.pdf', reason: 'gone' }]]);
+  expect(await send(request(d))).toContain('Not attached: "offer.pdf" (no longer available).');
+});
+
+it('an own draft back from Trash after a week: opened and edited, it still has its file', async () => {
+  const id = await backFromTrash();
+  expect((await call<MessageBody>('messages.get', { messageId: id })).attachments.map((a) => a.filename)).toEqual(['offer.pdf']);
+  expect(names(await forwardOf(id))).toEqual(['offer.pdf']);
+  const d = await edit(id);
+  expect([names(d), d.missingAttachments]).toEqual([['offer.pdf'], undefined]);
+  await call('compose.saveDraft', request(d, { html: '<p>CHANGED</p>' }));
+  await waitFor('uploaded', () => box().some((r) => r.includes('CHANGED')));
+  await h.engine.compose.drain();
+  expect(box().map((r) => [r.includes('CHANGED'), r.includes('offer.pdf')])).toEqual([[true, true]]);
+}, 30_000);
+
+it('the same when the mail cannot be downloaded: the text is shown, the files are said to be missing, and the copy that has them stays', async () => {
+  const id = await backFromTrash();
+  const size = (n: number | null) => h.engine.ctx.db.prepare('UPDATE message SET size = ? WHERE id = ?').run(n, id);
+  size(30 * 1024 * 1024); // too large to show: the text that is here stays
+  const large = await edit(id);
+  expect([large.html, large.missingAttachments]).toEqual([expect.stringContaining('hi'), FILES]);
+  size(null);
+  const down = vi.spyOn(MessageService.prototype as unknown as { fetchSource: () => Promise<Buffer> }, 'fetchSource').mockRejectedValue(new Error('no connection'));
+  expect((await call<MessageBody>('messages.get', { messageId: id })).html).toContain('hi');
+  expect((await forwardOf(id)).missingAttachments).toEqual(FILES);
+  const d = await edit(id);
+  expect([d.html, names(d), d.missingAttachments]).toEqual([expect.stringContaining('hi'), [], FILES]);
+  await call('compose.saveDraft', request(d, { html: '<p>CHANGED</p>' }));
+  await waitFor('uploaded', () => box().some((r) => r.includes('CHANGED')));
+  await h.engine.compose.drain();
+  expect(box().map((r) => [r.includes('CHANGED'), r.includes('offer.pdf')]).sort()).toEqual([[false, true], [true, false]]);
+  expect(await send(request(d))).toContain('Not attached: the attachments of the original message (could not be downloaded).');
+  down.mockRestore(); // (later it can)
+  expect(names(await forwardOf(id))).toEqual(['offer.pdf']);
+}, 30_000);
+
+it('a draft that is still written here is never replaced by its older copy from the server; one without files is not downloaded', async () => {
+  const { id, req } = await ownDraft();
+  h.engine.ctx.draftPushDelayMs = 60_000;
+  await call('compose.saveDraft', { ...req, html: '<p>newer text</p>' });
+  const load = vi.spyOn(MessageService.prototype as unknown as { fetchSource: () => Promise<Buffer> }, 'fetchSource');
+  expect((await call<MessageBody>('messages.get', { messageId: id })).html).toContain('newer text');
+  expect((await forwardOf(id)).html).toContain('newer text');
+  await call('compose.saveDraft', { ...req, attachmentTokens: [] });
+  h.engine.ctx.db.prepare('DELETE FROM draft_state').run();
+  expect((await forwardOf(id)).missingAttachments).toBeUndefined();
+  expect(load).not.toHaveBeenCalled();
+});
+
+it('Send later, cancelled: Forward of the draft that comes back has the file', async () => {
+  const { req } = await ownDraft();
+  const { id: plan } = await call<{ id: number }>('scheduled.create', { draftId: req.draftId, sendAt: Date.now() + 3_600_000, draft: req });
+  await call('scheduled.cancel', { id: plan });
+  const row = await waitFor('back', () => h.folderMessages(folder('drafts').id)[0]);
+  expect(names(await forwardOf(row.id))).toEqual(['offer.pdf']);
+}, 30_000);
+
 it('.eml file: what cannot be attached is said in the window that opens', async () => {
   const token = 'file-token-0001';
   await call('eml.open', { token, data: new Uint8Array(Buffer.from(mail('big', [part('big.pdf', 'x'.repeat(25 * 1024 * 1024 + 1)), TWO[0]!]))), fileName: 'a.eml', filePath: 'C:\\x\\a.eml', mtimeMs: 1 });

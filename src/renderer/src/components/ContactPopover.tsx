@@ -224,7 +224,7 @@ function Popover({ target }: { target: Target }) {
       key: 'new',
       label: 'New message',
       icon: 'pencil',
-      on: run(() => openCompose({ mode: 'new', mailto: `mailto:${target.address}`, ...(target.accountId ? { accountId: target.accountId } : {}) })),
+      on: run(() => openCompose({ mode: 'new', mailto: `mailto:${encodeURIComponent(target.address)}`, ...(target.accountId ? { accountId: target.accountId } : {}) })),
     },
     ...(!win && !own
       ? [

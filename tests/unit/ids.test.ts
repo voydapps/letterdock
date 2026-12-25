@@ -39,18 +39,18 @@ it('the transaction that moved the number up is taken back: an id that was given
   expect(add(new MessageRepo(db))).toBeGreaterThan(id); // after a restart
 });
 
-it('an attachment gets a new number when its mail is stored again, and after a restart', () => {
+it('the number of an attachment that is gone is not given again, also not after a restart', () => {
   const id = add(new MessageRepo(db));
-  const store = () => {
+  const store = (parts = 1) => {
     const m = new MessageRepo(db);
-    m.saveBody(id, { rawZ: null, text: 'x', html: null, snippet: 'x', ftsBodyText: 'x', incomplete: false, attachments: [{ partId: '0', filename: 'a.pdf', contentType: 'application/pdf', size: 1, contentId: null, inline: false }] }, 1);
-    return m.attachments(id)[0]!.id;
+    m.saveBody(id, { rawZ: null, text: 'x', html: null, snippet: 'x', ftsBodyText: 'x', incomplete: false, attachments: parts === 0 ? [] : [{ partId: '0', filename: 'a.pdf', contentType: 'application/pdf', size: 1, contentId: null, inline: false }] }, 1);
+    return m.attachments(id)[0]?.id ?? 0;
   };
   const first = store();
-  const second = store();
-  expect(second).toBeGreaterThan(first);
   new MessageRepo(db).evictBodies([id]);
-  expect(store()).toBeGreaterThan(second);
+  expect(store()).toBe(first); // (the same file)
+  store(0);
+  expect(store()).toBeGreaterThan(first);
 });
 
 describe('the count is not in the database, and rows that are gone are still named somewhere', () => {

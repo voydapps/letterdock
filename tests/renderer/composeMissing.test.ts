@@ -132,6 +132,22 @@ describe('the note about missing files', () => {
     expect(banners()).toEqual([]);
   });
 
+  it('a file was lost since the window opened: only the words of Send, which knows of both', async () => {
+    const both = 'Not attached: "lost.pdf" (no longer available), a file (no longer available).' + HELP;
+    for (const start of [[gone('lost.pdf')], undefined]) {
+      await open(start);
+      answers = [both, null];
+      await send();
+      expect(banners()).toEqual([both]);
+      await send();
+      expect(close).toHaveBeenCalledTimes(1);
+      if (start) {
+        act(() => root.unmount());
+        host.remove();
+      }
+    }
+  });
+
   it('another reason why Send failed stands beside it, and goes with the next Send', async () => {
     await open([gone('lost.pdf')]);
     answers = ['The mail server is busy.', LOST + HELP];
@@ -142,11 +158,13 @@ describe('the note about missing files', () => {
   });
 
   it('stands beside the warnings that can be there from the start', async () => {
-    await open([gone('lost.pdf')], { attachments: [file('large.zip', 22 * 1024 * 1024)] }, [{ accountId: 'a1', state: 'error', error: { code: 'AUTH_FAILED', message: 'x', retryable: false } }]);
+    await open([gone('lost.pdf')], { attachments: [file('large.zip', 22 * 1024 * 1024)] }, [{ accountId: 'a1', state: 'auth_failed', lastSyncAt: null, error: null, nextRetryAt: null, pendingCount: 0 }]);
     const all = banners();
     expect(all[0]).toBe(LOST);
     expect(all.filter((t) => t!.includes('lost.pdf'))).toHaveLength(1);
     expect(all.some((t) => t!.startsWith('Attachments are 22'))).toBe(true);
+    expect(all.some((t) => t!.startsWith('Me needs you to sign in again'))).toBe(true);
+    expect(all).toHaveLength(3);
   });
 
   it('"Forgot the attachment?" is not asked as well', async () => {

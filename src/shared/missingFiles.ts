@@ -11,6 +11,8 @@ const WHY: Record<MissingAttachment['reason'], string> = {
   gone: 'no longer available',
 };
 const MAX_LISTED = 5;
+/** Stands after the names when "Send" is refused for them (the window knows the refusal by it). */
+export const MISSING_HELP = ' Add what you need, or send again to leave it out.';
 
 type Named = { filename: string | null };
 const count = (attached: readonly Named[], filename: string | null): number => attached.filter((a) => a.filename === filename).length;

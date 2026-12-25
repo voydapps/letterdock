@@ -25,7 +25,7 @@ import type {
 } from '../../shared/ipc';
 import { isDiskFull, AppException, makeError, toAppError } from '../../shared/errors';
 import { displayFileName } from '../../shared/fileName';
-import { missingFilesText, stillMissing, withHave } from '../../shared/missingFiles';
+import { MISSING_HELP, missingFilesText, stillMissing, withHave } from '../../shared/missingFiles';
 import { replaceControlChars } from '../../shared/safety';
 import { findProviderByHost } from '../../shared/providers';
 import { isValidEmail } from '../accounts/autodiscover';
@@ -429,7 +429,7 @@ export class ComposeService implements DraftsApi {
     const { told, files: noted } = this.repo.missing(draftId)!;
     if (told !== null && now - told >= SEND_AGAIN_MS) return;
     this.repo.setMissing(draftId, { told: now, files: noted });
-    throw new AppException('INVALID_INPUT', `${missingFilesText(files)} Add what you need, or send again to leave it out.`);
+    throw new AppException('INVALID_INPUT', missingFilesText(files) + MISSING_HELP);
   }
 
   attachmentsFor(tokens: string[]): DraftAttachment[] {

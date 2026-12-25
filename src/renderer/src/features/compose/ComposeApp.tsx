@@ -27,7 +27,7 @@ import { SchedulePickerDialog } from '../scheduled/SchedulePickerDialog';
 
 // The quick replies menu loads the first time it opens (DESIGN-SPEC 3.13.4).
 const QuickReplyMenu = lazy(() => import('../light/QuickReplyMenu'));
-import { missingFilesText, stillMissing, withHave } from '../../../../shared/missingFiles';
+import { MISSING_HELP, missingFilesText, stillMissing, withHave } from '../../../../shared/missingFiles';
 import { whenText } from '../../lib/schedule';
 import { FormatBar, RichEditor, type RichEditorHandle, type ToolbarState } from './RichEditor';
 
@@ -506,8 +506,12 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       } catch (e) {
         setSending(false);
         const err = asAppError(e);
-        if (missingText && err.message.startsWith(missingText)) setMissingHelp(err.message.slice(missingText.length));
-        else setBanner(err.message);
+        const refused = err.message.endsWith(MISSING_HELP);
+        if (err.message === missingText + MISSING_HELP) setMissingHelp(MISSING_HELP);
+        else {
+          setBanner(err.message);
+          if (refused) setMissingHelp(null); // the engine knows of more files (one was lost since): only its words
+        }
       }
     },
     [sending, to, cc, bcc, total, missingText, subject, atts.length, pending.length, buildReq, withPending, draft.draftId],

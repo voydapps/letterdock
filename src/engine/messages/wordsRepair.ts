@@ -6,7 +6,7 @@
 import { promisify } from 'node:util';
 import { inflate as inflateCb } from 'node:zlib';
 import type { EngineContext } from '../context';
-import { noteDbError } from '../db/dbErrors';
+import { isCorrupt, noteDbError } from '../db/dbErrors';
 import { ftsText, isGeneratedText, makeSnippet } from './bodyUtils';
 import { getKv, setKv } from './snippetRepair';
 
@@ -16,6 +16,8 @@ const PAGE = 50;
 const WORK_MS = 10;
 const REST = 4;
 const LOOK_AGAIN_MS = 2000;
+/** After an error of the database (a full disk). */
+const RETRY_MS = 10 * 60_000;
 /** The windows load their lists again when they hear of new snippets: not more often than this. */
 const TELL_EVERY_MS = 10_000;
 export const WORDS_KEY = 'index_words_id';
@@ -29,6 +31,8 @@ export class WordsRepair {
   private finished: Promise<void> = Promise.resolve();
   /** While the source of a message is unpacked: the position before that message. */
   private unfinished: number | null = null;
+  /** All messages up to this one are done. */
+  private at = 0;
   private changed = new Map<number, number>();
   private told = 0;
 
@@ -36,6 +40,7 @@ export class WordsRepair {
     private readonly ctx: EngineContext,
     /** On battery, or there is something better to do. */
     private readonly mustWait: () => boolean = () => false,
+    private readonly retryMs = RETRY_MS,
   ) {}
 
   /** Starts `delayMs` after `first` (the repair of the snippets, which reads the same bodies). */
@@ -45,25 +50,34 @@ export class WordsRepair {
     this.finished = first
       .then(() => this.pause(delayMs))
       .then(() => this.run())
-      .catch((e: unknown) => {
-        // (A full disk, for example.) The next start goes on.
-        noteDbError(e);
-        this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the repair of the search words stopped');
-      });
+      .catch((e: unknown) => this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the repair of the search words stopped'));
   }
 
   private async run(): Promise<void> {
     if (this.stopped) return;
-    let at = Number(getKv(this.ctx, WORDS_KEY) ?? '0');
+    this.at = Number(getKv(this.ctx, WORDS_KEY) ?? '0');
+    while (!this.stopped) {
+      try {
+        return await this.walk();
+      } catch (e) {
+        noteDbError(e);
+        if (!isDbError(e) || isCorrupt(e)) throw e;
+        this.ctx.log.warn({ err: String((e as Error).message) }, 'the repair of the search words waits: the database can not be written');
+      }
+      await this.pause(this.retryMs);
+    }
+  }
+
+  private async walk(): Promise<void> {
     let worked = 0;
     for (;;) {
       if (!(await this.quiet())) return;
-      const ids = this.ctx.messages.idsWithBody(at, PAGE);
+      const ids = this.ctx.messages.idsWithBody(this.at, PAGE);
       if (ids.length === 0) break;
       for (const id of ids) {
         const t = performance.now();
-        if (!(await this.one(id, at))) return;
-        at = id;
+        if (!(await this.one(id, this.at))) return;
+        this.at = id;
         worked += performance.now() - t;
         if (worked < WORK_MS) continue;
         await this.pause(worked * REST);
@@ -133,7 +147,7 @@ export class WordsRepair {
     try {
       setKv(this.ctx, WORDS_KEY, String(to));
     } catch {
-      /* one message keeps its old words */
+      /* `at` still knows it; only after a restart one message keeps its old words */
     }
   }
 

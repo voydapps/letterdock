@@ -132,33 +132,43 @@ describe('repair of the search words', () => {
     const getBody = m.ctx.messages.getBody.bind(m.ctx.messages);
     const spy = vi.spyOn(m.ctx.messages, 'getBody').mockImplementation((id) => {
       if (id === m.ids[0]) throw new Error('odd mail');
-      if (id === m.ids[2]) throw Object.assign(new Error('gone'), { code: 'SQLITE_IOERR' });
       return getBody(id);
     });
     await run(m.ctx);
-    expect(m.kv(WORDS_DONE)).toBeUndefined();
-    expect(m.kv(WORDS_KEY)).toBe(String(m.ids[1])); // an error of the database: this message again
-    m.db.prepare('UPDATE kv SET v = ? WHERE k = ?').run(String(m.ids[2]), WORDS_KEY); // as after a crash in it
-    spy.mockRestore();
-    await run(m.ctx);
-    expect(m.written()).toEqual([m.ids[3]]);
+    expect(m.written()).toEqual([m.ids[2], m.ids[3]]);
     expect(m.kv(WORDS_DONE)).toBe('1');
+    spy.mockRestore();
     close(m);
+
+    const n = oldMail();
+    n.db.prepare('INSERT INTO kv (k, v) VALUES (?, ?)').run(WORDS_KEY, String(n.ids[2])); // as after a crash in it
+    await run(n.ctx);
+    expect(n.written()).toEqual([n.ids[3]]);
+    close(n);
   });
 
-  it('a full disk at any write: it stops without a half message, and the next start does the rest', async () => {
-    for (let n = 1; n <= 12; n++) {
-      const m = oldMail();
-      const disk = fullDiskFrom(m.db, n);
-      await run(m.ctx);
-      disk.room();
-      expect(m.kv(WORDS_DONE), `${n}`).toBeUndefined();
-      m.texts().forEach((t) => expect(t!.same, `${n}`).toBe(true));
-      await run(m.ctx);
-      const missed = m.texts().filter((t, i) => t!.words !== WANT[i]!.words).length;
-      expect(missed, `${n}`).toBeLessThanOrEqual(1); // (not even the position could be put back)
-      expect(m.kv(WORDS_DONE)).toBe('1');
-      close(m);
+  it('a full disk at any write: no half message, and it goes on by itself, or at the next start', async () => {
+    for (let n = 1; n <= 9; n++) {
+      for (const restart of [false, true]) {
+        const m = oldMail();
+        const name = `${n} ${restart}`;
+        const warn = vi.spyOn(m.ctx.log, 'warn');
+        const disk = fullDiskFrom(m.db, n);
+        const job = new WordsRepair(m.ctx, undefined, 20);
+        job.start();
+        await waitFor('it waits', () => warn.mock.calls.length >= 2);
+        expect(m.kv(WORDS_DONE), name).toBeUndefined();
+        m.texts().forEach((t) => expect(t!.same, name).toBe(true));
+        if (restart) job.stop();
+        disk.room();
+        await job.whenDone();
+        if (restart) await run(m.ctx);
+        const missed = m.texts().filter((t, i) => t!.words !== WANT[i]!.words).length;
+        // (After a restart: not even the position could be put back.)
+        expect(missed, name).toBeLessThanOrEqual(restart ? 1 : 0);
+        expect(m.kv(WORDS_DONE), name).toBe('1');
+        close(m);
+      }
     }
   });
 
@@ -234,7 +244,7 @@ describe('with the engine', () => {
     const draft = (await h.engine.handle('compose.prepare', { mode: 'new', accountId: acc.id })) as ComposeDraft;
     await h.engine.handle('compose.saveDraft', {
       draftId: draft.draftId, accountId: acc.id, to: [], cc: [], bcc: [], subject: 'A draft', html: '<div>one</div><div><b>t</b>wo</div>',
-      inReplyTo: null, references: null, attachmentTokens: [],
+      attachmentTokens: [],
     });
     const { ctx } = h.engine;
     const count = ctx.db.prepare('SELECT count(*) FROM body').pluck().get() as number;

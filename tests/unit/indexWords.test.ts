@@ -46,7 +46,7 @@ describe('words of HTML in the index and in previews', () => {
     expect(ftsText('store opensnine daily, and more than that', '<td>store opens</td><td>nine daily</td>')).toBe('store opensnine daily, and more than that\nopens nine');
     // A word is added when it is only behind the end of what is indexed of the text; the added words have a limit.
     const long = 'word '.repeat(30_000);
-    expect(ftsText(long, '<p>word other</p>')).toHaveLength(100 * 1024);
+    expect(ftsText(long, '<p>word other</p>')).toBe(`${long.slice(0, 100 * 1024)}\nother`);
     const many = Array.from({ length: 5000 }, (_, i) => `only${i}`).join(' ');
     const got = ftsText('x'.repeat(60_000), `<p>${many}</p>`).slice(60_001);
     expect(got.length).toBeGreaterThan(8000);

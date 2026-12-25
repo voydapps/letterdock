@@ -434,7 +434,7 @@ function wordsOfText(text: string): string {
 }
 
 const FTS_CHARS = 100 * 1024;
-/** Words that are only in the HTML: not more than this. */
+/** Words that are only in the HTML: not more than this, on top of it. */
 const MISSING_CHARS = 8 * 1024;
 /** A word as the search index sees it (unicode61: letters and digits, without accents and capitals). */
 const WORD = /[\p{L}\p{N}\p{Co}\p{M}]+/gu;
@@ -464,7 +464,7 @@ export function ftsText(text: string | null, html: string | null): string {
   if (fromHtml.length > plain.trim().length) return `${plain}\n${fromHtml}`.slice(0, FTS_CHARS);
   const start = plain.slice(0, FTS_CHARS);
   const missing = missingWords(start, fromHtml.slice(0, FTS_CHARS));
-  return missing ? `${start}\n${missing}`.slice(0, FTS_CHARS) : start;
+  return missing ? `${start}\n${missing}` : start;
 }
 
 /** Hint for the UI: does the HTML pull in remote content (http/https images, srcset, CSS url())? */

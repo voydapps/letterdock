@@ -9,7 +9,7 @@ const OUT = resolve('out/renderer/preview');
 const PDFJS = resolve('node_modules/pdfjs-dist');
 
 /** For JPEG 2000 and JBIG2, each also in plain JavaScript (used when WebAssembly does not start). Nothing else of the folder. */
-const DECODERS = ['openjpeg.wasm', 'jbig2.wasm', 'openjpeg_nowasm_fallback.js', 'jbig2_nowasm_fallback.js', 'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG', 'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2'];
+export const DECODERS = ['openjpeg.wasm', 'jbig2.wasm', 'openjpeg_nowasm_fallback.js', 'jbig2_nowasm_fallback.js', 'LICENSE_OPENJPEG', 'LICENSE_PDFJS_OPENJPEG', 'LICENSE_JBIG2', 'LICENSE_PDFJS_JBIG2'];
 
 async function buildPreviewPage(): Promise<void> {
   await build({

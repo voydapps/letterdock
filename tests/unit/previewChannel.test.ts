@@ -1,5 +1,8 @@
 // The channel with the preview page: main believes nothing of what comes (shared/previewChannel.ts), and the file is sent once.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { DECODERS } from '../../previewPage.vite';
 import { CommandLine, MAX_REQUESTS_PER_SECOND, readSignal, RequestMeter } from '../../src/main/preview/channel';
 import { pageFile, PERMISSIONS_POLICY, PREVIEW_CSP, ServedView } from '../../src/main/preview/viewSession';
 import { BIG_LINE, linkQuestion, SMALL_LINE, widthOf } from '../../src/main/preview/links';
@@ -115,6 +118,11 @@ describe('what a view may load', () => {
   it('serves the folder of the page and nothing around it', () => {
     for (const p of ['/index.html', '/assets/pdf-Ab_1.js', '/pdfjs/cmaps/78-H.bcmap', '/pdfjs/wasm/jbig2_nowasm_fallback.js']) expect(pageFile(p), p).toBe(p.slice(1));
     for (const p of ['/', '', '/../main/index.js', '/a/../../b', '/..%2fmain', '/%2e%2e/x', '/a\\b', '/C:/x', '//server/x', '/a/b/c/d/e', '/.hidden', '/a?b', '/a b']) expect(pageFile(p), p).toBeNull();
+  });
+  it('of WebAssembly only the two picture decoders are taken along, not the JavaScript engine of PDF.js', () => {
+    expect(DECODERS.filter((f) => f.endsWith('.wasm'))).toEqual(['openjpeg.wasm', 'jbig2.wasm']);
+    expect(DECODERS.join()).not.toMatch(/quickjs/i);
+    for (const f of DECODERS) expect(existsSync(join('node_modules/pdfjs-dist/wasm', f)), f).toBe(true);
   });
   it('the content policy stays as it was tested', () => {
     expect(PREVIEW_CSP).toContain("default-src 'none'");

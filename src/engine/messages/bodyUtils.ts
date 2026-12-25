@@ -400,22 +400,6 @@ function snippetFrom(fullText: string | null, fullHtml: string | null, max: numb
   return fullerPreview(fromText, previewOfHtml(html, max));
 }
 
-/**
- * Is this stored text one that the mail parser made from the HTML (before 0.7), not a part of the mail?
- * `source`: the raw message, when it is stored. For the repair job only.
- */
-export function isGeneratedText(text: string, html: string, source: Uint8Array | null): boolean {
-  if (source) {
-    const raw = Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1');
-    if (!/^content-type:\s*text\/plain\b/im.test(raw)) return true;
-  }
-  if (/\[data:[a-z]+\//i.test(text.slice(0, PREVIEW_INPUT_CHARS))) return true;
-  // The same words, but some in capitals (headings).
-  const a = makeSnippet(text, null).slice(0, 40);
-  const b = makeSnippet(null, html).slice(0, 40);
-  return a !== b && a.toLowerCase() === b.toLowerCase();
-}
-
 /** Last guard: escaped markup (&lt;div&gt;) still there after cleaning is stripped once more. */
 function finishSnippet(s: string, max: number): string {
   if (s && looksLikeMarkup(s)) s = cleanSnippetText(stripHtml(s));

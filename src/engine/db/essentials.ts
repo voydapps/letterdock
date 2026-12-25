@@ -10,7 +10,7 @@ import type { Db } from './connection';
 /** Never copied as a whole: mail that is downloaded again, and what belongs to it. */
 const NOT_COPIED = new Set(['message', 'body', 'attachment', 'thread_mid', 'kv', 'pending_op']);
 /** Markers that must travel with their data (the ids: see ids.ts). The others describe mail that is not copied. */
-const KEPT_KV = ['contacts.backfill', 'last_message_id', 'last_folder_id'];
+const KEPT_KV = ['contacts.backfill', 'last_message_id', 'last_folder_id', 'last_attachment_id'];
 /** `secret.gone:<account>`: a password that is still to be deleted. */
 const SECRETS = "k >= 'secret.gone:' AND k < 'secret.gone;'";
 /** Waiting changes that can be repeated safely. Permanent deletes are left out: the user can do them again. */

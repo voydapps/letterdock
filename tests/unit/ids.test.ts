@@ -1,4 +1,4 @@
-// No id of a message or a folder is ever given twice (db/ids.ts): also not after a transaction that was taken back, a
+// No id of a message, a folder or an attachment is ever given twice (db/ids.ts): also not after a transaction that was taken back, a
 // restart, a repair, or an update from a version that did not keep count.
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -39,6 +39,20 @@ it('the transaction that moved the number up is taken back: an id that was given
   expect(add(new MessageRepo(db))).toBeGreaterThan(id); // after a restart
 });
 
+it('an attachment gets a new number when its mail is stored again, and after a restart', () => {
+  const id = add(new MessageRepo(db));
+  const store = () => {
+    const m = new MessageRepo(db);
+    m.saveBody(id, { rawZ: null, text: 'x', html: null, snippet: 'x', ftsBodyText: 'x', incomplete: false, attachments: [{ partId: '0', filename: 'a.pdf', contentType: 'application/pdf', size: 1, contentId: null, inline: false }] }, 1);
+    return m.attachments(id)[0]!.id;
+  };
+  const first = store();
+  const second = store();
+  expect(second).toBeGreaterThan(first);
+  new MessageRepo(db).evictBodies([id]);
+  expect(store()).toBeGreaterThan(second);
+});
+
 describe('the count is not in the database, and rows that are gone are still named somewhere', () => {
   /** (table, what to put there): the id 700 of a message that has no row any more. */
   const NAMED: [string, string][] = [
@@ -63,6 +77,7 @@ describe('the count is not in the database, and rows that are gone are still nam
     const saved = (k: string) => Number(db.prepare('SELECT v FROM kv WHERE k = ?').pluck().get(k));
     expect(saved('last_message_id')).toBeGreaterThan(700);
     expect(saved('last_folder_id')).toBeGreaterThan(70);
+    expect(saved('last_attachment_id')).toBeGreaterThan(0);
   });
 });
 

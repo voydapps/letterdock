@@ -1,5 +1,5 @@
 import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { deflate as deflateCb, inflate as inflateCb } from 'node:zlib';
 import type { ImapFlow } from 'imapflow';
@@ -774,7 +774,9 @@ export class MessageService {
     ctl?: PreviewFetch,
   ): Promise<PreparedAttachment> {
     const filename = safeFileName(att.filename, `attachment-${att.id}`);
-    if (att.cached_path) {
+    const dir = attachmentDir(this.ctx, row.account_id, row.id);
+    // Older versions could write the file of another mail here. Every mail has its own folder, so that shows.
+    if (att.cached_path && dirname(att.cached_path) === dir) {
       try {
         const st = await stat(att.cached_path);
         await markCached(att.cached_path);
@@ -802,7 +804,6 @@ export class MessageService {
     });
     const found = parsed.attachments[Number(att.part_id)];
     if (!found) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
-    const dir = attachmentDir(this.ctx, row.account_id, row.id);
     await mkdir(dir, { recursive: true });
     const path = join(dir, `${att.part_id}_${filename}`);
     try {
@@ -812,7 +813,7 @@ export class MessageService {
       throw e;
     }
     await markCached(path);
-    this.ctx.messages.setAttachmentPath(att.id, path);
+    this.ctx.messages.setAttachmentPath(att, path);
     return {
       path,
       filename,

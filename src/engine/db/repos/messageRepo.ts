@@ -301,6 +301,7 @@ const AGAIN = 'snippet_again';
 
 export class MessageRepo {
   readonly ids: Ids;
+  readonly attachmentIds: Ids;
   readonly threads: ThreadRepo;
   /** Set by the senders part. Both run inside the transaction that makes the change. */
   onStored?: (rows: { id: MessageId; h: HeaderInput }[]) => void;
@@ -317,6 +318,7 @@ export class MessageRepo {
   constructor(private readonly db: Db) {
     this.threads = new ThreadRepo(db);
     this.ids = new Ids(db, 'message', 1000);
+    this.attachmentIds = new Ids(db, 'attachment', 1000);
   }
 
   /** Remember that these conversations changed. */
@@ -1373,11 +1375,12 @@ export class MessageRepo {
       if (!body.incomplete) this.setBodyTries(id, 0);
       this.db.prepare('DELETE FROM attachment WHERE message_pk = ?').run(id);
       const ins = this.db.prepare(
-        `INSERT INTO attachment (message_pk, part_id, filename, content_type, size, content_id, inline, cached_path)
-         VALUES (?,?,?,?,?,?,?,?)`,
+        `INSERT INTO attachment (id, message_pk, part_id, filename, content_type, size, content_id, inline, cached_path)
+         VALUES (?,?,?,?,?,?,?,?,?)`,
       );
       for (const a of body.attachments) {
         ins.run(
+          this.attachmentIds.next(), // (a window or a download can still have the number of a row that is gone)
           id,
           a.partId,
           a.filename,
@@ -1690,8 +1693,9 @@ export class MessageRepo {
     );
   }
 
-  setAttachmentPath(id: number, path: string): void {
-    this.db.prepare('UPDATE attachment SET cached_path = ? WHERE id = ?').run(path, id);
+  /** After a download: only into the row of this file of this mail. It can be gone since. */
+  setAttachmentPath(a: { id: number; message_pk: MessageId; part_id: string }, path: string): void {
+    this.db.prepare('UPDATE attachment SET cached_path = ? WHERE id = ? AND message_pk = ? AND part_id = ?').run(path, a.id, a.message_pk, a.part_id);
   }
 
   // ---------- unsubscribe headers (DESIGN-SPEC 3.13.1) ----------

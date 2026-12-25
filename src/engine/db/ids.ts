@@ -1,7 +1,7 @@
 import type { Statement } from 'better-sqlite3';
 import type { Db } from './connection';
 
-export type IdTable = 'message' | 'folder';
+export type IdTable = 'message' | 'folder' | 'attachment';
 const keyOf = (table: IdTable): string => `last_${table}_id`;
 
 /**
@@ -59,6 +59,8 @@ const SEEN: Record<IdTable, { sql: string[]; json: RegExp }> = {
     ],
     json: /"(?:msgId|messageId|sourceMessageId|id)":(\d+)|"(?:ids|were|messageIds)":\[([\d,]*)\]/g,
   },
+  // (nothing else keeps the number of an attachment; a window with an old one is closed when the app starts again)
+  attachment: { sql: ['SELECT MAX(id) FROM attachment'], json: /(?!)/g },
   folder: {
     sql: [
       'SELECT MAX(id) FROM folder',
@@ -119,7 +121,7 @@ const FAR = 1_000_000;
 
 /** A repaired database goes on above every id of the one it was made from. `from`: null: that could not be opened. */
 export function goOnAbove(dst: Db, from: readonly (Db | null)[]): void {
-  for (const table of ['message', 'folder'] as const) {
+  for (const table of ['message', 'folder', 'attachment'] as const) {
     const seen = [...from, dst].map((db) => (db ? highestId(db, table) : { id: 0, sure: false }));
     save(dst, table, Math.max(...seen.map((s) => s.id)) + (seen.every((s) => s.sure) ? 1 : FAR));
   }

@@ -95,7 +95,7 @@ function expectEssentials(db: Db, ids: { pinned: number; source: number }): void
   expect(n(db, 'SELECT COUNT(*) AS n FROM image_allow')).toBe(1);
   expect(n(db, 'SELECT COUNT(*) AS n FROM contact')).toBe(1);
   expect(n(db, 'SELECT COUNT(*) AS n FROM muted_threads')).toBe(1);
-  expect(db.prepare("SELECT k FROM kv WHERE k <> 'repair.summary' ORDER BY k").all()).toEqual([{ k: 'contacts.backfill' }, { k: 'last_folder_id' }, { k: 'last_message_id' }]);
+  expect(db.prepare("SELECT k FROM kv WHERE k <> 'repair.summary' ORDER BY k").all()).toEqual([{ k: 'contacts.backfill' }, { k: 'last_attachment_id' }, { k: 'last_folder_id' }, { k: 'last_message_id' }]);
   // The folder is synced from the start again, but only if it is still the same folder on the server.
   expect(db.prepare('SELECT uidvalidity, uidnext, oldest_synced_uid, history_complete FROM folder').get()).toEqual({ uidvalidity: 77, uidnext: null, oldest_synced_uid: null, history_complete: 0 });
   // Never sent by itself after a repair; the pointer to a message that is gone is cleared.

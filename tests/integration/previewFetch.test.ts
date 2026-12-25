@@ -85,12 +85,7 @@ it('the list has the files of the mail in their order; nothing is downloaded for
 });
 
 it('the mail is stored again while its file is open: its files get other numbers, and they are found by the mail', async () => {
-  const db = h.engine.ctx.db;
   const f = await get(ids[0]!);
-  // Another mail came meanwhile, so the numbers are not used again for the same files.
-  db.pragma('foreign_keys = OFF');
-  db.prepare("INSERT INTO attachment (id, message_pk, part_id, filename, size) VALUES (50, 999999, '0', 'other', 1)").run();
-  db.pragma('foreign_keys = ON');
   h.engine.ctx.messages.evictBodies([messageId]);
   forget();
   const body = (await h.engine.handle('messages.get', { messageId })) as { attachments: { id: number }[] };
@@ -159,9 +154,9 @@ it('cancel before the engine began: nothing is kept', async () => {
 
 it('a mail that was opened is on this PC: its files need no connection', async () => {
   h.engine.ctx.messages.evictBodies([messageId]);
-  await h.engine.handle('messages.get', { messageId }); // the user opens it: now it is stored
+  const body = (await h.engine.handle('messages.get', { messageId })) as { attachments: { id: number }[] }; // the user opens it: now it is stored
   await proxy.close();
-  const f = await get(ids[0]!);
+  const f = await get(body.attachments[0]!.id);
   expect(f.size).toBe(PDF.length);
   f.release();
 });

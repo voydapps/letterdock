@@ -16,7 +16,7 @@ export const SWITCHED_OFF = {
   // The rest: more doors that the page removes anyway (takeAway.ts there). Here they are also closed for a new frame and in
   // the workers. Each name was tried in Electron 44; there is none for locks, caches, IndexedDB, WebRTC or WebGPU.
   disableBlinkFeatures: [
-    'DocumentPictureInPictureAPI', 'FileSystemAccess', 'FileSystemAccessLocal',
+    'DocumentPictureInPictureAPI', 'FileSystemAccessLocal',
     'SharedWorker', 'WebBluetooth', 'WebUSB', 'WebHID', 'Serial', 'StorageBuckets', 'Presentation', 'SharedStorageAPI', 'Notifications', 'PushMessaging',
     'BackgroundFetch', 'PeriodicBackgroundSync', 'MediaSession', 'WakeLock', 'WebSocketStream', 'EyeDropperAPI', 'WebXR', 'RemotePlayback',
     'InstalledApp', 'NavigatorContentUtils', 'FileSystem', 'FileSystemObserver', 'ComputePressure', 'FontAccess', 'FencedFrames', 'FetchLaterAPI',

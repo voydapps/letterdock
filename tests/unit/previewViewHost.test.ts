@@ -71,7 +71,7 @@ function make() {
 it('everything the page does not need is off, by the exact names', () => {
   const { wc } = make();
   expect(fake.prefs[0]).toMatchObject({ sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false, webSecurity: true, webgl: false, disableDialogs: true });
-  expect((fake.prefs[0]!.disableBlinkFeatures as string).split(',')).toEqual(expect.arrayContaining(['DocumentPictureInPictureAPI', 'FileSystemAccess', 'FileSystemAccessLocal', 'SharedWorker', 'StorageBuckets', 'FileSystem', 'Notifications', 'WebUSB', 'ScriptedSpeechSynthesis']));
+  expect((fake.prefs[0]!.disableBlinkFeatures as string).split(',')).toEqual(expect.arrayContaining(['DocumentPictureInPictureAPI', 'FileSystemAccessLocal', 'SharedWorker', 'StorageBuckets', 'FileSystem', 'Notifications', 'WebUSB', 'ScriptedSpeechSynthesis']));
   expect(fake.prefs[0]!.additionalArguments).toEqual(['--blink-settings=dnsPrefetchingEnabled=false']);
   expect(fake.prefs[0]).not.toHaveProperty('preload');
   expect(wc.muted).toEqual([true]);

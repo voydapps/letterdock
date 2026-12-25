@@ -125,6 +125,7 @@ export function makeUi(preview: Preview): PreviewUi {
   let matchesSaid = '';
   const matches = (f: FindResult) => {
     const none = !f.total && !f.searching;
+    found.classList.toggle('long', f.noText);
     found.textContent = f.noText ? 'This file has no text to search. It may be a scan.' : none ? 'No matches' : `${f.current} of ${f.total}${f.searching ? '+' : ''}`;
     if (f.searching) return;
     const spoken = f.noText ? found.textContent : none ? 'No matches' : `${f.current} of ${f.total} matches`;
@@ -233,6 +234,7 @@ export function makeUi(preview: Preview): PreviewUi {
       } else {
         clearTimeout(waiting);
         field.value = asked = found.textContent = matchesSaid = '';
+        found.classList.remove('long');
       }
     },
     goToPage() {

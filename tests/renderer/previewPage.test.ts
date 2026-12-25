@@ -110,6 +110,17 @@ describe('tool row', () => {
   });
 });
 
+describe('colours', () => {
+  const accent = () => document.documentElement.style.getPropertyValue('--accent');
+
+  it('takes the Windows accent colour, and drops it again', () => {
+    ui.look({ dark: false, accent: '#8e24aa' });
+    expect(accent()).toMatch(/^#/);
+    ui.look({ dark: false, accent: null });
+    expect(accent()).toBe('');
+  });
+});
+
 describe('search', () => {
   const field = () => $<HTMLInputElement>('.find-field');
   const found = () => $('.found').textContent;

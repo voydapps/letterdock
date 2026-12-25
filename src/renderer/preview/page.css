@@ -177,19 +177,28 @@ svg.i {
   text-align: center;
 }
 .find {
-  margin-left: auto;
-  min-width: 0;
+  /* Takes the room that is left: the field gets narrower before the search drops to a line of its own. */
+  flex: 1 1 0;
+  justify-content: flex-end;
   display: flex;
   align-items: center;
   gap: 4px;
 }
 .find-field {
+  flex: 0 1 200px;
   width: 200px;
-  min-width: 0;
+  min-width: 100px;
 }
 .found {
   color: var(--t2);
   margin: 0 4px;
+  white-space: nowrap;
+}
+/* The long sentence about a scan may take two lines. */
+.found.long {
+  flex: 0 1 auto;
+  min-width: 120px;
+  white-space: normal;
 }
 .found:empty {
   margin: 0;
@@ -197,10 +206,11 @@ svg.i {
 @media (max-width: 799px) {
   .find {
     flex-basis: 100%;
+    justify-content: flex-start;
     height: 40px;
   }
   .find-field {
-    flex: 1;
+    flex: 1 1 200px;
     max-width: 320px;
   }
   .find .found + .tb {

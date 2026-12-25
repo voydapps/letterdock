@@ -2,6 +2,7 @@
 // this store only keeps the last word and what main does not know (the sender's name). It is in the start bundle, so it
 // stays small: everything that can be seen is in features/preview, loaded on the first click.
 import { create } from 'zustand';
+import { displayFileName } from '../../../shared/fileName';
 import type { PreviewState } from '../../../shared/ipc';
 import { previewKind, type PreviewKind } from '../../../shared/previewTypes';
 import { asAppError, call } from '../lib/api';
@@ -48,7 +49,8 @@ export function openPreview(a: { id: number; filename: string | null; size: numb
   const kind = previewKind(a.filename);
   const now = usePreview.getState();
   if (!kind || (now.state && now.click?.attachmentId === a.id)) return; // (a double click counts once)
-  const click: PreviewClick = { attachmentId: a.id, filename: a.filename!, size: a.size, kind, ...more };
+  // (The name as the chip shows it: marks that turn text around are not for the eye.)
+  const click: PreviewClick = { attachmentId: a.id, filename: displayFileName(a.filename!), size: a.size, kind, ...more };
   closing = false;
   clearTimeout(fade);
   const first: PreviewState = {

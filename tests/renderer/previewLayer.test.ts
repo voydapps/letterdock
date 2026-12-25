@@ -117,7 +117,7 @@ afterEach(async () => {
   m.store.usePreview.setState({ state: null, click: null, leaving: null });
   m.toasts.useToasts.setState({ items: [] });
   m.ui.useMenu.setState({ menu: null });
-  m.app.useUi.setState({ commandBoxOpen: false });
+  m.app.useUi.setState({ commandBoxOpen: false, syncPopover: null as never });
   document.body.innerHTML = '';
 });
 
@@ -254,6 +254,12 @@ describe('the layer', () => {
 
   it.each([
     ['the command box', () => m.app.useUi.setState({ commandBoxOpen: true })],
+    ['the sync popover', () => m.app.useUi.setState({ syncPopover: true as never })],
+    ['the search box of the title bar', () => {
+      const bar = document.body.appendChild(Object.assign(document.createElement('div'), { className: 'titlebar' }));
+      bar.innerHTML = '<div class="search"><input></div>';
+      bar.querySelector('input')!.focus();
+    }],
     ['a menu', () => m.ui.useMenu.getState().open(1, 1, [])],
     ['a dialog, wherever it keeps its state', () => document.body.appendChild(Object.assign(document.createElement('div'), { className: 'modal' }))],
     ['files dragged over the window', () => window.dispatchEvent(Object.assign(new Event('dragenter'), { dataTransfer: { types: ['Files'] } }))],
@@ -267,6 +273,25 @@ describe('the layer', () => {
     expect(m.store.isPreviewOpen()).toBe(false);
     expect(sent('preview.close')).toHaveLength(1);
     expect(el('.pv-under').hasAttribute('inert')).toBe(false);
+  });
+
+  it('puts the focus on the mail when the chip is gone, and on the list when the mail is gone too', async () => {
+    const page = document.body.appendChild(document.createElement('div'));
+    page.innerHTML = '<div id="pane-list"><div role="listbox" tabindex="0"></div></div><div id="pane-reading"><div class="mbody">mail</div></div>';
+    const gone = async () => {
+      await open();
+      await main();
+      chip(1).removeAttribute('data-att');
+      await say({ type: 'preview:state', state: null });
+    };
+    await gone();
+    expect(document.activeElement).toBe(page.querySelector('.mbody'));
+    page.querySelector('#pane-reading')!.remove();
+    host.querySelector('.achip-main')!.setAttribute('data-att', '1');
+    await new Promise((r) => setTimeout(r, m.store.FADE_OUT_MS + 20));
+    await act(async () => {});
+    await gone();
+    expect(document.activeElement).toBe(page.querySelector('[role="listbox"]'));
   });
 
   it('asks main to make room for a toast', async () => {

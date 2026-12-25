@@ -5,7 +5,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { DECODERS } from '../../previewPage.vite';
 import { CommandLine, MAX_REQUESTS_PER_SECOND, readSignal, RequestMeter } from '../../src/main/preview/channel';
 import { pageFile, PERMISSIONS_POLICY, PREVIEW_CSP, ServedView } from '../../src/main/preview/viewSession';
-import { BIG_LINE, linkQuestion, SMALL_LINE, widthOf } from '../../src/main/preview/links';
+import { BIG_LINE, SMALL_LINE, widthOf } from '../../src/main/dialogText';
+import { linkQuestion } from '../../src/main/preview/links';
 import { toBounds, toInsets } from '../../src/main/preview/bounds';
 
 vi.mock('electron', () => ({ session: {} }));

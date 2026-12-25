@@ -1,11 +1,10 @@
 // A link in a PDF (DESIGN-SPEC 3.17.3). The text of a link proves nothing, so the user sees where it goes, in a dialog
 // of Windows that the preview page cannot draw over, and nothing opens without a click there.
 //
-// Windows cuts a line that is too long and writes "..." (measured with the real dialog: the big text has room for 26
-// letters "w", the small text for 42 letters "W"). A link could hide its real website that way. So every line here is
-// short enough by itself, and the website stands alone in the big text.
-import { displayFileName } from '../../shared/fileName';
+// Windows cuts long lines (../dialogText.ts), and a link could hide its real website that way: it stands alone in the big
+// text.
 import { replaceControlChars, stripInvisible } from '../../shared/safety';
+import { BIG_LINE, nameLine, SMALL_LINE, toLines, width } from '../dialogText';
 
 export type LinkChoice = 'open' | 'copy' | 'cancel';
 
@@ -22,39 +21,7 @@ export interface LinkQuestion {
   noLink: true;
 }
 
-/** Room in one line, counted in letters like "d" (see `widthOf`). */
-export const BIG_LINE = 30;
-export const SMALL_LINE = 60;
 const MAX_SHOWN = 500;
-const MAX_NAME = 56;
-
-/** How wide a character is in the font of the dialog. Rather too much than too little. */
-export function widthOf(char: string): number {
-  if (char > '\uFFFF') return 2.5;
-  if (char > '\u024F') return 1.8;
-  if (/[MW@]/.test(char)) return 1.65;
-  if (/[mw%&]/.test(char)) return 1.5;
-  return /[A-Z+=~<>#^\u00C0-\u00DE]/.test(char) ? 1.3 : 1;
-}
-
-const width = (text: string): number => [...text].reduce((sum, c) => sum + widthOf(c), 0);
-
-function toLines(text: string, room: number): string[] {
-  const lines: string[] = [];
-  let line = '';
-  let used = 0;
-  for (const c of text) {
-    const w = widthOf(c);
-    if (used + w > room) {
-      lines.push(line);
-      line = '';
-      used = 0;
-    }
-    line += c;
-    used += w;
-  }
-  return line ? [...lines, line] : lines;
-}
 
 /**
  * Whose website it is stands at the end of a host name. So: as many parts from the end as fit in one line, never broken
@@ -90,15 +57,6 @@ function whereTo(u: URL): string {
 
 const clean = (text: string) => replaceControlChars(stripInvisible(text), ' ');
 
-/** The name comes from the mail: one short line of its own, and the real ending is always there. */
-function shownName(filename: string): string {
-  const chars = [...displayFileName(filename).replace(/"/g, "'").replace(/(\p{M}{2})\p{M}+/gu, '$1')];
-  let [start, end] = [chars.length, 0];
-  const now = () => (end === 0 ? chars.join('') : `${chars.slice(0, start).join('')}…${chars.slice(-end).join('')}`);
-  while (start > 0 && width(now()) > MAX_NAME) [start, end] = end === 0 ? [Math.min(start - 1, MAX_NAME), 16] : [start - 1, end];
-  return now();
-}
-
 /** Null: not http, https or mailto, or not an address at all. */
 export function linkQuestion(link: string, filename: string): LinkQuestion | null {
   let u: URL;
@@ -120,7 +78,7 @@ export function linkQuestion(link: string, filename: string): LinkQuestion | nul
     ...(more > 0 ? [`… and ${more} more characters`] : []),
     '',
     'This link is in the file',
-    `"${shownName(filename)}"`,
+    nameLine(filename, SMALL_LINE),
   ];
   return {
     href,

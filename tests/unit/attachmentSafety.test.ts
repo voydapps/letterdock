@@ -14,6 +14,7 @@ import { displayFileName, emlFileName, fileRisk, safeFileName } from '../../src/
 import { stripInvisible } from '../../src/shared/safety';
 import { markFromInternet, ZONE_TEXT } from '../../src/shared/zoneMark';
 import { attachmentDialog } from '../../src/main/attachmentOpen';
+import { BIG_LINE, width } from '../../src/main/dialogText';
 import { saveAttachmentsToFolder } from '../../src/main/emlSave';
 
 const el = vi.hoisted(() => ({
@@ -147,9 +148,21 @@ describe('the question before opening', () => {
     const d = attachmentDialog('a.pdf', 'C:\\c\\0_a.pdf.exe')!;
     expect(d.choices).toEqual(['save', 'cancel']);
     expect(d.detail).toContain('.exe');
-    const long = attachmentDialog('n'.repeat(300) + '.exe', 'C:\\c\\0_n.exe')!;
-    expect(long.message).toContain('n.exe"');
-    expect(long.message.length).toBeLessThan(130);
+    expect(attachmentDialog('setup.exe', 'C:\\c\\0_setup.exe')!.message).toBe('This file can harm your PC:\n"setup.exe"');
+    expect(attachmentDialog('a.zip', 'C:\\c\\0_a.zip')!.message).toBe('Do you want to open this file?\n"a.zip"');
+  });
+  it('no line is so long that Windows cuts it, and the real ending is always there', () => {
+    const fits = (message: string) => width(message.split('\n')[1]!) <= BIG_LINE; // (the first line is ours, with spaces: Windows breaks it)
+    for (const start of ['n'.repeat(300), 'Invoice-2026-statement-of-your-account.pdf', 'W'.repeat(200), '\u6f22'.repeat(100), '\u{1f600}'.repeat(100), 'a\u0301\u0301\u0301\u0301'.repeat(60), 'a"\n\u202Efdp.'])
+      for (const end of ['.exe', '.zip', '.settingcontent-ms', '.appref-ms']) {
+        const { message } = attachmentDialog(start + end, `C:\\c\\0_x${end}`)!;
+        expect(message.endsWith(`${end}"`), message).toBe(true);
+        expect(fits(message), message).toBe(true);
+        expect(message.split('\n')).toHaveLength(2);
+        expect(message).not.toMatch(/[\u202A-\u202E]/);
+      }
+    // Letters from right to left: the type stays at the right end (the mark is ours).
+    expect(attachmentDialog('\u05d7\u05e9\u05d1.7z', 'C:\\c\\0_x.7z')!.message).toContain('\u05d1\u200E.7z"');
   });
 });
 

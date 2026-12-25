@@ -3,6 +3,7 @@
 import { basename } from 'node:path';
 import { attachmentRisk, pretendedExtension, windowsExtension, worstRisk, type AttachmentRisk } from '../shared/attachmentTypes';
 import { displayFileName, fileRisk } from '../shared/fileName';
+import { BIG_LINE, nameLine } from './dialogText';
 
 export type AttachmentChoice = 'open' | 'save' | 'cancel';
 
@@ -24,17 +25,11 @@ export function riskOfFile(filename: string, path: string): AttachmentRisk {
   return worstRisk(fileRisk(filename), attachmentRisk(basename(path)));
 }
 
-/** A long name is cut in the middle: its real ending always stays visible. */
-function shortName(name: string): string {
-  const n = [...displayFileName(name)];
-  return n.length <= 80 ? n.join('') : `${n.slice(0, 45).join('')}…${n.slice(-30).join('')}`;
-}
-
 /** The question to show before opening, or null when the file may open at once. */
 export function attachmentDialog(filename: string, path: string): AttachmentDialog | null {
   const risk = riskOfFile(filename, path);
   if (risk === 'open') return null;
-  const name = shortName(filename);
+  const name = nameLine(filename, BIG_LINE);
   // The ending that made it risky: usually the one of the name, else the one on disk.
   const onDisk = basename(path);
   const named = attachmentRisk(filename) === risk ? filename : onDisk;
@@ -45,7 +40,7 @@ export function attachmentDialog(filename: string, path: string): AttachmentDial
     return {
       type: 'warning',
       title: 'This file can be dangerous',
-      message: `"${name}" can harm your PC.`,
+      message: `This file can harm your PC:\n${name}`,
       detail:
         (fake ? `The name looks like a .${fake} file, but it is really a .${ext} file.\n\n` : '') +
         `Letterdock does not open this type of file${ofType}. If you know the sender and you expected this file, ` +
@@ -60,7 +55,7 @@ export function attachmentDialog(filename: string, path: string): AttachmentDial
   return {
     type: 'question',
     title: 'Open this file?',
-    message: `Do you want to open "${name}"?`,
+    message: `Do you want to open this file?\n${name}`,
     detail:
       (ext
         ? `Letterdock cannot tell if this type of file${ofType} is safe.`

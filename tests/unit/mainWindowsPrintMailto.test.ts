@@ -100,6 +100,20 @@ describe('printText', () => {
     expect(performance.now() - t).toBeLessThan(3000);
     expect(text).toMatch(/^First line[\s\S]*\[The rest of this message can not be printed\.\]$/);
   });
+  it('mail that the library can not convert: all words, without the numbers of a list', () => {
+    expect(printText({ text: null, html: '<p>Caf&eacute;</p><ol type=I start=10000><li>one<li>two</ol><p>end</p>' })).toMatch(/^Café\s+\* one\s+\* two\s+end$/);
+    expect(printText({ text: null, html: '<style>p{}</style><p>a<b>b</b></p><constructor x="1">c</constructor><table><tr><td>d</td><td>e</td></table>' })).toMatch(/^ab\s+c\s+d e$/);
+    const t = performance.now();
+    for (const piece of ['<constructor ', '<constructor>x', '<dl <', '</x']) printText({ text: null, html: `<constructor>x</constructor>${piece.repeat(80_000)}` });
+    expect(performance.now() - t).toBeLessThan(4000);
+  });
+  it('very long HTML: the first 2 MB and a note', () => {
+    const text = printText({ text: null, html: `<p>First line</p>${'<p>Some more words.</p>'.repeat(130_000)}` });
+    expect(text).toMatch(/^First line[\s\S]*\[The rest of this message can not be printed\.\]$/);
+    expect(text.length).toBeLessThan(2 * 1024 * 1024);
+    expect(printText({ text: null, html: `<constructor>x</constructor>${'<p>Some more words.</p>'.repeat(130_000)}` })).toMatch(/can not be printed\.\]$/);
+    expect(printText({ text: null, html: `<p>${'word '.repeat(300_000)}</p>` })).not.toContain('can not be printed');
+  });
 });
 
 describe('softBreakText (print)', () => {

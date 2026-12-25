@@ -218,11 +218,16 @@ describe('Send while a file is still being read', () => {
       ['a removed recipient', () => press('Remove you@example.com'), ['offer.pdf']],
       ['a letter in To', () => type('.crow input', 'x'), ['offer.pdf']],
       ['removing the file', () => press('Remove the file that is being added'), []],
+      ['removing another file', () => press('Remove first.pdf'), ['offer.pdf']],
       ['one more file', () => drop([['b.pdf', 100]]), ['b.pdf', 'offer.pdf']],
       ['Discard (the question is open)', () => press('Discard'), ['offer.pdf']],
       ['Insert link (its window is open)', () => key('k'), ['offer.pdf']],
     ];
-    it.each(cases)('%s', async (_name, stop, left) => {
+    it.each(cases)('%s', async (name, stop, left) => {
+      if (name === 'removing another file') {
+        await drop([['first.pdf', 1]]);
+        await tick(100);
+      }
       await drop([['offer.pdf', 8000]]);
       await send();
       await tick(1000);
@@ -275,14 +280,14 @@ describe('Send while a file is still being read', () => {
     expect(sent()).toEqual([['t1']]);
   });
 
-  it('files from the Attach button count from the moment their window is closed', async () => {
+  it.each([true, false])('files from the Attach button, with (%s) or without a focus event after their window', async (focus) => {
     let picked!: (r: unknown) => void;
     answer['compose.pickFiles'] = () => new Promise((r) => (picked = r));
     await press('Attach');
     expect(chips()).toEqual([]); // (the window with the files is open)
-    act(() => void window.dispatchEvent(new Event('focus')));
+    if (focus) act(() => void window.dispatchEvent(new Event('focus')));
     await tick(400);
-    expect(chips()).toEqual(['Adding file...']);
+    expect(chips()).toEqual(focus ? ['Adding file...'] : []);
     await send();
     await tick(3000);
     expect(sent()).toEqual([]);
@@ -393,6 +398,42 @@ describe('leaving and saving while a file is still being read', () => {
     expect(sent()).toEqual([]);
     expect(saved().at(-1)).toEqual(['t1']);
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Keep waiting', [['t1']]],
+    ['Close without sending', []],
+  ])('the file comes while that question is open: nothing leaves before the answer (%s)', async (answered, mails) => {
+    await drop([['offer.pdf', 3000]]);
+    await send();
+    await escape();
+    await tick(5000);
+    expect(dialog()).toContain('This message is not sent yet.');
+    expect(sent()).toEqual([]);
+    expect(close).not.toHaveBeenCalled();
+    await press(answered);
+    await tick(100);
+    expect(sent()).toEqual(mails);
+    if (mails.length === 0) expect(saved().at(-1)).toEqual(['t1']);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('an open menu (From, a recipient) stops it when the file comes', async () => {
+    await drop([['offer.pdf', 3000]]);
+    await send();
+    const { useMenu } = await import('../../src/renderer/src/components/ui');
+    await act(async () => useMenu.setState({ menu: { x: 1, y: 1, items: [{ label: 'Copy', onSelect: () => undefined }], opts: {} } as never }));
+    await tick(5000);
+    expect(sent()).toEqual([]);
+    expect(status()).toBe('Not sent yet');
+  });
+
+  it('closing does not wait for files that are still being chosen', async () => {
+    await reopen({}, { mode: 'new' });
+    answer['compose.pickFiles'] = () => new Promise(() => undefined);
+    await press('Attach');
+    expect(await unload()).toBe(false);
+    expect(of('compose.discard')).toHaveLength(1);
   });
 
   it('or it goes on waiting, and is sent', async () => {

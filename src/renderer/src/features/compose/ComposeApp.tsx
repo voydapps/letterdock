@@ -139,7 +139,9 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   // Files on their way in (a slow disk, the network), by a key of their own. `adding` is what counts, `pending` are the
   // ones to show. `cancel` lets the reading go; what still comes of it is dropped.
   const [pending, setPending] = useState<string[]>([]);
-  const adding = useRef(new Map<string, { cancel: () => void }>());
+  const adding = useRef(new Map<string, { cancel: () => void; choosing?: boolean }>());
+  /** Files that closing has to wait for. (Not those that the user is still choosing in the window of Windows.) */
+  const coming = () => [...adding.current.values()].some((a) => !a.choosing);
   const addNo = useRef(0);
   /** Who waits until every file is in (true) or one failed (false). */
   const filesWait = useRef<((allIn: boolean) => void)[]>([]);
@@ -411,7 +413,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     // Saved, and nothing was typed or added while saving? Else save once more.
     for (;;) {
       if (!isMeaningful()) {
-        if (adding.current.size === 0) {
+        if (!coming()) {
           void call('compose.discard', { draftId: draft.draftId }).catch(() => undefined);
           closeNow();
           return;
@@ -436,7 +438,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         setSaveFail({ reason: r.reason });
         return;
       }
-      if (adding.current.size > 0) {
+      if (coming()) {
         if (!(await filesIn(me))) return;
       } else if (saver().isClean()) {
         closeNow();
@@ -464,11 +466,11 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
       if (sent.current || handled.current) return;
-      if (!isMeaningful() && adding.current.size === 0) {
+      if (!isMeaningful() && !coming()) {
         void call('compose.discard', { draftId: draft.draftId }).catch(() => undefined);
         return;
       }
-      if (saver().isClean() && adding.current.size === 0) return;
+      if (saver().isClean() && !coming()) return;
       e.preventDefault();
       e.returnValue = '';
       void closeRef.current();
@@ -484,6 +486,19 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     const gone = new Promise<null>((r) => adding.current.set(key, { cancel: () => r(null) }));
     return { key, gone };
   };
+  /** Every file is in: the Send that waited goes on, if the message is still the same and nothing lies on top of it. */
+  const sendOn = useCallback(() => {
+    const go = sendWait.current;
+    if (!go || adding.current.size > 0) return;
+    if (document.querySelector('.modal')) return; // "This message is not sent yet.": the answer comes first
+    if (go.mail !== snapRef.current(false) || document.querySelector('.qr-pop') || useMenu.getState().menu) {
+      stopWaiting();
+      return;
+    }
+    sendWait.current = null;
+    setWaiting(false);
+    void trySendRef.current(go.skip, go.sendAt);
+  }, [stopWaiting]);
   /** A file is in, failed, or was removed. After the last one, Send or the close that waited for it goes on. */
   const endAdding = useCallback(
     (key: string, files: DraftAttachment[] = [], failed = false) => {
@@ -498,18 +513,10 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       const allIn = adding.current.size === 0;
       if (allIn) setStatus((t) => (t === ADDING ? '' : t));
       if (!allIn && !failed) return;
-      const go = sendWait.current;
-      if (go) {
-        if (go.mail !== snapRef.current(false)) stopWaiting();
-        else {
-          sendWait.current = null;
-          setWaiting(false);
-          void trySendRef.current(go.skip, go.sendAt);
-        }
-      }
+      sendOn();
       for (const r of filesWait.current.splice(0)) r(!failed);
     },
-    [stopWaiting],
+    [stopWaiting, sendOn],
   );
   const removeAdding = (key: string) => {
     stopWaiting();
@@ -551,22 +558,23 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
 
   const pickFiles = useCallback(async () => {
     stopWaiting();
-    // While the window with the files is open, this one cannot be used. Back here (focus), the chosen files are being
-    // copied, which can take a while: from then on they count. Shown a little later, for Cancel ends at once.
-    let mine: { key: string; gone: Promise<null> } | undefined;
+    // The chosen files are copied after their window is closed, which can take a while. Send waits from the start; closing
+    // waits, and the file shows, when this window is in use again (a little later, for Cancel ends at once).
+    const { key, gone } = startAdding();
+    const mine = adding.current.get(key)!;
+    mine.choosing = true;
     let show: ReturnType<typeof setTimeout> | undefined;
     let removed = false;
+    void gone.then(() => (removed = true));
     const back = () => {
-      const { key, gone } = (mine = startAdding());
-      void gone.then(() => (removed = true));
+      mine.choosing = false;
       show = setTimeout(() => setPending((p) => [...p, key]), 300);
     };
     window.addEventListener('focus', back, { once: true });
     const end = (files?: DraftAttachment[], failed?: boolean) => {
       window.removeEventListener('focus', back);
       clearTimeout(show);
-      if (mine) endAdding(mine.key, files, failed);
-      else if (files?.length) setAtts((a) => [...a, ...files]);
+      endAdding(key, files, failed);
     };
     try {
       end((await call('compose.pickFiles')).attachments);
@@ -669,9 +677,13 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   useEffect(() => {
     if (linkDlg || quick || confirm === 'discard') stopWaiting();
   }, [linkDlg, quick, confirm, stopWaiting]);
+  const keepWaiting = () => {
+    flushSync(() => setConfirm(null));
+    sendOn(); // (the file may have come while the question was open)
+  };
   const saveNow = useCallback(
     async () => {
-      if (await save()) toast(adding.current.size > 0 ? 'Draft saved. The file is still being added.' : 'Draft saved.');
+      if (await save()) toast(coming() ? 'Draft saved. The file is still being added.' : 'Draft saved.');
     },
     [save],
   );
@@ -1055,7 +1067,10 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
                 icon="x"
                 label={`Remove ${a.filename}`}
                 size="xs"
-                onClick={() => setAtts((l) => l.filter((x) => x.tokenId !== a.tokenId))}
+                onClick={() => {
+                  stopWaiting();
+                  setAtts((l) => l.filter((x) => x.tokenId !== a.tokenId));
+                }}
               />
             </span>
           ))}
@@ -1109,11 +1124,11 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         </Dialog>
       ) : null}
       {confirm === 'leave' && waiting ? (
-        <Dialog title="This message is not sent yet." size="sm" onClose={() => setConfirm(null)} initialFocus=".foot .btn.primary">
+        <Dialog title="This message is not sent yet." size="sm" onClose={keepWaiting} initialFocus=".foot .btn.primary">
           <p>A file is still being added. If you close now, the message stays in Drafts.</p>
           <div className="foot">
             <Button onClick={() => { setConfirm(null); stopWaiting(); void closeWindow(); }}>Close without sending</Button>
-            <Button variant="primary" onClick={() => setConfirm(null)}>
+            <Button variant="primary" onClick={keepWaiting}>
               Keep waiting
             </Button>
           </div>

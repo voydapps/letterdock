@@ -386,7 +386,8 @@ it('a draft that is still written here is never replaced by its older copy from 
   h.engine.ctx.draftPushDelayMs = 60_000;
   await call('compose.saveDraft', { ...req, html: '<p>newer text</p>' });
   const load = vi.spyOn(MessageService.prototype as unknown as { fetchSource: () => Promise<Buffer> }, 'fetchSource');
-  expect((await call<MessageBody>('messages.get', { messageId: id })).html).toContain('newer text');
+  const now = await call<MessageBody>('messages.get', { messageId: id });
+  expect([now.html, now.filesUnknown]).toEqual([expect.stringContaining('newer text'), undefined]); // (no window waits for a download)
   expect((await forwardOf(id)).html).toContain('newer text');
   await call('compose.saveDraft', { ...req, attachmentTokens: [] });
   h.engine.ctx.db.prepare('DELETE FROM draft_state').run();

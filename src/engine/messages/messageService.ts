@@ -198,8 +198,13 @@ export class MessageService {
       senderAuth: evaluateAuth(ar, row.from_addr, authServerTrusted(ar, this.ctx.accounts.get(row.account_id))),
       truncated,
       ...(body?.incomplete ? { notice: 'incomplete' as const } : {}),
-      ...(attachments.length === 0 && this.ctx.messages.filesUnknown(row.id) ? { filesUnknown: true as const } : {}),
+      ...(attachments.length === 0 && this.onlyText(row.id) ? { filesUnknown: true as const } : {}),
     };
+  }
+
+  /** A draft written here whose saved data is gone: only the mail on the server knows its files. */
+  private onlyText(id: MessageId): boolean {
+    return this.ctx.messages.filesUnknown(id) && !this.ctx.drafts?.hasSavedText(id);
   }
 
   private savedListHeaders(id: MessageId): ListHeaders {
@@ -227,9 +232,7 @@ export class MessageService {
       if (this.sessions.has(row.account_id)) this.sessions.get(row.account_id).keepForUser();
     }
     const cached = row.body_state === 'cached' ? this.ctx.messages.getBody(id) : null;
-    // A draft written here whose data is gone: only the mail on the server knows its files.
-    const noFiles =
-      cached !== null && (row.size ?? 0) <= MAX_DISPLAY_BYTES && this.ctx.messages.filesUnknown(id) && !this.ctx.drafts?.hasSavedText(id);
+    const noFiles = cached !== null && (row.size ?? 0) <= MAX_DISPLAY_BYTES && this.onlyText(id);
     // Mail that could not be read completely gets another try, until it failed too often.
     if (cached && !noFiles && (!cached.incomplete || this.ctx.messages.isBodyBlocked(row))) {
       opened();

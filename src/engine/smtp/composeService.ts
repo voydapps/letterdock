@@ -536,7 +536,7 @@ export class ComposeService implements DraftsApi {
       return { attachments: copied.attachments, missing: [...saved.missing.map(forWindow), ...copied.missing] };
     }
     const unknown = unknownFiles(src);
-    if (unknown.length === 0 && src.filesUnknown) unknown.push({ filename: null, original: true, reason: 'offline' });
+    if (unknown.length === 0 && (src.filesUnknown || this.ctx.messages.filesUnknown(src.id))) unknown.push({ filename: null, original: true, reason: 'offline' });
     return { attachments, missing: [...missing, ...unknown] };
   }
 

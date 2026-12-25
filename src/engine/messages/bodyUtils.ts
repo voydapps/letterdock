@@ -457,27 +457,30 @@ const MAX_PIECES = 20;
 
 /**
  * For the repair of stored mail: `now` with the words of the index text `old` that would get lost. The pieces of a word
- * that is one word now ("W ord") are not lost.
+ * that is one word now ("W ord") are not lost. Each kept word gets its own line, and only words on one line can be pieces:
+ * so a second time gives the same.
  */
 export function keepWords(old: string, now: string): string {
   if (old === now) return now;
   const have = new Set<string>();
   for (const [w] of now.matchAll(WORD)) have.add(plainWord(w));
-  const words = [...old.matchAll(WORD)].map(([w]) => w);
+  const found = [...old.matchAll(WORD)];
+  const words = found.map(([w]) => w);
   const keys = words.map(plainWord);
+  const newLine = found.map((m, i) => i > 0 && old.slice(found[i - 1]!.index + words[i - 1]!.length, m.index).includes('\n'));
   /** Up to here the words are pieces of a word. */
   let end = 0;
   const lost: string[] = [];
   keys.forEach((key, i) => {
     let joined = key;
-    for (let k = i + 1; k < keys.length && k < i + MAX_PIECES && joined.length <= 100; k++) {
+    for (let k = i + 1; k < keys.length && k < i + MAX_PIECES && joined.length <= 100 && !newLine[k]; k++) {
       joined += keys[k]!;
       if (k >= end && have.has(joined)) end = k + 1;
     }
     if (i < end || !key || have.has(key)) return;
     lost.push(words[i]!);
   });
-  return lost.length === 0 ? now : `${now}\n${[...new Map(lost.map((w) => [plainWord(w), w])).values()].join(' ')}`;
+  return lost.length === 0 ? now : `${now}\n${[...new Map(lost.map((w) => [plainWord(w), w])).values()].join('\n')}`;
 }
 
 /** Hint for the UI: does the HTML pull in remote content (http/https images, srcset, CSS url())? */

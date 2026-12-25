@@ -134,16 +134,30 @@ describe('words of HTML in the index and in previews', () => {
 
 describe('keepWords: what the repair keeps of the old index text', () => {
   it.each([
-    ['art lost', 'party time', 'party time\nart lost'],
+    ['art lost', 'party time', 'party time\nart\nlost'],
     ['the re is art', 'there is a party', 'there is a party\nart'],
-    ['art y p art y', 'party', 'party\nart y'],
+    ['art y p art y', 'party', 'party\nart\ny'],
     ['W ord and W ord', 'Word and Word', 'Word and Word'],
     ['n e w s letter', 'Newsletter', 'Newsletter'],
     ['caf\u00e9 s', 'CAFES', 'CAFES'],
     ['one two', 'two one', 'two one'],
     ['one three', 'one two', 'one two\nthree'],
+    ['ab foo cd', 'abcd foo', 'abcd foo\nab\ncd'],
   ])('%j, now %j', (old, now, want) => {
     expect(keepWords(old, now)).toBe(want);
+    expect(keepWords(want, now), 'the same again').toBe(want);
+  });
+
+  it('random texts: a second time gives the same, and every word is there or is a piece of one', () => {
+    const PARTS = ['a', 'b', 'ab', 'ba', 'abc', 'c'];
+    for (let seed = 1; seed <= 5000; seed++) {
+      const { int, pick } = dice(seed);
+      const text = () => Array.from({ length: 1 + int(8) }, () => pick(PARTS) + pick(['', ' ', ' ', '\n'])).join('');
+      const [old, now] = [text(), text()];
+      const once = keepWords(old, now);
+      expect(keepWords(once, now), `${seed}: ${JSON.stringify([old, now])}`).toBe(once);
+      for (const w of old.split(/\s+/)) expect(once, `${seed}: ${JSON.stringify([old, now])}`).toContain(w);
+    }
   });
 
   it('is quick for a full index text', () => {

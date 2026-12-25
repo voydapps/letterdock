@@ -60,6 +60,7 @@ import {
   withBccHeader,
 } from './mime';
 import type { Transporter } from 'nodemailer';
+import { within } from '../within';
 import { REPAIR_LOOSE_KEY } from '../db/essentials';
 import { lastWithDate, markUpload, markWord, sortCopies, uidWord } from './draftCopies';
 import { SentFolder } from './sentFolder';
@@ -95,10 +96,15 @@ function unknownFiles(src: MessageBody): MissingAttachment[] {
   return [{ filename: null, original: true, reason: src.notice === 'diskFull' ? 'diskFull' : src.truncated ? 'tooLarge' : 'unreadable' }];
 }
 
+/** The same file? (Its bytes are not compared.) */
+const fileKey = (f: { filename: string | null; size: number }): string => `${f.size} ${f.filename ?? ''}`;
+
 const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFile(), () => false);
 
 /** "Send" was refused because a file is missing. Sooner than this, a second one is the same click. */
 const SEND_AGAIN_MS = 1000;
+/** Edit and Forward wait this long for files that are only on the server; then the window says that they are missing. */
+const FILES_WAIT_MS = 10_000;
 const RETRY_DELAYS_MS = [10_000, 60_000, 5 * 60_000];
 const FILE_KEEP_MS = 14 * 24 * 3600 * 1000;
 const DRAFT_PUSH_DELAY_MS = 1500;
@@ -138,14 +144,6 @@ function sameContent(a: SendReq | null, b: SendReq | null): boolean {
 
 /** As it is stored. */
 const cleaned = (r: SendReq): SendReq => ({ ...r, to: validOnly(r.to), cc: validOnly(r.cc), bcc: validOnly(r.bcc) });
-
-/** `p`, or undefined after `ms`. `p` itself keeps running. */
-export function within<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => resolve(undefined), ms);
-    p.then(resolve, reject).finally(() => clearTimeout(t));
-  });
-}
 
 export interface OutboxMeta {
   /** Set when the message comes from a scheduled send (DESIGN-SPEC 3.11). */
@@ -407,11 +405,64 @@ export class ComposeService implements DraftsApi {
     return { attachments, lost };
   }
 
-  /** The files of a saved draft, and all that is missing. */
-  private async savedFiles(draftId: string, content: SendReq): Promise<{ attachments: DraftAttachment[]; missing: MissingFile[] }> {
-    const { attachments, lost } = await this.filesOf(content.attachmentTokens);
-    const known = this.stillMissing(draftId, attachments);
-    return { attachments, missing: [...known, ...lost.filter((l) => !known.some((k) => k.token === l.token))] };
+  private get filesWaitMs(): number {
+    return this.ctx.filesWaitMs?.compose ?? FILES_WAIT_MS;
+  }
+
+  /**
+   * The files of a saved draft, and all that is missing. A file that is gone from this PC comes back from the copy of the
+   * draft on the server. `onlyThere`: that copy has (or may have) a file that this PC does not have, so it must stay.
+   */
+  private async savedFiles(d: DraftStateRow, content: SendReq): Promise<{ attachments: DraftAttachment[]; missing: MissingFile[]; onlyThere: boolean }> {
+    let { attachments, lost } = await this.filesOf(content.attachmentTokens);
+    let onlyThere = false;
+    const row = this.localRow(d);
+    if (lost.length > 0 && !d.check_mid && (d.server_folder_id !== null || d.known_copies || (row?.uid ?? 0) > 0)) {
+      const load = row ? this.messages.filesInMail(row.id).catch(() => undefined) : undefined;
+      const there = load && (await within(load, this.filesWaitMs))?.filter((f) => !f.cid);
+      if (there) {
+        await this.putBack(lost, there);
+        ({ attachments, lost } = await this.filesOf(content.attachmentTokens));
+      }
+      const here = attachments.map(fileKey);
+      onlyThere = lost.length > 0 && (!there || there.some((f) => {
+        const at = here.indexOf(fileKey(f));
+        if (at >= 0) here.splice(at, 1);
+        return at < 0;
+      }));
+    }
+    const known = this.stillMissing(d.draft_id, attachments);
+    return { attachments, missing: [...known, ...lost.filter((l) => !known.some((k) => k.token === l.token))], onlyThere };
+  }
+
+  /** Writes lost files again, to the place where they were. */
+  private async putBack(lost: MissingFile[], from: { filename: string | null; size: number; content: Uint8Array }[]): Promise<void> {
+    for (const { token } of lost) {
+      const f = token === undefined ? null : this.repo.file(token);
+      const found = f && from.find((x) => fileKey(x) === fileKey(f));
+      if (!f || !found) continue;
+      const dir = dirname(f.path);
+      await usingFiles(dir, async () => {
+        await mkdir(dir, { recursive: true });
+        await writeFile(f.path, found.content);
+      }).catch(async (e: unknown) => {
+        this.ctx.log.warn({ err: toAppError(e).code }, 'could not put a file of a draft back');
+        await rm(f.path, { force: true }).catch(() => undefined); // (half a file)
+      });
+    }
+  }
+
+  /** Copies for another draft: the files of a draft go when it is sent or thrown away. */
+  private async copiesOf(files: DraftAttachment[]): Promise<Copied> {
+    const out: Copied = { attachments: [], missing: [] };
+    for (const a of files) {
+      try {
+        out.attachments.push(await this.registerFile(this.repo.file(a.tokenId)!.path, a.filename, a.contentType));
+      } catch (e) {
+        out.missing.push(this.notCopied(a, e));
+      }
+    }
+    return out;
   }
 
   /** Remember what a draft should have and does not have. `told`: "Send" said so already. */
@@ -475,20 +526,12 @@ export class ComposeService implements DraftsApi {
     const own = src.attachments.length > 0 ? null : this.repo.draftByRow(src.id);
     const content = parseContent(own?.content_json ?? null);
     if (own && content) {
-      const saved = await this.savedFiles(own.draft_id, content);
-      missing.push(...saved.missing.map(forWindow));
-      for (const a of saved.attachments) {
-        try {
-          // (A copy: the files of the draft go when it is sent or thrown away.)
-          attachments.push(await this.registerFile(this.repo.file(a.tokenId)!.path, a.filename, a.contentType));
-        } catch (e) {
-          missing.push(this.notCopied(a, e));
-        }
-      }
-      return { attachments, missing };
+      const saved = await this.savedFiles(own, content);
+      const copied = await this.copiesOf(saved.attachments);
+      return { attachments: copied.attachments, missing: [...saved.missing.map(forWindow), ...copied.missing] };
     }
     const unknown = unknownFiles(src);
-    if (unknown.length === 0 && this.ctx.messages.filesUnknown(src.id)) unknown.push({ filename: null, original: true, reason: 'offline' });
+    if (unknown.length === 0 && src.filesUnknown) unknown.push({ filename: null, original: true, reason: 'offline' });
     return { attachments, missing: [...missing, ...unknown] };
   }
 
@@ -551,7 +594,7 @@ export class ComposeService implements DraftsApi {
     const row = this.ctx.messages.row(req.sourceMessageId);
     if (!row) throw new AppException('NOT_FOUND', 'The original message is no longer available.');
     const account = this.requireAccount(row.account_id);
-    const src = await this.messages.get(row.id);
+    const src = await this.messages.get(row.id, false, this.filesWaitMs);
     const html = initialHtml({ mode, signature: account.signature, source: src, onFail: this.quoteFailed });
     if (mode === 'forward') {
       const files = await this.forwardAttachments(src);
@@ -693,7 +736,16 @@ export class ComposeService implements DraftsApi {
     if (!d || !content) {
       throw new AppException('NOT_FOUND', 'This draft is no longer available.');
     }
-    const { attachments, missing } = await this.savedFiles(draftId, content);
+    const { attachments, missing, onlyThere } = await this.savedFiles(d, content);
+    if (onlyThere) {
+      // As in fromServerDraft: saving would replace the only copy with the file. This is a draft of its own.
+      const copied = await this.copiesOf(attachments);
+      const { to, cc, bcc, subject, html } = content;
+      const files = { attachments: copied.attachments, missing: [...missing.map(forWindow), ...copied.missing] };
+      const draft = this.createDraft(randomUUID(), this.requireAccount(d.account_id), d.mode as ComposeMode, { to, cc, bcc, subject, html, ...files }, d.source_message_pk, d.in_reply_to, d.references_h);
+      this.repo.upsertDraft({ ...this.repo.draft(draft.draftId)!, source_key: d.source_key ?? null });
+      return draft;
+    }
     this.noteMissing(draftId, attachments, missing); // (a new window: it asks again)
     return {
       draftId,
@@ -728,7 +780,7 @@ export class ComposeService implements DraftsApi {
       throw new AppException('INVALID_INPUT', 'This message is not a draft.');
     }
     const account = this.requireAccount(row.account_id);
-    const src = await this.messages.get(row.id);
+    const src = await this.messages.get(row.id, false, this.filesWaitMs);
     const files = await this.forwardAttachments(src);
     const before = opened === undefined ? null : this.repo.draft(opened);
     if (before && parseContent(before.content_json)) return this.reopen(before.draft_id); // saved meanwhile

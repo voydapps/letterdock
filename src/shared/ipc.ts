@@ -211,6 +211,11 @@ export interface MessageBody {
    * 'diskFull': the message could not be saved on this PC (its attachments may be missing).
    */
   notice?: 'incomplete' | 'diskFull';
+  /**
+   * It has files that are not in `attachments`: only its text is on this PC (a draft written here). When they are
+   * downloaded, `messages:changed` names it in `updated`.
+   */
+  filesUnknown?: true;
 }
 
 // ---------- attachment preview (DESIGN-SPEC 3.17) ----------

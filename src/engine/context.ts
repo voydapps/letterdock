@@ -345,6 +345,8 @@ export interface EngineContext {
   sentSyncDelaysMs?: number[];
   /** Opening a message that takes longer than this is logged with the time per step. Default 2000. */
   slowOpenMs?: number;
+  /** Test hook: how long an open waits for the files of a mail whose text is here, and how long Edit and Forward do. */
+  filesWaitMs?: { open: number; compose: number };
   /** Wait before an Outbox step that broke off (a full disk) is looked at again. Default 60000. */
   outboxRetryMs?: number;
   /** Wait before snoozed mail that could not come back (a full disk) is tried again. Default 60000. */

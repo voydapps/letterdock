@@ -17,6 +17,7 @@ import type {
 import type { PreparedAttachment, PreviewList, PreviewProgress } from '../../shared/internal';
 import { AppException } from '../../shared/errors';
 import { isDiskFull } from '../db/dbErrors';
+import { within } from '../within';
 import { MAX_BODY_TRIES } from '../db/repos/messageRepo';
 import type { EngineContext } from '../context';
 import type { SessionManager } from '../imap/sessionManager';
@@ -94,6 +95,9 @@ type Reading = Pick<Fetching, 'started' | 'aborted' | 'times' | 'client' | 'rece
 
 /** An open that took longer than this gets a line in the log. */
 const SLOW_OPEN_MS = 2000;
+
+/** A mail whose text is here and whose files are not: the text is shown after this time, and the files when they come. */
+const FILES_WAIT_MS = 1500;
 
 /** What a server says when it refuses to serve us because we ask too much. */
 const RATE_LIMIT_RE =
@@ -177,6 +181,7 @@ export class MessageService {
     const { ar } = this.savedListHeaders(row.id);
     // "Always load from this sender" is for the real sender, not for someone who only uses the address.
     const heldBack = allowed && authClearlyFailed(ar, row.from_addr);
+    const attachments = this.ctx.messages.attachments(row.id);
     return {
       id: row.id,
       header: rowToHeader(this.requireRow(row.id)),
@@ -186,15 +191,14 @@ export class MessageService {
       references: extra.references,
       html: body?.html ?? null,
       text: body?.text ?? null,
-      attachments: this.ctx.messages
-        .attachments(row.id)
-        .map((a) => (a.filename === null ? a : { ...a, filename: displayFileName(a.filename) || null })),
+      attachments: attachments.map((a) => (a.filename === null ? a : { ...a, filename: displayFileName(a.filename) || null })),
       hasRemoteImages: hasRemoteImages(body?.html ?? null),
       senderImagesAllowed: allowed && !heldBack,
       ...(heldBack ? { imagesHeldBack: true } : {}),
       senderAuth: evaluateAuth(ar, row.from_addr, authServerTrusted(ar, this.ctx.accounts.get(row.account_id))),
       truncated,
       ...(body?.incomplete ? { notice: 'incomplete' as const } : {}),
+      ...(attachments.length === 0 && this.ctx.messages.filesUnknown(row.id) ? { filesUnknown: true as const } : {}),
     };
   }
 
@@ -212,7 +216,8 @@ export class MessageService {
     if (src) this.ctx.messages.setListHeaders(id, JSON.stringify(readListHeaders(headerPart(src))));
   }
 
-  get(id: MessageId, auto = false): Promise<MessageBody> {
+  /** `filesWaitMs`: how long to wait for the files of a mail whose text is here. The body says when it has none (`filesUnknown`). */
+  get(id: MessageId, auto = false, filesWaitMs = this.ctx.filesWaitMs?.open ?? FILES_WAIT_MS): Promise<MessageBody> {
     const opened = () => {
       if (!auto) this.opened(id);
     };
@@ -236,12 +241,13 @@ export class MessageService {
       return Promise.resolve(this.buildBody(row, false, cached));
     }
     const loaded = this.download(id, row, auto, opened);
-    // It cannot be downloaded now: its text is here. (Who needs the files asks `filesUnknown` again.)
     if (!noFiles) return loaded;
-    return loaded.catch(() => {
+    // It cannot be downloaded now, or that takes long: its text is here. The download goes on; store() tells the windows.
+    return within(loaded.catch(() => undefined), filesWaitMs).then((body) => {
+      if (body) return body;
       const now = this.requireRow(id);
       opened();
-      return this.buildBody(now, false, cached);
+      return this.buildBody(now, false, this.ctx.messages.getBody(id) ?? cached);
     });
   }
 
@@ -702,6 +708,13 @@ export class MessageService {
     const row = this.requireRow(id);
     const src = (await this.storedSource(row.id)) ?? (await this.fetchSource(row));
     return { source: src.toString('utf8') };
+  }
+
+  /** The files in the mail itself, also when its row has only the text of a draft. Nothing is stored. */
+  async filesInMail(id: MessageId): Promise<ParsedAttachment[]> {
+    const parsed = await this.reader.read((await this.storedSource(id)) ?? (await this.fetchSource(this.requireRow(id))));
+    if (parsed.tooDeep) throw new AppException('INTERNAL', 'This message could not be read completely.');
+    return parsed.attachments;
   }
 
   /** The raw source kept with the cached body (exact bytes), or null when none is stored. */

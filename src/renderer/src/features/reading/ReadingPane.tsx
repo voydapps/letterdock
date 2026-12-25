@@ -13,6 +13,7 @@ import { useColorChoice, type ColorToggle } from './colorChoice';
 import { applyToMessages, deleteMessages, roleOf } from '../../lib/actions';
 import { registerPrintSource } from '../../lib/print';
 import { asAppError, call } from '../../lib/api';
+import { loadBody } from '../../lib/messageBody';
 import { reportActionError, toast } from '../../store/toasts';
 import { folderLabel } from '../sidebar/Sidebar';
 import { ConversationPane, ConversationView } from './ConversationView';
@@ -197,13 +198,12 @@ export function MessageView({
 
   useEffect(() => {
     if (file) return; // a file message arrives with the window
-    let alive = true;
-    call('messages.get', { messageId: header.id, ...(isHeld(header.id) ? { auto: true } : {}) })
-      .then((body) => alive && setState({ status: 'ready', body }))
-      .catch((e) => alive && setState({ status: 'error', error: asAppError(e) }));
-    return () => {
-      alive = false;
-    };
+    return loadBody(
+      header.id,
+      isHeld(header.id),
+      (body) => setState({ status: 'ready', body }),
+      (e) => setState({ status: 'error', error: asAppError(e) }),
+    );
   }, [header.id, attempt, epoch, file]);
 
   // Mark as read after the delay from Settings (-1 = never, 0 = right away).
@@ -445,15 +445,16 @@ export function CardBody({ header, held = false, colorRef }: { header: MessageHe
   }, [held]);
   useCountOpenOnRelease(header.id, held);
 
-  useEffect(() => {
-    let alive = true;
-    call('messages.get', { messageId: header.id, ...(heldRef.current ? { auto: true } : {}) })
-      .then((body) => alive && setState({ status: 'ready', body }))
-      .catch((e) => alive && setState({ status: 'error', error: asAppError(e) }));
-    return () => {
-      alive = false;
-    };
-  }, [header.id, attempt, epoch]);
+  useEffect(
+    () =>
+      loadBody(
+        header.id,
+        heldRef.current,
+        (body) => setState({ status: 'ready', body }),
+        (e) => setState({ status: 'error', error: asAppError(e) }),
+      ),
+    [header.id, attempt, epoch],
+  );
 
   if (state.status === 'loading')
     return (

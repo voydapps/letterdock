@@ -110,7 +110,8 @@ it('saved, closed and opened again: it is still said', async () => {
   expect((await reopen(d)).missingAttachments).toBeUndefined();
 });
 
-it('a saved draft whose file is gone from the disk, or from the list of files', async () => {
+it('a saved draft whose file is gone from the disk, or from the list of files (and it is not on the server yet)', async () => {
+  h.engine.ctx.draftPushDelayMs = 60_000;
   const d = await forward();
   expect([names(d), d.missingAttachments]).toEqual([['one.pdf', 'two.pdf'], undefined]);
   await call('compose.saveDraft', request(d));
@@ -246,10 +247,102 @@ it('Forward of an own draft takes its files along: uploaded or not, in Trash, an
   expect(smtp.mails[0]!.parsed.attachments.map((a) => a.content.toString())).toEqual(['the offer']);
 }, 30_000);
 
-it('Forward of an own draft that lost a file: it is named', async () => {
-  const { id, req } = await ownDraft();
+/** The file is not on this PC any more; the copy of the draft on the server has it. */
+async function loseLocal(req: SendReq): Promise<void> {
   const { path } = h.engine.ctx.db.prepare('SELECT path FROM compose_file WHERE token = ?').get(req.attachmentTokens[0]) as { path: string };
   await rm(dirname(path), { recursive: true });
+}
+type WithSource = { fetchSource: (...a: unknown[]) => Promise<Buffer> };
+const source = () => vi.spyOn(MessageService.prototype as unknown as WithSource, 'fetchSource');
+/** The line is open and brings nothing until the returned function is called. */
+function silentLine(): () => void {
+  const real = (MessageService.prototype as unknown as WithSource).fetchSource;
+  let go!: () => void;
+  const gate = new Promise<void>((r) => (go = r));
+  source().mockImplementation(async function (this: WithSource, ...a) {
+    await gate;
+    return real.apply(this, a);
+  });
+  return go;
+}
+/** After the upload, a sync of Drafts and all other work: [has the new text, has the file] of each copy on the server. */
+async function copies(): Promise<boolean[][]> {
+  await waitFor('uploaded', () => box().some((r) => r.includes('CHANGED')));
+  await h.engine.compose.drain();
+  await h.engine.compose.flush(accountId);
+  await h.engine.sessions.get(accountId).syncFolderById(folder('drafts').id);
+  await h.engine.compose.drain();
+  return box().map((r) => [r.includes('CHANGED'), r.includes('offer.pdf')]).sort();
+}
+
+it('the file of an own draft is gone from this PC: it comes back from the copy on the server', async () => {
+  const { id, req } = await ownDraft();
+  await loseLocal(req);
+  const f = await forwardOf(id);
+  expect([names(f), f.missingAttachments]).toEqual([['offer.pdf'], undefined]);
+  await loseLocal(req);
+  const d = await edit(id);
+  expect([d.draftId, names(d), d.missingAttachments]).toEqual([req.draftId, ['offer.pdf'], undefined]);
+  await call('compose.saveDraft', request(d, { html: '<p>CHANGED</p>' }));
+  expect(await copies()).toEqual([[true, true]]);
+  expect(await send(request(d))).toBe('sent');
+  await waitFor('sent', () => smtp.mails.length === 1);
+  expect(smtp.mails[0]!.parsed.attachments.map((a) => a.content.toString())).toEqual(['the offer']);
+}, 30_000);
+
+it('the same without a connection, or on a silent line: the file is named, and saving leaves the copy on the server alone', async () => {
+  const { id, req } = await ownDraft();
+  await loseLocal(req);
+  const down = source().mockRejectedValue(new Error('no connection'));
+  const d = await edit(id);
+  expect([d.html, names(d), d.missingAttachments]).toEqual(['<p>hi</p>', [], [{ filename: 'offer.pdf', reason: 'gone' }]]);
+  await call('compose.saveDraft', request(d, { html: '<p>CHANGED</p>' }));
+  expect(await copies()).toEqual([[false, true], [true, false]]);
+  expect(await send(request(d))).toContain('Not attached: "offer.pdf" (no longer available).');
+  down.mockRestore();
+  expect(names(await edit(id))).toEqual(['offer.pdf']); // the old draft is still there, and now it can be read
+  await loseLocal(req);
+  h.engine.ctx.filesWaitMs = { open: 20, compose: 60 };
+  const go = silentLine();
+  expect((await edit(id)).missingAttachments).toEqual([{ filename: 'offer.pdf', reason: 'gone' }]);
+  go();
+}, 30_000);
+
+it('the copy on the server never had the lost file: the draft stays one draft', async () => {
+  const { id, req } = await ownDraft();
+  await call('compose.saveDraft', { ...req, attachmentTokens: [] });
+  await waitFor('uploaded', () => box().length === 1 && !box()[0]!.includes('offer.pdf'));
+  await h.engine.compose.drain();
+  h.engine.ctx.draftPushDelayMs = 60_000;
+  const added = { ...req, attachmentTokens: [(await offer()).tokenId], html: '<p>newer</p>' };
+  await call('compose.saveDraft', added);
+  await loseLocal(added);
+  const d = await edit(id);
+  expect([d.draftId, d.html, d.missingAttachments]).toEqual([req.draftId, '<p>newer</p>', [{ filename: 'offer.pdf', reason: 'gone' }]]);
+});
+
+it('a silent line: the text that is here is shown soon, and the files when they come; Edit names them', async () => {
+  const id = await backFromTrash();
+  h.engine.ctx.filesWaitMs = { open: 20, compose: 60 };
+  const go = silentLine();
+  const get = () => call<MessageBody>('messages.get', { messageId: id });
+  const first = await get();
+  expect([first.html, first.attachments, first.filesUnknown]).toEqual([expect.stringContaining('hi'), [], true]);
+  expect((await edit(id)).missingAttachments).toEqual(FILES);
+  expect((await forwardOf(id)).missingAttachments).toEqual(FILES);
+  h.engine.ctx.hub.flush();
+  const told = vi.spyOn(h.engine.ctx.hub, 'changed');
+  go();
+  await waitFor('told', () => told.mock.calls.some(([c]) => c.updated?.includes(id)));
+  const then = await get();
+  expect([then.attachments.map((a) => a.filename), then.filesUnknown]).toEqual([['offer.pdf'], undefined]);
+  expect(names(await forwardOf(id))).toEqual(['offer.pdf']);
+}, 30_000);
+
+it('Forward of an own draft that lost a file: it is named', async () => {
+  const { id, req } = await ownDraft();
+  await loseLocal(req);
+  source().mockRejectedValue(new Error('no connection'));
   const d = await forwardOf(id);
   expect([names(d), d.missingAttachments]).toEqual([[], [{ filename: 'offer.pdf', reason: 'gone' }]]);
   expect(await send(request(d))).toContain('Not attached: "offer.pdf" (no longer available).');

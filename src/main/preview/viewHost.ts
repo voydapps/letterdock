@@ -98,6 +98,15 @@ export class ViewHost {
       if (!over && (mouse.type === 'mouseDown' || mouse.type === 'mouseUp')) on.click();
     });
 
+    // A field for a file (<input type=file>) opens the dialog "Open" of Windows. It stays when the preview is closed, and
+    // the window stands still until the user cancels it. Only this interface can stop it from outside the page. Nobody
+    // waits for the answers: they come when the page is there.
+    try {
+      wc.debugger.attach('1.3');
+      for (const [command, o] of [['Page.enable'], ['Page.setInterceptFileChooserDialog', { enabled: true }]] as const) void wc.debugger.sendCommand(command, o).catch(() => undefined);
+    } catch {
+      /* the preview works without it; the job `escape` in docs/test-desktop looks at it */
+    }
     const there = () => !over && !wc.isDestroyed();
     const port: ViewPort = {
       send: (c) => served.commands.send(c),

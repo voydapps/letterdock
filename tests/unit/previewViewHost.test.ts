@@ -10,6 +10,7 @@ class Contents extends EventEmitter {
   gone = false;
   muted: boolean[] = [];
   mainFrame = {};
+  debugger = { attach: vi.fn(), sendCommand: vi.fn(async (_command: string, _o?: object) => ({})) };
   setAudioMuted = (on: boolean) => void this.muted.push(on);
   isDestroyed = () => this.gone;
   close = vi.fn(() => ((this.gone = true), this.emit('destroyed')));
@@ -71,6 +72,14 @@ it('everything the page does not need is off, by the exact names', () => {
   expect(fake.prefs[0]!.additionalArguments).toEqual(['--blink-settings=dnsPrefetchingEnabled=false']);
   expect(fake.prefs[0]).not.toHaveProperty('preload');
   expect(wc.muted).toEqual([true]);
+});
+it('a field for a file in the page opens no dialog of Windows', () => {
+  const { wc } = make();
+  expect(wc.debugger.attach).toHaveBeenCalledTimes(1);
+  expect(wc.debugger.sendCommand.mock.calls).toEqual([
+    ['Page.enable', undefined],
+    ['Page.setInterceptFileChooserDialog', { enabled: true }],
+  ]);
 });
 it('a page that closes itself ends the preview, and nothing throws after that', () => {
   const { on, port, wc, win } = make();

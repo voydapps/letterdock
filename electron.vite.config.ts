@@ -3,6 +3,7 @@ import { defineConfig } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import type { Plugin } from 'vite';
 import { APP_CSP } from './src/shared/appCsp';
+import { previewPage } from './previewPage.vite';
 
 const CSP_PROD = APP_CSP;
 
@@ -61,6 +62,6 @@ export default defineConfig({
         },
       },
     },
-    plugins: [react(), cspPlugin()],
+    plugins: [react(), cspPlugin(), previewPage()],
   },
 });

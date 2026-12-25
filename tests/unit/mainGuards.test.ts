@@ -56,7 +56,7 @@ describe('pages a window may show', () => {
       getZoomLevel: () => 0,
       setZoomLevel: vi.fn(),
     };
-    guardContents(contents as never, { own, isPackaged: true, openExternal, toggleFullScreen: vi.fn() });
+    guardContents(contents as never, { own, isPackaged: true, openExternal, toggleFullScreen: vi.fn(), previewTakesKey: () => false });
     const fire = (name: string, ev: object, ...rest: unknown[]) => {
       const e = { ...ev, preventDefault: vi.fn() };
       (on.get(name) as unknown as (...a: unknown[]) => void)(e, ...rest);

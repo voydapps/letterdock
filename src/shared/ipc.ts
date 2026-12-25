@@ -4,6 +4,7 @@
 // Pure TypeScript: no node / electron imports.
 
 import type { EmlErrorCode } from './emlErrors';
+import type { PreviewKind } from './previewTypes';
 
 // ---------- primitives ----------
 export type AccountId = string;
@@ -211,6 +212,66 @@ export interface MessageBody {
    */
   notice?: 'incomplete' | 'diskFull';
 }
+
+// ---------- attachment preview (DESIGN-SPEC 3.17) ----------
+/** The states of 3.17.6 that the app window draws. There is no view then. */
+export type PreviewProblemCode =
+  | 'offline'
+  | 'failed' // the download
+  | 'diskFull'
+  | 'gone' // the message or the file is no longer there
+  | 'tooLarge' // `bytes`
+  | 'tooManyPixels' // `width`, `height`
+  | 'cannotShow' // damaged, not what its name says, or the page of the view crashed
+  | 'stopped'; // the watchdog
+
+export interface PreviewProblem {
+  code: PreviewProblemCode;
+  bytes?: number;
+  width?: number;
+  height?: number;
+}
+
+/**
+ * - 'downloading': `progress` (null until it is known). Show the state after 300 ms.
+ * - 'opening': the view is there and draws its own spinner. Until 'shown' and also in 'password' the view page
+ *   draws everything below the bar.
+ * - 'shown': the first page or the picture is on screen.
+ * - 'problem': no view; the app window draws the state.
+ */
+export type PreviewPhase = 'downloading' | 'opening' | 'password' | 'shown' | 'problem';
+
+export interface PreviewProgressInfo {
+  received: number;
+  total: number | null;
+  /** No bytes for 30 s: "The connection is slow." */
+  slow: boolean;
+}
+
+export interface PreviewState {
+  /** Another number for every file that is shown (also for "Try again"). */
+  id: number;
+  attachmentId: number;
+  filename: string;
+  /** From the name; from the content as soon as that is known. */
+  kind: PreviewKind;
+  size: number;
+  /** "2 of 3": files of the same message that can be shown. Starts at 1. */
+  position: number;
+  count: number;
+  phase: PreviewPhase;
+  progress: PreviewProgressInfo | null;
+  problem: PreviewProblem | null;
+  /** The mail was moved or deleted while its file is shown: say it in the bar. Previous and Next do nothing. */
+  mailGone: boolean;
+  canPrevious: boolean;
+  canNext: boolean;
+  /** Save as and Open in another program work now. */
+  canUse: boolean;
+}
+
+/** `null`: no preview is open (any more). */
+export type PreviewStateOrNone = PreviewState | null;
 
 // ---------- list scopes & paging ----------
 export type ListScope =
@@ -1746,6 +1807,23 @@ export interface IpcMethods {
   'contacts.get': { req: ContactGetReq; res: ContactInfo };
   'attachments.open': { req: { attachmentId: number }; res: void }; // saves to cache dir, shell.openPath
   'attachments.saveAs': { req: { attachmentId: number }; res: { saved: boolean } }; // native save dialog
+
+  // Attachment preview (DESIGN-SPEC 3.17). Each window has at most one; all calls are about the one of the window that
+  // asks. What happens comes with the events `preview:*` below. Paths never leave main.
+  /** The click on a chip. Closes an open preview first. `token`: in a .eml window. Rejects only for a file without a preview. */
+  'preview.open': { req: { attachmentId: number; token?: string }; res: PreviewState };
+  'preview.close': { req: void; res: void };
+  'preview.step': { req: { by: 1 | -1 }; res: void };
+  /** "Try again". */
+  'preview.retry': { req: void; res: void };
+  /** The place under the bar in CSS pixels of the window. `strip`: free pixels at the bottom for a toast (0: none). Send it when anything of it changes. */
+  'preview.layout': { req: { x: number; y: number; width: number; height: number; strip: number }; res: void };
+  /** The focus goes into the view: Tab after the last button of the bar ('start'), Shift+Tab before the first ('end'), or the document. */
+  'preview.focus': { req: { at: 'start' | 'end' | 'document' }; res: void };
+  /** The original file. For a file that is too large to show it is downloaded now (phase 'downloading' meanwhile). Rejects with DB_ERROR when the disk is full. */
+  'preview.saveAs': { req: void; res: { saved: boolean } };
+  /** Not for .eml windows. */
+  'preview.openWith': { req: void; res: void };
   'attachments.cidData': {
     req: { messageId: MessageId; contentId: string };
     res: { contentType: string; data: Uint8Array } | null;
@@ -2025,6 +2103,18 @@ export type AppEvent =
   | { type: 'ui:emlNotice'; tone: 'error' | 'info'; message: string }
   /** Sent to the main window: show Settings on this page. */
   | { type: 'ui:openSettings'; section: 'mail'; anchor?: 'quick-replies' }
+  /** Everything about the preview of this window, each time something changes. `null`: it is closed; put the focus back. */
+  | { type: 'preview:state'; state: PreviewStateOrNone }
+  /** The focus comes back from the view: Tab past its end ('start' of the bar), Shift+Tab or F6 before its start ('end'). */
+  | { type: 'preview:focusBar'; at: 'start' | 'end' }
+  /**
+   * A key that the app window has to act on, wherever the focus was: 'Ctrl+S' (Save as), 'Ctrl+P' (the toast about
+   * printing), 'Ctrl+N', 'F9'. In the main window also 'Ctrl+E', 'Ctrl+K', 'Ctrl+,', 'Ctrl+O', 'Ctrl+/', 'F1',
+   * 'Ctrl+1'..'Ctrl+9', 'Ctrl+Shift+A', 'Ctrl+Shift+I': the preview is closed already then.
+   */
+  | { type: 'preview:key'; combo: string }
+  /** Toast "Letterdock does not open this kind of link." */
+  | { type: 'preview:linkRefused' }
   | { type: 'engine:restarted' }; // renderer must reload state
 
 // ================================ preload API ================================

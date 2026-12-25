@@ -22,6 +22,7 @@
     "src/shared/**/*",
     "tests/**/*",
     "electron.vite.config.ts",
+    "previewPage.vite.ts",
     "vitest.config.ts"
   ],
   "exclude": ["tests/renderer/**"]

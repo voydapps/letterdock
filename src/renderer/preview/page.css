@@ -1,0 +1,113 @@
+/* The page that shows an attachment: only what it needs to work. The look (DESIGN-SPEC 3.17.3) is the frontend part. */
+:root {
+  color-scheme: light;
+  --bg: #f3f3f3;
+  --text: #1a1a1a;
+  --check-1: #ffffff;
+  --check-2: #e6e6e6;
+  font:
+    12px 'Segoe UI Variable Text',
+    'Segoe UI',
+    sans-serif;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #202020;
+  --text: #ffffff;
+  --check-1: #3a3a3a;
+  --check-2: #2f2f2f;
+}
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+body {
+  display: flex;
+  flex-direction: column;
+}
+#stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+#document {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  outline: none;
+}
+#cover:empty {
+  display: none;
+}
+#cover {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+#address {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  max-width: 80%;
+  padding: 4px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--bg);
+}
+.unseen,
+.edge {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* PDF */
+.pdfViewer.removePageBorders {
+  --page-margin: 0;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 100%;
+  padding: 16px;
+}
+.pdfViewer.removePageBorders .page {
+  margin: 0 auto 12px;
+  color-scheme: light;
+}
+.pageProblem {
+  position: absolute;
+  inset: 40% 0 auto;
+  text-align: center;
+  color: #1a1a1a;
+}
+
+/* Pictures */
+#document:has(> .picture) {
+  display: grid;
+  place-items: safe center;
+  user-select: none;
+}
+.picture {
+  position: relative;
+  margin: 16px;
+  background: repeating-conic-gradient(var(--check-2) 0 25%, var(--check-1) 0 50%) 0 0 / 24px 24px;
+}
+.picture > * {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  max-width: none;
+}
+.movable {
+  cursor: grab;
+}
+.moving {
+  cursor: grabbing;
+}

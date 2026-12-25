@@ -15,7 +15,7 @@ import type {
   PrintMessageRes,
   UndoKind,
 } from '../shared/ipc';
-import type { MainChannel } from '../shared/channels';
+import type { MainChannel, PreviewMainChannel } from '../shared/channels';
 import { AppException, toAppError } from '../shared/errors';
 import type { PreparedAttachment } from '../shared/internal';
 import { isSafeExternalUrl } from '../shared/safety';
@@ -38,7 +38,7 @@ import { postOneClick } from './unsubscribe/oneClick';
 import { runUnsubscribe } from './unsubscribe/run';
 
 type MainHandlers = {
-  [C in MainChannel]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C>;
+  [C in Exclude<MainChannel, PreviewMainChannel>]: (req: IpcReq<C>) => Promise<IpcRes<C>> | IpcRes<C>;
 };
 
 export interface HandlerDeps {

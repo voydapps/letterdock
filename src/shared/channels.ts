@@ -10,6 +10,14 @@ export const MAIN_CHANNELS = [
   'oauth.reauthorize',
   'attachments.open',
   'attachments.saveAs',
+  'preview.open',
+  'preview.close',
+  'preview.step',
+  'preview.retry',
+  'preview.layout',
+  'preview.focus',
+  'preview.saveAs',
+  'preview.openWith',
   'compose.pickFiles',
   'compose.openWindow',
   'message.openWindow',
@@ -43,6 +51,9 @@ export const MAIN_CHANNELS = [
 
 export type MainChannel = (typeof MAIN_CHANNELS)[number];
 export type EngineChannel = Exclude<IpcChannel, MainChannel>;
+
+/** Answered by src/main/preview: they need to know which window asks. */
+export type PreviewMainChannel = Extract<MainChannel, `preview.${string}`>;
 
 const mainSet = new Set<string>(MAIN_CHANNELS);
 export function isMainChannel(c: string): c is MainChannel {

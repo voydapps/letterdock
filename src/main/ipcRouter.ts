@@ -1,5 +1,5 @@
 // Renderer <-> main <-> engine routing. Validates channel + payload with zod, then dispatches.
-import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron';
+import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron';
 import type { AppError, ComposeDraft, IpcChannel } from '../shared/ipc';
 import { isMainChannel, type MainChannel } from '../shared/channels';
 import { AppException, makeError, toAppError } from '../shared/errors';
@@ -11,7 +11,8 @@ export type RpcEnvelope = { ok: true; value: unknown } | { ok: false; error: App
 
 export interface RouterDeps {
   engine: EngineHost;
-  mainHandlers: Record<MainChannel, (req: never) => unknown>;
+  /** `from`: the page that asks. */
+  mainHandlers: Record<MainChannel, (req: never, from: WebContents) => unknown>;
   /** Windows allowed to call the API (main window, later compose windows). */
   isTrustedSender: (event: IpcMainInvokeEvent) => boolean;
   /** A compose window got its draft (`compose.prepare`). */
@@ -26,6 +27,7 @@ export async function dispatch(
   deps: Pick<RouterDeps, 'engine' | 'mainHandlers' | 'log'>,
   channel: unknown,
   payload: unknown,
+  from?: WebContents,
 ): Promise<RpcEnvelope> {
   try {
     if (!isKnownChannel(channel)) {
@@ -38,7 +40,7 @@ export async function dispatch(
       });
     }
     const value = isMainChannel(channel)
-      ? await deps.mainHandlers[channel](parsed.data as never)
+      ? await deps.mainHandlers[channel](parsed.data as never, from as WebContents)
       : await deps.engine.request(channel, parsed.data);
     return { ok: true, value };
   } catch (e) {
@@ -71,7 +73,7 @@ export function registerIpc(deps: RouterDeps): void {
     if (!deps.isTrustedSender(event)) {
       return { ok: false, error: makeError('INVALID_INPUT', 'Request rejected.') };
     }
-    const p = dispatch(deps, channel, payload);
+    const p = dispatch(deps, channel, payload, event.sender);
     if (typeof channel === 'string' && SAVE_CHANNELS.has(channel)) {
       pendingSaves.add(p);
       void p.finally(() => pendingSaves.delete(p));

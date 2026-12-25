@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>File preview</title>
+    <link rel="stylesheet" href="./page.css" />
+  </head>
+  <body>
+    <span class="edge" id="edge-start" tabindex="0"></span>
+    <!-- The tool row and the search field go here (ui.ts). -->
+    <div id="tools"></div>
+    <main id="stage">
+      <div id="document" tabindex="0" role="document"></div>
+      <div id="cover"></div>
+      <div id="address" aria-hidden="true" hidden></div>
+    </main>
+    <div id="say" class="unseen" aria-live="polite"></div>
+    <span class="edge" id="edge-end" tabindex="0"></span>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

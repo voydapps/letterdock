@@ -70,6 +70,7 @@ import { AppUpdater, type UpdaterLike } from './updater';
 import { findMailtoArg, mayRegisterWithWindows } from './mailto';
 import { findEmlArgs } from './emlArg';
 import { EmlOpener } from './emlOpener';
+import { Previews, VIEW_SCHEME } from './preview';
 import { cleanPrintTemp } from './print/printWindow';
 import { focusWindow, ViewerWindows } from './viewerWindow';
 import { BoundsStore, COMPOSE_RULES } from './windowBounds';
@@ -91,6 +92,8 @@ app.setAppUserModelId(resolveAppUserModelId(app.isPackaged));
 // Must run before the app is ready. Remote email images load through this scheme (local cache).
 protocol.registerSchemesAsPrivileged([
   { scheme: IMAGE_SCHEME, privileges: { standard: true, secure: true } },
+  // The page that shows an attachment. It works only in the session of that page (preview/viewSession.ts).
+  { scheme: VIEW_SCHEME, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 
 // The address of the development server. An installed app never reads it: it always shows its own files.
@@ -233,12 +236,14 @@ async function boot(): Promise<void> {
       if (!tray.available || (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible())) focusMain();
     },
     showSending: (n) => {
+      if (n > 0) previews.closeAll('quit'); // (it would lie on top of what the window says now)
       tray.setClosing(n > 0);
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('event', { type: 'app:closing', sending: n } satisfies AppEvent);
       }
     },
     hideWindows: () => {
+      previews.closeAll('quit');
       tray.setClosing(true);
       for (const w of windows()) if (!w.isDestroyed()) w.hide();
     },
@@ -287,6 +292,7 @@ async function boot(): Promise<void> {
     if (quitFlow.leaving) {
       // The engine is closing and may need some seconds: say so instead of doing nothing.
       if (quitFlow.done || !mainWindow || mainWindow.isDestroyed()) return;
+      previews.close(mainWindow, 'quit');
       mainWindow.webContents.send('event', { type: 'app:closing', sending: 0, finishing: true } satisfies AppEvent);
       mainWindow.show();
       return;
@@ -295,7 +301,9 @@ async function boot(): Promise<void> {
     if (w.isMinimized()) w.restore();
     w.show();
     w.focus();
-    if (messageId !== undefined) send({ type: 'ui:openMessage', messageId });
+    if (messageId === undefined) return;
+    previews.close(w, 'another mail');
+    send({ type: 'ui:openMessage', messageId });
   };
   // "Use Windows accent colour": every window hears about a new colour with the settings.
   settings.accent = () => {
@@ -388,6 +396,7 @@ async function boot(): Promise<void> {
   const diskNotice = new DiskFullNotice();
   const onEngineEvent = (e: AppEvent) => {
     send(e);
+    previews.engineEvent(e);
     if (e.type === 'notify:newMail') notifier.newMail(e.accountId, e.messages, e.archiveAvailable === true);
     else if (e.type === 'snooze:returned') notifier.snoozeReturned(e.accountId, e.messages);
     else if (e.type === 'account:authRequired') void notifier.authRequired(e.accountId);
@@ -467,6 +476,7 @@ async function boot(): Promise<void> {
       // Messages have other numbers now. Message windows are opened by number; the main window starts again
       // from nothing. Not the compose windows: they hold unsaved text and know their draft by its own id.
       viewers.closeMessages();
+      previews.closeAll('repaired');
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
       void dbDialogs.repaired(summary);
     },
@@ -523,6 +533,15 @@ async function boot(): Promise<void> {
       appWindows.add(w);
       w.on('closed', () => appWindows.delete(w));
     },
+  });
+  // ---- attachments shown inside Letterdock (DESIGN-SPEC 3.17) ----
+  const previews = new Previews({
+    engine,
+    rendererDir: join(__dirname, '../renderer'),
+    mainWindow: () => mainWindow,
+    accent: () => settings.get().windowsAccent ?? null,
+    openCompose,
+    log,
   });
   // ---- .eml files (DESIGN-SPEC 3.14) ----
   const eml = new EmlOpener({
@@ -593,6 +612,7 @@ async function boot(): Promise<void> {
     showUndoInMain: (e) => relayUndoToMain(mainWindow, e),
     openSettingsInMain: (section, anchor) => {
       focusMain();
+      previews.close(mainWindow, 'Settings');
       send({ type: 'ui:openSettings', section, ...(anchor ? { anchor } : {}) });
       return true;
     },
@@ -601,7 +621,7 @@ async function boot(): Promise<void> {
 
   registerIpc({
     engine,
-    mainHandlers: mainHandlers as never,
+    mainHandlers: { ...mainHandlers, ...previews.handlers() } as never,
     log,
     isTrustedSender: (event) => {
       for (const w of appWindows) {
@@ -629,7 +649,7 @@ async function boot(): Promise<void> {
     },
   });
 
-  hardenSessions(isDev);
+  hardenSessions(isDev, previews);
   engine.start();
 
   const trayOk = tray.create({
@@ -687,6 +707,7 @@ async function boot(): Promise<void> {
       badge.settingsChanged(next);
     }
     send({ type: 'settings:changed', settings: next, oauth: settings.getOAuth() });
+    previews.lookChanged();
   }
 
   /** Windows start-at-sign-in. Installed builds only: a dev or test run must never register itself. */
@@ -859,7 +880,7 @@ function registerMailtoHandler(dataDir: string, log: Logger): void {
 }
 
 /** CSP header (production), permission lockdown, navigation guards. */
-function hardenSessions(dev: boolean): void {
+function hardenSessions(dev: boolean, previews: Previews): void {
   const ses = session.defaultSession;
   ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
   ses.setPermissionCheckHandler(() => false);
@@ -871,15 +892,20 @@ function hardenSessions(dev: boolean): void {
     });
   }
 
-  app.on('web-contents-created', (_e, contents) =>
+  app.on('web-contents-created', (_e, contents) => {
+    if (previews.isView(contents)) return; // It has much stricter guards of its own (preview/viewHost.ts).
     guardContents(contents, {
       own: { rendererUrl, rendererDir: join(__dirname, '../renderer') },
       isPackaged: app.isPackaged,
       openExternal: (url) => shell.openExternal(url),
       toggleFullScreen: (c) => {
         const w = BrowserWindow.fromWebContents(c);
-        if (w && !w.isDestroyed()) w.setFullScreen(!w.isFullScreen());
+        if (!w || w.isDestroyed()) return;
+        // Never into full screen with a file of a stranger on top of the window. (Its keys are caught before already.)
+        if (!w.isFullScreen() && previews.isOpen(w)) return;
+        w.setFullScreen(!w.isFullScreen());
       },
-    }),
-  );
+      previewTakesKey: (c, input) => previews.takesKey(c, input),
+    });
+  });
 }

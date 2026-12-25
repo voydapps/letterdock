@@ -2,7 +2,7 @@
 // function that puts them on a window; index.ts calls it for every window that is created.
 import { win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { WebContents } from 'electron';
+import type { Input, WebContents } from 'electron';
 import { isSafeExternalUrl } from '../shared/safety';
 
 export interface OwnPages {
@@ -76,6 +76,8 @@ export interface GuardDeps {
   openExternal: (url: string) => Promise<void>;
   /** Switches full screen for the window of these contents. */
   toggleFullScreen: (contents: WebContents) => void;
+  /** An open attachment preview has its own keys (3.17). True: it took this one, and nobody else gets it. */
+  previewTakesKey: (contents: WebContents, input: Input) => boolean;
 }
 
 export function guardContents(contents: WebContents, d: GuardDeps): void {
@@ -97,6 +99,7 @@ export function guardContents(contents: WebContents, d: GuardDeps): void {
     return { action: 'deny' };
   });
   contents.on('before-input-event', (ev, input) => {
+    if (d.previewTakesKey(contents, input)) return ev.preventDefault();
     const key = appKey(input, d.isPackaged);
     if (!key) return;
     ev.preventDefault();

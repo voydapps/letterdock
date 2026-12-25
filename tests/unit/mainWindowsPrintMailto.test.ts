@@ -107,6 +107,26 @@ describe('printText', () => {
     for (const piece of ['<constructor ', '<constructor>x', '<dl <', '</x']) printText({ text: null, html: `<constructor>x</constructor>${piece.repeat(80_000)}` });
     expect(performance.now() - t).toBeLessThan(4000);
   });
+  it.each([
+    ['a tag in a comment', '<!-- <foo -->kept end', 'kept end'],
+    ['a comment that never ends', 'kept<!-- <b>x', 'kept'],
+    ['an empty comment', '<!-->kept', 'kept'],
+    ['a comment in a word', 'ke<!-- > -->pt', 'kept'],
+    ['the start of a comment in an attribute', '<a title="<!--">kept</a> end', 'kept end'],
+    ['the start of a comment in a style', '<style>/* <!-- <foo */</style>kept', 'kept'],
+    ['a > in an attribute', '<foo a="a>b">kept</foo> end', 'kept end'],
+    ['quotes that never end', '<foo a="x>kept', 'kept'],
+  ])('mail that the library can not convert, with %s', (_name, html, want) => {
+    expect(printText({ text: null, html: `<ol type=i start=10000><li>one</ol>${html}` }).split(/\s+/).join(' ')).toBe(` * one ${want}`);
+  });
+  it('the same, with 2 MB of things that never end', () => {
+    for (const piece of ['<!--', '<foo ', '<foo a="', "<foo a='x' ", '<foo a=', '<foo a= "x"', '<style', '<style>', '<script></script', '<b a="<!--', '<a ']) {
+      const html = `<constructor>x</constructor>${piece.repeat(Math.ceil((2 * 1024 * 1024) / piece.length))}`;
+      const t = performance.now();
+      expect(printText({ text: null, html }), piece).toMatch(/^\s*x/);
+      expect(performance.now() - t, piece).toBeLessThan(2500);
+    }
+  });
   it('very long HTML: the first 2 MB and a note', () => {
     const text = printText({ text: null, html: `<p>First line</p>${'<p>Some more words.</p>'.repeat(130_000)}` });
     expect(text).toMatch(/^First line[\s\S]*\[The rest of this message can not be printed\.\]$/);

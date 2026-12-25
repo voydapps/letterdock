@@ -3,11 +3,23 @@ import { convert } from 'html-to-text';
 import { tooMuchAt } from '../../shared/nesting';
 import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../../shared/wordsApart';
 
-/** (This runs in the main process: 2 MB take about a quarter of a second.) */
+/** (This runs in the main process: 2 MB of usual mail take about 0.2 seconds, of the slowest kind a little over 1.) */
 const MAX_HTML_CHARS = 2 * 1024 * 1024;
 
-/** A tag that the library may not know: it fails on "<constructor>". */
-const UNUSUAL_TAG = /<(?!\/?(?:a|b|i|u|s|em|strong|small|big|font|span|br|hr|img|p|div|center|h[1-6]|ul|li|table|caption|thead|tbody|tfoot|tr|td|th|pre|blockquote|style|script)[\s>/])\/?[a-z][^>]*(?:>|$)/gi;
+/** Tags that the library surely knows: it fails on "<constructor>". */
+const SIMPLE = new Set('a b i u s em strong small big font span br hr img p div center h1 h2 h3 h4 h5 h6 ul ol li table caption thead tbody tfoot tr td th pre blockquote'.split(' '));
+/** A comment, a style sheet or script (1), or a tag (2). What never ends goes to the end of the text, so this is quick. */
+const PIECE = /<!(?=--)[^]*?(?:-->|$)|<(style|script)(?=[\s>/])[^]*?(?:<\/\1[^>]*(?:>|$)|$)|<\/?([a-z][^\s>/]*)(?:[^>=]+|=\s*(?:"[^"]*"|'[^']*')?)*(?:>|$)/gi;
+
+/** Only the simplest tags, and no numbers of lists: it can not count from 10000 in Roman numbers. */
+function simplify(html: string): string {
+  return html.replace(PIECE, (all: string, _block: string | undefined, tag: string | undefined) => {
+    const name = tag?.toLowerCase();
+    if (!name) return '';
+    if (!SIMPLE.has(name)) return ' ';
+    return name === 'ol' ? all.replace(/ol/i, 'ul') : all;
+  });
+}
 
 function convertHtml(html: string, cut: boolean): string {
   // The converter would need many seconds for some hostile mail: it gets only the part before that.
@@ -28,7 +40,6 @@ export function printText(body: { text: string | null; html: string | null }): s
   try {
     return convertHtml(html, cut);
   } catch {
-    // (It can not count a list from 10000 in Roman numbers, for example.) Again with only the simplest tags.
-    return convertHtml(html.replace(/<(\/?)ol(?=[\s>/])/gi, '<$1ul').replace(UNUSUAL_TAG, ' '), cut);
+    return convertHtml(simplify(html), cut);
   }
 }

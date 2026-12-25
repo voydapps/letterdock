@@ -296,7 +296,8 @@ class WindowPreview {
       onStop: (reason, detail) => {
         if (!this.now(cur)) return;
         this.d.log.warn({ reason, ...detail }, 'the preview was stopped');
-        this.problem('stopped');
+        // (DESIGN-SPEC 3.17.6: too much memory is "cannot be shown"; trying again would not help.)
+        this.problem(reason === 'memory' ? 'cannotShow' : 'stopped');
       },
     });
     cur.dog.start();

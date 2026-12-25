@@ -1,7 +1,7 @@
 // Everything the preview decides, without Electron: a fake window, a fake view, a fake engine (DESIGN-SPEC 3.17).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreviewManager, SLOW_AFTER_MS, type HostWindow, type PreviewDeps, type ViewEvents } from '../../src/main/preview/manager';
-import { FIRST_PAGE_MS, SILENT_MS } from '../../src/main/preview/watchdog';
+import { FIRST_PAGE_MS, SILENT_MS, VIEW_LIMIT_MB } from '../../src/main/preview/watchdog';
 import { AppException, DISK_FULL_TEXT } from '../../src/shared/errors';
 import type { AppEvent, PreviewState } from '../../src/shared/ipc';
 import type { PreviewCommand, PreviewSignal } from '../../src/shared/previewChannel';
@@ -45,6 +45,7 @@ let released: string[];
 let given: string[];
 let gone: () => void;
 let unwatched: number;
+let viewMb: number;
 let online: boolean;
 let known: boolean;
 let deps: PreviewDeps;
@@ -61,6 +62,7 @@ beforeEach(() => {
   answersPing = true;
   [views, events, order, released, given] = [[], [], [], [], []];
   unwatched = 0;
+  viewMb = 100;
   online = known = true;
   win = {
     id: 9,
@@ -108,7 +110,7 @@ beforeEach(() => {
         setBounds: (b) => v.bounds.push(b),
         setBackground: () => undefined,
         focus: () => v.focused++,
-        memory: () => ({ viewMb: 100, graphicsMb: 10 }),
+        memory: () => ({ viewMb, graphicsMb: 10 }),
         destroy: () => (v.destroyed++, order.push('view gone')),
       };
     },
@@ -321,6 +323,14 @@ describe('every way out: the view first and at once, then the file, one time eac
     m.of(win)!.retry();
     await settle();
     expect(views.length).toBe(2);
+  });
+  it('too much memory: stopped at once, "cannot be shown"', async () => {
+    const v = await show();
+    viewMb = VIEW_LIMIT_MB + 1;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(v.destroyed).toBe(1);
+    expect(state()).toMatchObject({ phase: 'problem', problem: { code: 'cannotShow' }, canUse: true });
+    expect(released).toEqual(given);
   });
   it('making the view fails: said, and nothing is kept', async () => {
     deps.createView = () => {

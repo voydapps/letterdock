@@ -222,8 +222,8 @@ export type PreviewProblemCode =
   | 'gone' // the message or the file is no longer there
   | 'tooLarge' // `bytes`
   | 'tooManyPixels' // `width`, `height`
-  | 'cannotShow' // damaged, not what its name says, or the page of the view crashed
-  | 'stopped'; // the watchdog
+  | 'cannotShow' // damaged, not what its name says, the page of the view crashed, or it needs too much memory
+  | 'stopped'; // the watchdog: no first page in time, or no answer
 
 export interface PreviewProblem {
   code: PreviewProblemCode;

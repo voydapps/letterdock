@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type PointerEvent as RPE } from 'react';
 import { MAX_RULES, type Rule, type RuleActivityItem, type RuleDraft } from '../../../../shared/ipc';
-import { personAddress } from '../../../../shared/personName';
+import { displayLine } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Button, EmptyState, IconButton, Switch, useMenu, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -386,7 +386,7 @@ function ActivityList() {
       <ul className="alist" aria-label="Rules activity">
         {rows.map((it) => {
           const acct = accountMap.get(it.accountId);
-          const sender = it.sender && personAddress(it.sender); // (its name, or its address)
+          const about = [it.subject, it.sender].map((s) => displayLine(s ?? '')).filter(Boolean); // (sender: its name, or its address)
           return (
             <li key={it.id} className={`arow2 ${it.warning ? 'info' : ''}`}>
               <span className="atime">{activityTime(it.ts)}</span>
@@ -394,8 +394,8 @@ function ActivityList() {
                 <div className="aline1">
                   <b className="aname">{it.ruleName}</b>
                   {it.ruleDeleted ? <span className="adel">(deleted)</span> : null}
-                  <span className="awhat" title={[it.subject, sender].filter(Boolean).join(' - ')}>
-                    {it.count > 1 ? `${it.count} messages${it.runNow ? ' (Run now)' : ''}` : [it.subject, sender].filter(Boolean).join(' from ') || ''}
+                  <span className="awhat" title={about.join(' - ')}>
+                    {it.count > 1 ? `${it.count} messages${it.runNow ? ' (Run now)' : ''}` : about.join(' from ')}
                   </span>
                 </div>
                 <div className="aline2">

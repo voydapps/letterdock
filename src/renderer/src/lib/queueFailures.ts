@@ -1,6 +1,7 @@
 // Errors from the offline action queue (DESIGN-SPEC 4.4.1). The engine undoes a change that the server
 // refuses for good and sends `action:failed`. Several at once become one toast with a Details list.
 import type { AppEvent, MessageId, SelectionCut } from '../../../shared/ipc';
+import { subjectLine } from '../../../shared/personName';
 import { call } from './api';
 import { useApp } from '../store/app';
 import { toast, toastError } from '../store/toasts';
@@ -52,12 +53,14 @@ const KIND_NOUN: Record<NonNullable<Failed['kind']>, string> = {
   flag: 'Flag',
 };
 
+const subjectOf = (s: string | undefined): string => (s === undefined ? 'a message' : subjectLine(s));
+
 async function subjectsOf(ids: MessageId[]): Promise<Map<MessageId, string>> {
   const map = new Map<MessageId, string>();
   if (ids.length === 0) return map;
   try {
     const headers = await call('messages.getHeaders', { messageIds: ids });
-    for (const h of headers) map.set(h.id, h.subject || '(no subject)');
+    for (const h of headers) map.set(h.id, h.subject);
   } catch {
     /* fall back to a general text */
   }
@@ -78,7 +81,7 @@ async function flush(): Promise<void> {
     const lines = list.flatMap((f) =>
       (f.messageIds.length > 0 ? f.messageIds : [-1]).map((id) => ({
         kind: f.kind,
-        subject: f.subjects?.[id] ?? subjects.get(id) ?? 'a message',
+        subject: subjectOf(f.subjects?.[id] ?? subjects.get(id)),
         reason: f.error.message,
         copyIn: f.copyIn,
       })),

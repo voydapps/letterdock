@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type ReactNode } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { FolderId, AppError, ConversationMessage, GetConversationRes, ListScope, MessageHeader } from '../../../../shared/ipc';
+import { subjectLine } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Banner, Button, IconButton, Initials, Skeleton, openMenuAt, type MenuEntry } from '../../components/ui';
 import { neverUnread, useApp } from '../../store/app';
@@ -498,7 +499,7 @@ export function ConversationView({
             </div>
           ) : (
             <>
-              <h2 className="rsub">{title || '(no subject)'}</h2>
+              <h2 className="rsub"><bdi>{subjectLine(title)}</bdi></h2>
               <div className="ctitle">
                 <span className="cap">
                   {count} {count === 1 ? 'message' : 'messages'}
@@ -892,7 +893,7 @@ function SingleMessageOfRow({ item }: { item: ListItem }) {
     return (
       <div className="rbody">
         <div className="rin centered">
-          <h2 className="rsub">{item.subject || '(no subject)'}</h2>
+          <h2 className="rsub"><bdi>{subjectLine(item.subject)}</bdi></h2>
           <div className="mbody-skel" aria-busy="true" aria-label="Loading message">
             {[90, 100, 80, 95].map((w, i) => (
               <Skeleton key={i} w={`${w}%`} h={12} />

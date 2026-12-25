@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { OutboxItem } from '../../../../shared/ipc';
+import { subjectLine } from '../../../../shared/personName';
 import { AccountBadge, Button, EmptyState } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { useOutbox, undoSend } from '../../store/outbox';
@@ -97,7 +98,7 @@ function OutboxRow({
     <li className={`orow ${it.state}`}>
       <AccountBadge color={color} name={account} letter={letter} />
       <div className="otx">
-        <div className="osub">{it.subject || '(no subject)'}</div>
+        <div className="osub"><bdi>{subjectLine(it.subject)}</bdi></div>
         <div className={`ost ${st.tone}`} role={it.state === 'failed' ? 'alert' : undefined}>
           {st.tone === 'busy' ? <i className="spin" /> : null}
           {st.text}

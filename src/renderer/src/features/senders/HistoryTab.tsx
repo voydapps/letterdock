@@ -1,7 +1,7 @@
 // "History": what clean-ups and choices moved, newest first, with Undo (DESIGN-SPEC 0.8 C3).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CleanupLogEntry } from '../../../../shared/ipc';
-import { personName } from '../../../../shared/personName';
+import { personName, subjectLine } from '../../../../shared/personName';
 import { Button, EmptyState, IconButton } from '../../components/ui';
 import { call } from '../../lib/api';
 import { copiesText, countMessages, restoreWords, stillThereText, useUndo } from '../../store/undo';
@@ -223,7 +223,7 @@ export function HistoryTab() {
                     <ul className="snd-subjects">
                       {!shown ? <li>Loading...</li> : null}
                       {shown?.subjects.map((s, i) => (
-                        <li key={i}>{s || '(no subject)'}</li>
+                        <li key={i}><bdi>{subjectLine(s)}</bdi></li>
                       ))}
                       {shown && shown.more > 0 ? <li>and {num(shown.more)} more</li> : null}
                     </ul>

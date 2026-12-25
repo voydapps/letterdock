@@ -2,6 +2,7 @@
 // attachments as the reading pane, for one message. Main opens it with `#msg=<messageId>`.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppError, MessageHeader } from '../../../../shared/ipc';
+import { subjectLine } from '../../../../shared/personName';
 import { Banner, Button, MenuHost, ToastHost, useMenu } from '../../components/ui';
 import { ContactPopoverHost } from '../../components/ContactPopover';
 import { Icon } from '../../components/Icon';
@@ -153,7 +154,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
   }, [left]);
 
   // Window title (taskbar and title bar): "Subject - Letterdock".
-  const subject = header ? header.subject || '(no subject)' : null;
+  const subject = header ? subjectLine(header.subject) : null;
   useEffect(() => {
     document.title = subject ? `${subject} - Letterdock` : 'Letterdock';
     document.documentElement.dataset.window = 'message';
@@ -287,7 +288,7 @@ export function ViewerApp({ messageId }: { messageId: number | null }) {
     <div className="app vwin">
       <header className="titlebar ctitle vtitle" role="banner">
         <AppLogo />
-        <b>{subject ?? 'Message'}</b>
+        <b><bdi>{subject ?? 'Message'}</bdi></b>
       </header>
       <PreviewHost>
         <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>

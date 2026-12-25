@@ -5,6 +5,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Icon } from '../../components/Icon';
 import type { AppError, EmlMessage } from '../../../../shared/ipc';
+import { subjectLine } from '../../../../shared/personName';
 import { EML_ERROR_TEXT, type EmlErrorItem } from '../../../../shared/emlErrors';
 import { Banner, Button, MenuHost, ToastHost, useMenu } from '../../components/ui';
 import { ContactPopoverHost } from '../../components/ContactPopover';
@@ -105,7 +106,7 @@ export function EmlViewerApp({ token }: { token: string | null }) {
 
   const showSkeleton = useAfter(300, load.status === 'loading');
   const message = load.status === 'ready' ? load.message : null;
-  const subject = message ? message.header.subject || '(no subject)' : null;
+  const subject = message ? subjectLine(message.header.subject) : null;
   useEffect(() => {
     document.title = subject ? `${subject} - Letterdock` : 'Letterdock';
     document.documentElement.dataset.window = 'message';
@@ -209,7 +210,7 @@ export function EmlViewerApp({ token }: { token: string | null }) {
     <div className="app vwin">
       <header className="titlebar ctitle vtitle" role="banner">
         <AppLogo />
-        <b>{subject ?? 'Message'}</b>
+        <b><bdi>{subject ?? 'Message'}</bdi></b>
       </header>
       <PreviewHost>
         <main className="reading" aria-label="Message" id="pane-reading" style={{ containerType: 'inline-size' }}>

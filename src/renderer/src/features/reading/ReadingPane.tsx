@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { AppError, MessageBody, MessageHeader } from '../../../../shared/ipc';
-import { personAddress } from '../../../../shared/personName';
+import { personAddress, subjectLine } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { Banner, Button, Dialog, Skeleton } from '../../components/ui';
 import { neverUnread, useApp } from '../../store/app';
@@ -284,7 +284,7 @@ export function MessageView({
       ) : null}
       <div className="rbody">
         <div className="rin centered">
-          <div className="rsub">{header.subject || '(no subject)'}</div>
+          <div className="rsub"><bdi>{subjectLine(header.subject)}</bdi></div>
           {underSubject ? <div className="rsub-extra">{underSubject}</div> : null}
           <HeaderBlock
             header={header}

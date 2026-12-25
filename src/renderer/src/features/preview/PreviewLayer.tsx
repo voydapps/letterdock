@@ -189,17 +189,13 @@ function Layer({ state, click, open }: { state: PreviewState; click: PreviewClic
 
 const step = (by: 1 | -1) => void call('preview.step', { by }).catch(() => undefined);
 
-const RTL = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
-
 function Name({ state, click }: { state: PreviewState; click: PreviewClick }) {
   const name = state.filename || click.filename;
   const info = [state.kind === 'pdf' ? 'PDF' : 'Picture', fileSize(state.size), click.sender].filter(Boolean).join(' · ');
   return (
     <div className="pv-name">
       <div className="pv-file" title={name}>
-        {/* A right-to-left name stays in one piece (its halves would swap sides), in the app's direction: the extension
-            stays at the end, where it cannot be mistaken. */}
-        <MiddleEllipsis text={name} tail={RTL.test(name) ? name.length : Math.min(12, windowsExtension(name).length + 5)} />
+        <MiddleEllipsis text={name} tail={Math.min(12, windowsExtension(name).length + 5)} />
       </div>
       {state.mailGone ? (
         <div className="pv-meta pv-gone">

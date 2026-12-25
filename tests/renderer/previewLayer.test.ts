@@ -136,6 +136,12 @@ describe('the chip', () => {
   const labels = () => m.ui.useMenu.getState().menu!.items.map((i) => (i as { label: string }).label);
   const more = async (name: string) => act(async () => el<HTMLButtonElement>(`[aria-label="More for ${name}"]`).click());
 
+  it('cuts a right-to-left name only before the extension', async () => {
+    await open();
+    await main({ filename: 'דוח תקציב 2027.pdf' });
+    expect([...el('.pv-file .mid').children].map((c) => c.textContent)).toEqual(['דוח תקציב 2027', '.pdf']);
+  });
+
   it('has a menu with "Show" first', async () => {
     await more('budget.pdf');
     expect(labels()).toEqual(['Show', 'Open in another program', 'Save as...', 'Copy file name']);

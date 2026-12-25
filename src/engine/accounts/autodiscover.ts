@@ -3,6 +3,7 @@
 import { XMLParser } from 'fast-xml-parser';
 import type { DiscoveredConfig, Security, ServerEndpoint } from '../../shared/ipc';
 import { AppException } from '../../shared/errors';
+import { isValidEmail } from '../../shared/mailto';
 import {
   configFromProvider,
   domainOf,
@@ -13,16 +14,12 @@ import {
   substituteEmailPlaceholders,
 } from '../../shared/providers';
 
+export { isValidEmail };
+
 export interface AutoconfigResult {
   imap: ServerEndpoint;
   smtp: ServerEndpoint;
   username: string; // placeholders already substituted
-}
-
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-export function isValidEmail(email: string): boolean {
-  return EMAIL_RE.test(email.trim());
 }
 
 function substitute(template: string, email: string): string {

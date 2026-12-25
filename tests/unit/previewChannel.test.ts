@@ -7,6 +7,7 @@ import { CommandLine, MAX_REQUESTS_PER_SECOND, readSignal, RequestMeter } from '
 import { pageFile, PERMISSIONS_POLICY, PREVIEW_CSP, ServedView } from '../../src/main/preview/viewSession';
 import { BIG_LINE, SMALL_LINE, widthOf } from '../../src/main/dialogText';
 import { linkQuestion } from '../../src/main/preview/links';
+import { parseMailto } from '../../src/engine/smtp/mime';
 import { toBounds, toInsets } from '../../src/main/preview/bounds';
 
 vi.mock('electron', () => ({ session: {} }));
@@ -149,9 +150,32 @@ describe('links', () => {
     expect(ask('http://a.example:8080/').message).toBe('This link goes to\na.example:8080');
     expect(ask('mailto:a%40b@c.example')).toMatchObject({ mail: true, message: 'This link writes an email' });
     expect(ask('mailto:a@b.example?subject=x')).toMatchObject({ mail: true, message: 'This link writes an email to\na@b.example', buttons: ['Write an email', 'Copy address', 'Cancel'] });
-    expect(ask('mailto:a@b.example,c@d.example').message).toBe('This link writes an email');
+    expect(ask('mailto:a@b.example,c@d.example').message).toBe('This link writes an email to 2 addresses\na@b.example\nc@d.example');
     expect(ask('mailto:a%0Ab@c.example').message).toBe('This link writes an email');
     expect(ask('https://раураӏ.com/').message).toMatch(/^This link goes to\nxn--\S+\.com$/);
+  });
+  it('every receiver of an email counts, as the compose window will have them', () => {
+    const say = (link: string) => ask(link).message.split('\n');
+    expect(say('mailto:friend@good.example?to=evil@evil.example&bcc=evil2@evil.example')).toEqual(['This link writes an email to 3 addresses', 'friend@good.example', 'evil@evil.example', 'evil2@evil.example']);
+    expect(say('mailto:?BCC=hidden@evil.example')).toEqual(['This link writes an email to', 'hidden@evil.example']);
+    expect(say('mailto:a@b.example?cc=A@b.example')).toEqual(['This link writes an email to', 'a@b.example']);
+    expect(say('mailto:a@b.example?cc=1@x.example;2@x.example%2C3@x.example&bcc=4@x.example')).toEqual(['This link writes an email to 5 addresses', 'a@b.example', '1@x.example', '2@x.example', 'and 2 more']);
+    for (const link of ['mailto:a@b.example;c@d.example?To=e%2Bf@g.example&CC=h@i.example&x=y@z.example&bcc=', 'mailto:%61@b.example,not-one,a@b.example?cc=c@d.example&cc=e@f.example', 'mailto:?subject=a@b.example']) {
+      const { to, cc, bcc } = parseMailto(ask(link).href);
+      const all = [...to, ...cc, ...bcc].map((a) => a.address);
+      expect(say(link), link).toEqual(all.length ? [`This link writes an email to ${all.length} addresses`, ...all.slice(0, 3), ...(all.length > 3 ? [`and ${all.length - 3} more`] : [])] : ['This link writes an email']);
+    }
+  });
+  it('a long email address shows where it goes, like a website', () => {
+    const say = (link: string) => ask(link).message.split('\n').slice(1);
+    expect(say(`mailto:friend@paypal.com.${'x'.repeat(20)}.evil.example`)).toEqual(['friend@', `${'x'.repeat(20)}.`, 'evil.example']);
+    expect(say(`mailto:${'support-'.repeat(8)}@evil.example`)).toEqual([`${'support-'.repeat(8).slice(0, 26)}…@`, 'evil.example']);
+  });
+  it('a line that begins inside a name has a mark: "…paypal.co.uk" is not paypal.co.uk', () => {
+    const end = (host: string) => ask(`https://${host}/`).message.split('\n').slice(1);
+    expect(end(`${'a'.repeat(30)}paypal.co.uk`)).toEqual(['a'.repeat(30), '…paypal.', 'co.uk']);
+    expect(end(`${'a'.repeat(30)}${'b'.repeat(28)}paypal.co.uk`)).toEqual(['a'.repeat(30), `…${'b'.repeat(28)}`, '…paypal.', 'co.uk']);
+    expect(end('[2001:db8:aaaa:bbbb:cccc:dddd:eeee:ffff]:65535')).toEqual(['[2001:db8:aaaa:bbbb:cccc:dddd:', '…eeee:ffff]:65535']);
   });
   it('the real website is alone on its line, whatever the address says', () => {
     const query = ask(`https://evil.example/?u=https://www.paypal.com/${'%20'.repeat(200)}x`);
@@ -166,7 +190,7 @@ describe('links', () => {
     const end = (host: string) => ask(`https://${host}/`).message.split('\n').slice(1);
     expect(end(long)).toEqual(['secure-account-verification.', 'evil.example']);
     expect(end(`${'www.paypal.com.'.repeat(6)}x.evil.example`)).toEqual(['paypal.com.x.evil.example']);
-    expect(end(`www.paypal.com.${'a'.repeat(40)}.co.uk`)).toEqual(['a'.repeat(30), `${'a'.repeat(10)}.`, 'co.uk']);
+    expect(end(`www.paypal.com.${'a'.repeat(40)}.co.uk`)).toEqual(['a'.repeat(30), `…${'a'.repeat(10)}.`, 'co.uk']);
   });
   it('no line is longer than Windows shows, with the widest letters too', () => {
     const hosts = ['w'.repeat(63), 'm'.repeat(63), `${'m'.repeat(63)}.${'w'.repeat(63)}.co`, 'a'.repeat(63), new URL(`https://${'\u0448'.repeat(30)}.x`).hostname.slice(0, -2)];
@@ -175,7 +199,7 @@ describe('links', () => {
       const [say, ...name] = q.message.split('\n');
       expect(say).toMatch(/^This link goes to/);
       expect(fits(name.join('\n'), BIG_LINE), h).toBe(true);
-      expect(`${h}.example`.endsWith(name.join('')), h).toBe(true);
+      expect(`${h}.example`.endsWith(name.join('').replaceAll('…', '')), h).toBe(true);
       expect(name.join('').split('.').length, h).toBeGreaterThanOrEqual(2);
       expect(fits(q.detail, SMALL_LINE), h).toBe(true);
       expect(q.detail.split('\n').length).toBeLessThan(28);

@@ -3,8 +3,9 @@
 //
 // Windows cuts long lines (../dialogText.ts), and a link could hide its real website that way: it stands alone in the big
 // text.
+import { eachOnce, parseMailto } from '../../shared/mailto';
 import { replaceControlChars, stripInvisible } from '../../shared/safety';
-import { BIG_LINE, nameLine, SMALL_LINE, toLines, width } from '../dialogText';
+import { BIG_LINE, nameLine, SMALL_LINE, toLines, width, widthOf } from '../dialogText';
 
 export type LinkChoice = 'open' | 'copy' | 'cancel';
 
@@ -22,6 +23,19 @@ export interface LinkQuestion {
 }
 
 const MAX_SHOWN = 500;
+/** So many receivers of an email are named. */
+const MAX_NAMED = 3;
+
+/**
+ * A text that has no room in one line. A line that begins inside the text starts with a mark: "secure-login-paypal.co.uk"
+ * must not show as "paypal.co.uk" on a line of its own.
+ */
+function broken(text: string): string[] {
+  const lines = toLines(text, BIG_LINE);
+  if (lines.length < 2) return lines;
+  const first = lines[0]!;
+  return [first, ...toLines(text.slice(first.length), BIG_LINE - widthOf('…')).map((l) => `…${l}`)];
+}
 
 /**
  * Whose website it is stands at the end of a host name. So: as many parts from the end as fit in one line, never broken
@@ -35,24 +49,37 @@ function endOf(host: string): string[] {
     last = `${parts.pop()!}.${last}`;
     shown++;
   }
-  const lines = toLines(last, BIG_LINE);
-  for (; shown < 3 && parts.length > 0; shown++) lines.unshift(...toLines(`${parts.pop()!}.`, BIG_LINE));
+  const lines = broken(last);
+  for (; shown < 3 && parts.length > 0; shown++) lines.unshift(...broken(`${parts.pop()!}.`));
   return lines;
 }
 
+/** An email address: in one line, or the name in one line (cut at its end) and then where it goes, as for a website. */
+function mailLines(address: string): string[] {
+  if (width(address) <= BIG_LINE) return [address];
+  const at = address.indexOf('@'); // (there is only one)
+  const name = address.slice(0, at);
+  const [start] = toLines(name, BIG_LINE - widthOf('@') - widthOf('…'));
+  return [start === name ? `${name}@` : `${start}…@`, ...endOf(address.slice(at + 1))];
+}
+
+function whoGetsIt(link: string): string {
+  const { to, cc, bcc } = parseMailto(link); // (the compose window fills its fields with the same)
+  const all = eachOnce([...to, ...cc, ...bcc]).map((a) => clean(a.address));
+  if (all.length === 0) return 'This link writes an email';
+  const more = all.length - MAX_NAMED;
+  return [
+    all.length === 1 ? 'This link writes an email to' : `This link writes an email to ${all.length} addresses`,
+    ...all.slice(0, MAX_NAMED).flatMap(mailLines),
+    ...(more > 0 ? [`and ${more} more`] : []),
+  ].join('\n');
+}
+
 function whereTo(u: URL): string {
-  if (u.protocol !== 'mailto:')
-    return width(u.host) <= BIG_LINE
-      ? `This link goes to\n${u.host}`
-      : ['This link goes to a website with a very long name. The name ends with', ...endOf(u.host)].join('\n');
-  let to = u.pathname;
-  try {
-    to = decodeURIComponent(to);
-  } catch {
-    /* shown as it is */
-  }
-  to = clean(to);
-  return /^[^\s,;@]+@[^\s,;@]+$/.test(to) && width(to) <= 2 * BIG_LINE ? ['This link writes an email to', ...toLines(to, BIG_LINE)].join('\n') : 'This link writes an email';
+  if (u.protocol === 'mailto:') return whoGetsIt(u.href);
+  return width(u.host) <= BIG_LINE
+    ? `This link goes to\n${u.host}`
+    : ['This link goes to a website with a very long name. The name ends with', ...endOf(u.host)].join('\n');
 }
 
 const clean = (text: string) => replaceControlChars(stripInvisible(text), ' ');

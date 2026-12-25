@@ -1,15 +1,16 @@
-// Pure helpers for composing mail: reply/forward recipients and quoting, signature, mailto:, and
+// Pure helpers for composing mail: reply/forward recipients and quoting, signature, and
 // building the final RFC 822 message with nodemailer's MailComposer. No I/O besides reading
 // attachment files that MailComposer streams.
 import { randomUUID } from 'node:crypto';
 import MailComposer from 'nodemailer/lib/mail-composer';
 import { compile } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
-import { isValidEmail } from '../accounts/autodiscover';
 import { tooMuchAt } from '../../shared/nesting';
 import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../../shared/wordsApart';
 import { htmlToLines } from '../messages/fallbackBody';
 import { letters, withoutPreview } from './hiddenText';
+
+export { parseMailto, type MailtoFields } from '../../shared/mailto';
 
 // ---------- small text helpers ----------
 
@@ -238,55 +239,6 @@ export function initialHtml(p: ComposeHtmlParts): string {
   if (p.mode === 'new' || !p.source) return head + sig;
   const tail = p.mode === 'forward' ? forwardHtml(p.source, p.onFail) : quoteHtml(p.source, p.onFail);
   return head + sig + (sig ? '<br>' : '') + tail;
-}
-
-// ---------- mailto: ----------
-
-export interface MailtoFields {
-  to: Address[];
-  cc: Address[];
-  bcc: Address[];
-  subject: string;
-  body: string;
-}
-
-function parseAddressList(raw: string): Address[] {
-  return raw
-    .split(/[,;]/)
-    .map((s) => s.trim())
-    .filter((s) => isValidEmail(s))
-    .map((address) => ({ address }));
-}
-
-/** Parse a mailto: URL (RFC 6068). Anything unparseable gives empty fields. */
-export function parseMailto(url: string): MailtoFields {
-  const empty: MailtoFields = { to: [], cc: [], bcc: [], subject: '', body: '' };
-  if (!/^mailto:/i.test(url)) return empty;
-  const rest = url.slice('mailto:'.length);
-  const q = rest.indexOf('?');
-  const dec = (s: string) => {
-    try {
-      return decodeURIComponent(s.replace(/\+/g, ' '));
-    } catch {
-      return s;
-    }
-  };
-  const out: MailtoFields = { ...empty, to: parseAddressList(dec(q < 0 ? rest : rest.slice(0, q))) };
-  if (q >= 0) {
-    for (const pair of rest.slice(q + 1).split('&')) {
-      const eq = pair.indexOf('=');
-      if (eq < 0) continue;
-      const k = pair.slice(0, eq).toLowerCase();
-      const v = dec(pair.slice(eq + 1));
-      if (k === 'to') out.to.push(...parseAddressList(v));
-      else if (k === 'cc') out.cc.push(...parseAddressList(v));
-      else if (k === 'bcc') out.bcc.push(...parseAddressList(v));
-      else if (k === 'subject') out.subject = v.slice(0, 500);
-      else if (k === 'body') out.body = v.slice(0, 20_000);
-    }
-  }
-  out.to = dedupeAddresses(out.to);
-  return out;
 }
 
 // ---------- building the message ----------

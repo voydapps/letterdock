@@ -706,7 +706,7 @@ function Card({
             onKeyDown={onHeadKey}
           />
           {isUnread ? <i className="ud" aria-hidden="true" /> : null}
-          <Initials name={m.fromMe ? ownName : h.from?.name?.trim() || h.from?.address || ''} className="cav" />
+          <Initials name={m.fromMe ? ownName : h.from ? name : ''} className="cav" />
           <span className="cmain">
             <span className="cl1">
               {open && !m.isDraft && !m.fromMe && h.from ? (

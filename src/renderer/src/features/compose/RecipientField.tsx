@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent, type KeyboardEvent } from 'react';
 import type { Address, ContactSuggestion } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { useMenu } from '../../components/ui';
 import { addAddresses, chipLabel, isValidAddress, parseRecipients, resolvePending } from '../../lib/compose';
@@ -116,7 +117,7 @@ export function RecipientField({
       logRenderer('warn', `contacts.forget failed: ${(e as { message?: string }).message ?? 'unknown'}`),
     );
     setRemoving((r) => new Set(r).add(c.address));
-    setAnnounce(`${c.name ?? c.address} removed from suggestions`);
+    setAnnounce(`${personName(c)} removed from suggestions`);
     setTimeout(() => {
       setRemoving((r) => {
         const next = new Set(r);
@@ -281,7 +282,7 @@ export function RecipientField({
               className={`rchip ${bad ? 'inv' : ''}`}
               tabIndex={0}
               role="button"
-              title={bad ? `${a.address} is not a valid email address` : a.address}
+              title={bad ? `${personAddress(a.address)} is not a valid email address` : personAddress(a.address)}
               aria-label={`${chipLabel(a)}${bad ? ', not a valid email address' : ''}. Press Delete to remove.`}
               onKeyDown={(e) => {
                 const all = chips();

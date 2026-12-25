@@ -1,5 +1,6 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import type { AppError, MessageBody, MessageHeader } from '../../../../shared/ipc';
+import { personAddress } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { Banner, Button, Dialog, Skeleton } from '../../components/ui';
 import { neverUnread, useApp } from '../../store/app';
@@ -251,7 +252,7 @@ export function MessageView({
       await call('senders.allowImages', { address: senderAddress, allow: true });
       if (remoteImages === 'block') await useApp.getState().updateSettings({ remoteImages: 'allowKnownSenders' });
       setImagesLoaded(true);
-      toast(`Images from ${senderAddress} will load automatically. Change this in Settings, Privacy.`);
+      toast(`Images from ${personAddress(senderAddress)} will load automatically. Change this in Settings, Privacy.`);
     } catch (e) {
       reportActionError(e);
     }
@@ -401,7 +402,7 @@ export function BodyPanel({ body, senderAddress, sender = null, attachments, tra
       await call('senders.allowImages', { address: senderAddress, allow: true });
       if (remoteImages === 'block') await useApp.getState().updateSettings({ remoteImages: 'allowKnownSenders' });
       setImagesLoaded(true);
-      toast(`Images from ${senderAddress} will load automatically. Change this in Settings, Privacy.`);
+      toast(`Images from ${personAddress(senderAddress)} will load automatically. Change this in Settings, Privacy.`);
     } catch (e) {
       reportActionError(e);
     }

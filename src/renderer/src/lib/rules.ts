@@ -1,5 +1,6 @@
 // Words and checks for Rules (DESIGN-SPEC 3.12). Pure functions, so they can be tested without a screen.
 import type { Address, RuleActions, RuleCondition, RuleConditionField, RuleDraft } from '../../../shared/ipc';
+import { personName } from '../../../shared/personName';
 import { MAX_RULE_CONDITIONS } from '../../../shared/ipc';
 
 export const FIELD_LABELS: Record<RuleConditionField, string> = {
@@ -70,7 +71,7 @@ export const canAddCondition = (n: number): boolean => n < MAX_RULE_CONDITIONS;
 
 /** "Mail from Jane Cooper" for a rule made from a message. */
 export function defaultNameFor(sender: Address | null | undefined): string {
-  const who = sender?.name?.trim() || sender?.address || 'a sender';
+  const who = sender?.address ? personName(sender) : 'a sender';
   return `Mail from ${who}`.slice(0, 60);
 }
 

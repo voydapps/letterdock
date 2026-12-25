@@ -1,6 +1,7 @@
 // A copy of what is being written, kept outside React: if the compose window's screen breaks, the
 // text is still here to save and to copy.
 import type { Address, SendReq } from '../../../shared/ipc';
+import { personLine } from '../../../shared/personName';
 
 export interface ComposeRescue {
   req: SendReq;
@@ -102,7 +103,7 @@ export function htmlToPlainText(html: string): string {
 }
 
 const line = (label: string, list: Address[], typed: string): string => {
-  const all = list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address));
+  const all = list.map(personLine);
   const rest = typed.trim();
   if (rest && !list.some((a) => a.address === rest)) all.push(rest);
   return all.length > 0 ? `${label}: ${all.join(', ')}\n` : '';

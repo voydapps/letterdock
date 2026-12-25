@@ -1,5 +1,6 @@
 // Pure helpers for the compose window (recipients, links, signature, wording checks).
 import type { Address } from '../../../shared/ipc';
+import { personName } from '../../../shared/personName';
 import { escapeHtml, isValidEmail } from './format';
 
 /**
@@ -52,7 +53,7 @@ export function addAddresses(list: Address[], extra: Address[]): Address[] {
 }
 
 export function chipLabel(a: Address): string {
-  return a.name?.trim() || a.address;
+  return personName(a);
 }
 
 /** Same markup the engine writes (engine/smtp/mime.ts signatureHtml), so swapping can find it. */

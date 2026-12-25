@@ -6,6 +6,7 @@ import type {
   SenderChoice,
   SenderUnsubscribe,
 } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { Button, Checkbox, Dialog } from '../../components/ui';
 import { call } from '../../lib/api';
@@ -90,7 +91,8 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
   const error = all.error ?? (someOff ? some.error : null);
 
   const sender = all.data?.perSender[0];
-  const name = sender?.name ?? req.name ?? address;
+  const name = personName({ name: sender?.name ?? req.name, address });
+  const shownAddress = personAddress(address);
   const isPerson = !!sender?.protected;
   const total = view?.total ?? 0;
   const move = forced ? true : (moveTick ?? !isPerson);
@@ -197,7 +199,7 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
         onClose={() => setConfirming(false)}
         initialFocus=".foot .btn:not(.primary)"
       >
-        <p className="dlg-p">Mail from {address} will go to Trash without asking.</p>
+        <p className="dlg-p">Mail from {shownAddress} will go to Trash without asking.</p>
         {moving ? (
           <p className="dlg-p">
             <b>{countMessages(total)}</b> {total === 1 ? 'moves' : 'move'} to Trash now.
@@ -265,7 +267,7 @@ export function CleanupDialog({ req, onClose }: { req: One; onClose: () => void 
       <div className="cl-body scroll">
         <div id={descId}>
           <div className="cl-name">{name}</div>
-          <div className="cl-addr">{address}</div>
+          <div className="cl-addr">{shownAddress}</div>
         </div>
         {isPerson ? (
           <p className="cl-person">

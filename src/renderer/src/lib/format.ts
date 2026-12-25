@@ -1,12 +1,13 @@
 import type { Address } from '../../../shared/ipc';
+import { personLine, personName } from '../../../shared/personName';
 
 export function senderName(a: Address | null | undefined): string {
   if (!a) return '(unknown sender)';
-  return a.name?.trim() || a.address;
+  return personName(a);
 }
 
 export function addressList(list: Address[]): string {
-  return list.map((a) => (a.name ? `${a.name} <${a.address}>` : a.address)).join(', ');
+  return list.map(personLine).join(', ');
 }
 
 const initialsCache = new Map<string, string>();

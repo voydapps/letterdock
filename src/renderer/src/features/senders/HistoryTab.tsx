@@ -1,6 +1,7 @@
 // "History": what clean-ups and choices moved, newest first, with Undo (DESIGN-SPEC 0.8 C3).
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CleanupLogEntry } from '../../../../shared/ipc';
+import { personName } from '../../../../shared/personName';
 import { Button, EmptyState, IconButton } from '../../components/ui';
 import { call } from '../../lib/api';
 import { copiesText, countMessages, restoreWords, stillThereText, useUndo } from '../../store/undo';
@@ -168,7 +169,7 @@ export function HistoryTab() {
         ) : (
           <ul className="snd-items">
             {items.map((e) => {
-              const who = e.senders > 1 ? senders(e.senders) : (e.name ?? e.address);
+              const who = e.senders > 1 ? senders(e.senders) : personName(e);
               const how =
                 e.kind === 'auto'
                   ? `automatic${e.mode === 'age' ? ` (after ${e.days} days)` : e.mode === 'newest' ? ' (keep newest)' : ''}`

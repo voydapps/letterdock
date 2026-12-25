@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MessageBody } from '../../../../shared/ipc';
+import { personAddress } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { Banner, Button, IconButton, Skeleton } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -193,14 +194,14 @@ export function BodyView({
           <div style={{ flex: 1 }}>
             <div>
               {heldBack
-                ? `This message may not really be from ${senderAddress}, so its images did not load by themselves.`
+                ? `This message may not really be from ${personAddress(senderAddress)}, so its images did not load by themselves.`
                 : 'Images in this message are blocked to protect your privacy.'}
             </div>
             <div className="acts">
               <Button size="sm" variant="primary" onClick={onLoadImages}>Load images</Button>
               {senderAddress && !heldBack ? (
                 <button type="button" className="link" onClick={onAlways}>
-                  Always load from {senderAddress}
+                  Always load from {personAddress(senderAddress)}
                 </button>
               ) : null}
             </div>

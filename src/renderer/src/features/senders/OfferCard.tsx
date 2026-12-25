@@ -1,6 +1,7 @@
 // The quiet offer after the third deleted mail that was never opened (DESIGN-SPEC 0.8 C4). It never
 // takes the focus, and part of the main bundle: it is only a few lines.
 import { useEffect, useState } from 'react';
+import { personAddress, personName } from '../../../../shared/personName';
 import { IconButton } from '../../components/ui';
 import { cleanUpSender, useCleanup, type CleanupOffer } from '../../store/cleanup';
 import { useApp } from '../../store/app';
@@ -29,7 +30,7 @@ function Card({ offer }: { offer: CleanupOffer }) {
   const [hover, setHover] = useState(false);
   const [focus, setFocus] = useState(false);
   const close = () => useCleanup.getState().setOffer(null);
-  const name = offer.name || offer.address;
+  const name = personName(offer);
 
   useEffect(() => {
     if (!off && (hover || focus)) return;
@@ -69,7 +70,7 @@ function Card({ offer }: { offer: CleanupOffer }) {
         <>
           <div className="offer-top">
             <span className="tx" role="status">
-              <b title={offer.address}>
+              <b title={personAddress(offer.address)}>
                 You deleted {offer.count} messages from {name}
               </b>
               <span> without opening them.</span>

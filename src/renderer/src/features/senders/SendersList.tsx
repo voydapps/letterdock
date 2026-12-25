@@ -2,6 +2,7 @@
 import { memo, useEffect, useRef, useState, type KeyboardEvent as RKE } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { SenderChip, SenderPeriod, SenderRow, SenderSort } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import {
   AccountBadge,
@@ -503,7 +504,7 @@ export function SendersTabPanel() {
           onClose={() => setAsk(null)}
           initialFocus=".foot .btn:not(.primary)"
         >
-          <p className="dlg-p">Mail from {ask.row.address} will go to Trash without asking.</p>
+          <p className="dlg-p">Mail from {personAddress(ask.row.address)} will go to Trash without asking.</p>
           <div className="foot">
             <Button onClick={() => setAsk(null)}>Cancel</Button>
             <Button
@@ -561,7 +562,8 @@ const Row = memo(function Row({
   const onChoose = (k: ChoiceKey) => choose(row, k, onAsk);
   const accounts = useAccountMap();
   const colorOf = useAccountColor();
-  const name = row.name || row.address;
+  const name = personName(row);
+  const address = personAddress(row.address);
   const badges = row.accountIds.slice(0, 3);
   const more = row.accountIds.length - badges.length;
   const last = row.lastMs ? day(row.lastMs, false) : '';
@@ -570,7 +572,7 @@ const Row = memo(function Row({
   const received = `${num(row.mail)} received`;
   const label = [
     name,
-    row.address,
+    address,
     row.protected ? 'you write to them' : '',
     received,
     `${num(row.neverOpened)} never opened`,
@@ -636,7 +638,7 @@ const Row = memo(function Row({
           type="button"
           tabIndex={-1}
           className="snd-open"
-          title={`${name} (${row.address})`}
+          title={`${name} (${address})`}
           onClick={onOpen}
         >
           <span className="snd-l1">
@@ -655,7 +657,7 @@ const Row = memo(function Row({
           ) : (
             // A long line cuts the address, never the number.
             <span className="snd-l2 split">
-              <span className="snd-addr">{row.address}</span>
+              <span className="snd-addr">{address}</span>
               {canMove ? <span className="snd-move">· {canMove}</span> : null}
             </span>
           )}
@@ -717,7 +719,7 @@ async function saveChoice(row: SenderRow, key: ChoiceKey, personOk: boolean): Pr
         return;
       }
     } else await call('senderChoice.remove', { addresses: [row.address] });
-    toast(value ? 'Saved.' : `Choice removed for ${row.name ?? row.address}.`, {
+    toast(value ? 'Saved.' : `Choice removed for ${personName(row)}.`, {
       actionLabel: 'Undo',
       duration: 10_000,
       onAction: () =>

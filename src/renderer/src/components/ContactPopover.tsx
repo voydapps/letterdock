@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as RKE, type MouseEvent as RME, type ReactNode } from 'react';
 import { create } from 'zustand';
 import type { AccountId, Address, ContactInfo } from '../../../shared/ipc';
+import { personAddress, personLine, personName } from '../../../shared/personName';
 import { Icon, type IconName } from './Icon';
 import { Initials, AccountBadge } from './ui';
 import { useApp } from '../store/app';
@@ -74,7 +75,7 @@ export function AddressButton({
     }
     useContactPopover.getState().open({
       address: address.address,
-      name: address.name?.trim() || undefined,
+      name: address.name ? personName(address) : undefined,
       accountId,
       allowRule,
       anchor,
@@ -82,7 +83,7 @@ export function AddressButton({
     });
   };
   return (
-    <button type="button" className={`addr-link ${className ?? ''}`} aria-haspopup="dialog" title={address.address} onClick={onClick}>
+    <button type="button" className={`addr-link ${className ?? ''}`} aria-haspopup="dialog" title={personAddress(address.address)} onClick={onClick}>
       {children}
     </button>
   );
@@ -110,7 +111,7 @@ export function AddressLinks({
         <span key={`${a.address}-${i}`}>
           {i > 0 ? ', ' : ''}
           <AddressButton address={a} accountId={accountId} allowRule={allowRule}>
-            {full && a.name?.trim() ? `${a.name.trim()} <${a.address}>` : a.name?.trim() || a.address}
+            {full ? personLine(a) : personName(a)}
           </AddressButton>
         </span>
       ))}
@@ -199,8 +200,9 @@ function Popover({ target }: { target: Target }) {
     };
   }, [close, target.anchor]);
 
-  const name = info?.name?.trim() || target.name || '';
-  const shownName = name || target.address;
+  const address = personAddress(target.address);
+  const shownName = personName({ name: info?.name?.trim() || target.name, address: target.address });
+  const name = shownName === address ? '' : shownName;
   const own = !!info?.isOwn;
   const accountList = (info?.accountIds ?? []).map((id) => accounts.find((a) => a.id === id)).filter((a): a is NonNullable<typeof a> => !!a);
 
@@ -308,7 +310,7 @@ function Popover({ target }: { target: Target }) {
           <div id={titleId} className="cpop-nm">
             {shownName}
           </div>
-          {name ? <div className="cpop-ad">{target.address}</div> : null}
+          {name ? <div className="cpop-ad">{address}</div> : null}
         </div>
       </div>
       <div className="cpop-info" aria-live="polite">

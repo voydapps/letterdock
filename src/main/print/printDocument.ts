@@ -2,6 +2,7 @@
 // strict CSP, so even a body that slipped past the renderer's sanitizer cannot run anything or load
 // anything except data: and the local image cache (letterdock-img:). Colors are always light.
 import { IMAGE_SCHEME } from '../../shared/imageProxy';
+import { personLine } from '../../shared/personName';
 
 export const PRINT_CSP = [
   "default-src 'none'",
@@ -64,8 +65,7 @@ export interface PrintInput {
 }
 
 function fmtAddr(a: PrintAddress): string {
-  const name = a.name?.trim();
-  return name && name !== a.address ? `${name} <${a.address}>` : a.address;
+  return personLine(a);
 }
 
 /** "Monday, 5 October 2026, 10:42" in the local time zone. */

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE } from 'react';
 import type { Account, Address, MessageBody, ScheduledDetail, ScheduledItem } from '../../../../shared/ipc';
+import { personName } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Banner, Button, Dialog, EmptyState, IconButton, Initials, Skeleton, useMenu, type MenuEntry } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -34,7 +35,7 @@ function useNow(ms = 30_000): number {
 
 function toLine(to: Address[]): string {
   if (to.length === 0) return 'To: (no recipient)';
-  const first = to[0]!.name?.trim() || to[0]!.address;
+  const first = personName(to[0]!);
   return `To: ${first}${to.length > 1 ? ` +${to.length - 1}` : ''}`;
 }
 

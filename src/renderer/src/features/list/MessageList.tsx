@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as RKE, type MouseEvent as RME, type PointerEvent as RPE } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Account, Address, ConversationSort, DraftSyncState, Folder } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import {
   AccountBadge,
@@ -89,7 +90,7 @@ export function viewTitle(view: View, accounts: Account[], folders: Folder[]): s
     case 'senders':
       return 'Senders';
     case 'sender':
-      return view.name ?? view.address;
+      return personName(view);
   }
 }
 
@@ -471,7 +472,7 @@ export function MessageList({ className }: { className?: string }) {
             <IconButton icon="back" label="Back to Senders" size="sm" onClick={() => useUi.getState().setView({ kind: 'senders' })} />
           ) : null}
           <HeaderCheck />
-          <h2 title={view.kind === 'sender' ? view.address : undefined}>{headerTitle}</h2>
+          <h2 title={view.kind === 'sender' ? personAddress(view.address) : undefined}>{headerTitle}</h2>
           {view.kind === 'sender' ? null : (
             <>
               <SortButton />
@@ -1058,7 +1059,7 @@ export const MessageRow = memo(function MessageRow({
   // Who the circle stands for: the sender; the recipient for your own mail; in a conversation the newest other sender.
   const other = conv?.participants.find((p) => !p.isMe);
   const person = other ?? (conv || outgoing ? (conv ? m.to.find((a) => isValidEmail(a.address)) : firstTo) : m.from);
-  const circle = person ? person.name?.trim() || person.address : '';
+  const circle = person ? personName(person) : '';
   const who = conv
     ? participantText(conv.participants)
     : outgoing
@@ -1143,7 +1144,7 @@ export const MessageRow = memo(function MessageRow({
         <Initials name={circle} />
       </span>
       <div className="l1">
-        <span className={`snd ${conv ? 'conv' : ''}`} title={conv ? who : outgoing ? undefined : m.from?.address}>
+        <span className={`snd ${conv ? 'conv' : ''}`} title={conv ? who : outgoing || !m.from ? undefined : personAddress(m.from.address)}>
           {conv ? <ConversationParticipants conv={conv} quiet={inOutbound} /> : <Highlight text={who} terms={terms} />}
         </span>
         <span className="ico">

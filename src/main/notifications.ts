@@ -2,6 +2,7 @@
 // Pure logic: Electron's Notification and the window are injected, so it can be tested.
 import type { AppSettings, MessageHeader } from '../shared/ipc';
 import { messageKey } from '../shared/messageKey';
+import { personName } from '../shared/personName';
 import { TEST_TOAST_CONTEXT, type ToastContext } from './toast';
 import { capLine, mailLines } from './toastText';
 
@@ -116,7 +117,7 @@ export class Notifier {
       ...(prefs.showPreview ? [{ action: 'delete' as const, label: 'Delete' }] : []),
     ];
     for (const m of batch) {
-      const sender = m.from?.name || m.from?.address || 'Unknown sender';
+      const sender = m.from ? personName(m.from) : 'Unknown sender';
       const context = contextOf(m);
       const extra = withButtons ? { context, buttons: buttons() } : {};
       this.d.show(
@@ -145,7 +146,7 @@ export class Notifier {
     const silent = !s.notifications.sound;
     const m = messages[0]!;
     if (messages.length === 1 && s.notifications.showPreview) {
-      const sender = m.from?.name || m.from?.address || 'Unknown sender';
+      const sender = m.from ? personName(m.from) : 'Unknown sender';
       this.d.show({
         title: 'Snoozed mail is back',
         lines: [capLine(sender), capLine(m.subject || '(no subject)')],

@@ -33,8 +33,9 @@ const MAX_LOOK = 30;
 
 /** Is there nothing to read in this element? Looks only at the first few nodes; false when that does not tell. */
 function isEmpty(elem: DomNode): boolean {
-  const todo = [...(elem.children ?? []).slice(0, MAX_LOOK)];
-  if ((elem.children?.length ?? 0) > MAX_LOOK) return false;
+  const all = elem.children ?? [];
+  if (all.length > MAX_LOOK || (all[0]?.type === 'text' && !NOTHING.test(all[0].data ?? ''))) return false;
+  const todo = [...all];
   for (let i = 0; i < todo.length; i++) {
     const n = todo[i]!;
     if (n.type === 'text' && !NOTHING.test(n.data ?? '')) return false;
@@ -57,9 +58,9 @@ function apartInPre(block: OpenBlock, elem: DomNode, side: 'prev' | 'next', mark
   if (apartAt.get(block) === block.rawText.length) return;
   let at = elem;
   for (let i = 0; i < MAX_LOOK && !neighbour(at, side) && LETTER_TAG.test(at.parent?.name ?? ''); i++) at = at.parent!;
-  const other = neighbour(at, side);
+  const near = neighbour(at, side);
   // At the edge of another block, that block takes care of it.
-  const touches = !!other && (other.type !== 'text' || !(side === 'prev' ? /\s$/ : /^\s/).test(other.data ?? ''));
+  const touches = !!near && (near.type !== 'text' || !(side === 'prev' ? /\s$/ : /^\s/).test(near.data ?? ''));
   if (touches && block.rawText.length > 0) block.rawText += mark;
   if (side === 'prev' || touches) apartAt.set(block, block.rawText.length);
 }
@@ -135,8 +136,18 @@ const picture: FormatCallback = (elem, _walk, builder) => {
 const SHOWN_AS_BLOCK = /(?:^|;)\s*display\s*:\s*(?:block|table|flex|grid|list-item)/i;
 const isBlock = (elem: DomNode): boolean => SHOWN_AS_BLOCK.test(elem.attribs?.['style'] ?? '');
 
-const inline: FormatCallback = (elem, walk, builder, options) =>
-  isBlock(elem) ? spaced(elem, walk, builder, options) : walk(elem.children, builder);
+const BY_NAME = new Map<string | undefined, FormatCallback>([
+  ...ROWS.map((name) => [name, row] as const),
+  ...CELLS.map((name) => [name, cell] as const),
+  ...BLOCKS.map((name) => [name, spaced] as const),
+]);
+
+/** Every element without a selector of its own. (One selector for each name would make the library a lot slower.) */
+const other: FormatCallback = (elem, walk, builder, options) => {
+  const format = BY_NAME.get(elem.name) ?? (isBlock(elem) ? spaced : null);
+  if (format) format(elem, walk, builder, options);
+  else walk(elem.children, builder);
+};
 
 /** A link without text (a picture) is written as its address, which must not touch the words around it. */
 const link: FormatCallback = (elem, walk, builder, options) => {
@@ -151,28 +162,20 @@ const pre: FormatCallback = (elem, walk, builder, options) => {
   (builder.options.formatters!['pre'] as FormatCallback)(elem, walk, builder, options);
 };
 
-const each = (names: string[], format: string): SelectorDefinition[] => names.map((selector) => ({ selector, format }));
-
 /** For the option `formatters`. */
 export const APART_FORMATTERS: NonNullable<HtmlToTextOptions['formatters']> = {
   apartTable: table,
-  apartRow: row,
-  apartCell: cell,
-  apartBlock: spaced,
   apartPicture: picture,
-  apartInline: inline,
+  apartOther: other,
   apartLink: link,
   apartPre: pre,
 };
 
 /** For the option `selectors`, first in the list. Pictures are left out: no address and no alt text. */
 export const APART_SELECTORS: SelectorDefinition[] = [
-  { selector: '*', format: 'apartInline' },
+  { selector: '*', format: 'apartOther' },
   { selector: 'a', format: 'apartLink' },
   { selector: 'img', format: 'apartPicture' },
   { selector: 'pre', format: 'apartPre' },
   { selector: 'table', format: 'apartTable' },
-  ...each(ROWS, 'apartRow'),
-  ...each(CELLS, 'apartCell'),
-  ...each(BLOCKS, 'apartBlock'),
 ];

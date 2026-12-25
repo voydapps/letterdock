@@ -65,8 +65,9 @@ function useCloseFirst(open: boolean): void {
       if (opened || s.page !== p.page || s.view !== p.view || s.searchFocusTick !== p.searchFocusTick) closePreview();
     });
     const offMenu = useMenu.subscribe((s) => s.menu && closePreview());
-    // The search box and its list, by mouse.
-    const onFocus = (e: FocusEvent) => {
+    // The search box and its list, by mouse. (The press too: while the file has the focus, this page may not have it
+    // yet when the box takes it, and then nothing says so.)
+    const onFocus = (e: Event) => {
       if (e.target instanceof Element && e.target.closest('.titlebar .search, .search-narrow-btn')) closePreview();
     };
     // The "drop to open" cover of a .eml file.
@@ -80,12 +81,14 @@ function useCloseFirst(open: boolean): void {
     });
     watch.observe(document.body, { childList: true, subtree: true });
     document.addEventListener('focusin', onFocus);
+    document.addEventListener('pointerdown', onFocus, true);
     window.addEventListener('dragenter', onDrag, true);
     return () => {
       offUi();
       offMenu();
       watch.disconnect();
       document.removeEventListener('focusin', onFocus);
+      document.removeEventListener('pointerdown', onFocus, true);
       window.removeEventListener('dragenter', onDrag, true);
     };
   }, [open]);

@@ -6,6 +6,7 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { convert } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { isValidEmail } from '../accounts/autodiscover';
+import { APART_FORMATTERS, APART_SELECTORS } from '../../shared/wordsApart';
 import { letters, withoutPreview } from './hiddenText';
 
 // ---------- small text helpers ----------
@@ -35,11 +36,13 @@ export function htmlToPlain(html: string): string {
   return convert(html, {
     wordwrap: false,
     limits: HTML_TO_TEXT_LIMITS,
+    formatters: APART_FORMATTERS,
     selectors: [
-      { selector: 'a', options: { hideLinkHrefIfSameAsText: true, ignoreHref: false } },
       // Pictures never reach the text: not their address (a hidden tracking pixel would show as
-      // "[https://...]") and not their alt text. Headings keep the sender's capitals.
-      { selector: 'img', format: 'skip' },
+      // "[https://...]") and not their alt text.
+      ...APART_SELECTORS,
+      { selector: 'a', options: { hideLinkHrefIfSameAsText: true, ignoreHref: false } },
+      // Headings keep the sender's capitals.
       ...(['h1', 'h2', 'h3', 'h4', 'h5', 'h6'] as const).map((selector) => ({ selector, options: { uppercase: false } })),
       { selector: 'table', options: { uppercaseHeaderCells: false } },
       { selector: 'style', format: 'skip' },

@@ -20,6 +20,7 @@ import { AppException, toAppError } from '../shared/errors';
 import type { PreparedAttachment } from '../shared/internal';
 import { isSafeExternalUrl } from '../shared/safety';
 import { safeFileName } from '../shared/fileName';
+import { APART_FORMATTERS, APART_SELECTORS } from '../shared/wordsApart';
 import type { EngineHost } from './engineHost';
 import type { OAuthService } from './oauth/service';
 import type { Logger } from './logger';
@@ -107,7 +108,8 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
           ? htmlToText(body.html, {
               wordwrap: false,
               limits: { maxDepth: 500 }, // as in engine/smtp/mime.ts: no stack overflow on hostile mail
-              selectors: [{ selector: 'img', format: 'skip' }],
+              formatters: APART_FORMATTERS,
+              selectors: APART_SELECTORS,
             })
           : '');
     }

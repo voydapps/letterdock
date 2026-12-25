@@ -61,6 +61,10 @@ export class ViewHost {
     wc.on('will-navigate', (ev) => ev.preventDefault());
     wc.on('will-frame-navigate', (ev) => ev.preventDefault());
     wc.on('will-redirect', (ev) => ev.preventDefault());
+    // Two ways out that neither the content policy nor the session sees: WebRTC (the page removes it, see main.ts there),
+    // and a new empty frame, where it would be back.
+    wc.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
+    wc.on('frame-created', (_e, d) => d.frame?.parent && gone('it made a frame'));
     wc.on('enter-html-full-screen', () => gone('full screen')); // (refused by the session; this can only be a bug)
     wc.on('render-process-gone', (_e, d) => gone(d.reason));
     wc.on('did-fail-load', (_e, code, _text, _url, isMain) => isMain && gone(`load ${code}`));

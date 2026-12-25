@@ -34,6 +34,9 @@ export interface PreviewUi {
   look(l: PreviewLook): void;
 }
 
+// Not needed, and the only thing in a page that could reach the network past the content policy.
+for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete (globalThis as unknown as Record<string, unknown>)[k];
+
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const area = byId<HTMLDivElement>('document');
 const tools = byId('tools');
@@ -221,7 +224,7 @@ function on(c: PreviewCommand): void {
   switch (c.do) {
     case 'show':
       show(c).catch((e: unknown) => {
-        console.warn(e);
+        console.warn(String(e));
         say('failed');
       });
       break;

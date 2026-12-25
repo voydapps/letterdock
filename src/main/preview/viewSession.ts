@@ -10,6 +10,7 @@ import { CommandLine, readSignal, RequestMeter } from './channel';
 import type { PreviewSignal } from '../../shared/previewChannel';
 
 export const VIEW_SCHEME = 'letterdock-view';
+const DEAD_PROXY = 'http://127.0.0.1:1';
 const PARTITION = 'letterdock-view'; // no "persist:" = in memory only
 
 /** Tested with every kind of file in docs: no violation. No WebAssembly, no inline script or style, nothing from outside. */
@@ -154,8 +155,10 @@ export class ViewSession {
     ses.on('will-download', (ev) => ev.preventDefault());
     ses.webRequest.onBeforeRequest((d, answer) => answer({ cancel: !this.allowed(d) }));
     ses.protocol.handle(VIEW_SCHEME, (r) => this.serve(r));
-    // Without this Windows looks for a proxy ("wpad") on the network, although nothing here ever goes there.
-    const ready = ses.setProxy({ mode: 'direct' });
+    // Whatever no other rule sees goes to a proxy that is not there ("direct" would let it out, and without a setting
+    // Windows looks for a proxy on the network). What is left, measured: a page that is taken over completely, past the
+    // content policy, could make Windows look up a host name with "dns-prefetch". Electron has no switch for that.
+    const ready = ses.setProxy({ mode: 'fixed_servers', proxyRules: DEAD_PROXY, proxyBypassRules: '<-loopback>' });
     return (this.made = { session: ses, ready });
   }
 

@@ -145,22 +145,21 @@ const MAX_START_CHARS = 256 * 1024;
  */
 export function ownTextPart(source: Uint8Array): string | null | undefined {
   try {
-    let level: Part[] = [readPart(Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1'))];
-    for (let depth = 0; depth < MAX_LEVELS; depth++) {
-      const next: Part[] = [];
-      for (const p of level) {
-        if (p.type.startsWith('multipart/')) {
-          const inside = children(p);
-          if (inside.length === 0 || inside.length >= MAX_PARTS || inside.length + next.length > MAX_PARTS) return undefined;
-          for (const c of inside) next.push(readPart(/^\r?\n/.test(c) ? `X:\n${c}` : c)); // (a part can have no headers at all)
-        } else if (!p.attached && (p.type === 'text/plain' || !p.type.includes('/'))) {
-          const text = decode({ ...p, body: p.body.slice(0, MAX_START_CHARS) });
-          if (text.trim()) return text;
-        }
+    // In the order of the mail: the last one here is the next one to look at.
+    const todo = [{ raw: Buffer.from(source.buffer, source.byteOffset, source.byteLength).toString('latin1'), depth: 0 }];
+    for (let next = todo.pop(); next; next = todo.pop()) {
+      const { raw, depth } = next;
+      const p = readPart(depth > 0 && /^\r?\n/.test(raw) ? `X:\n${raw}` : raw); // (a part can have no headers at all)
+      if (p.type.startsWith('multipart/')) {
+        const inside = children(p);
+        if (depth >= MAX_LEVELS || inside.length === 0 || inside.length + todo.length >= MAX_PARTS) return undefined;
+        for (const c of inside.reverse()) todo.push({ raw: c, depth: depth + 1 });
+      } else if (!p.attached && (p.type === 'text/plain' || !p.type.includes('/'))) {
+        const text = decode({ ...p, body: p.body.slice(0, MAX_START_CHARS) });
+        if (text.trim()) return text;
       }
-      if (next.length === 0) return null;
-      level = next;
     }
+    return null;
   } catch {
     /* (not told) */
   }

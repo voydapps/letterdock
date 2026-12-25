@@ -124,6 +124,7 @@ describe('repair v4 of stored previews', () => {
       { name: 'the text is an attachment', source: mail(htmlPart, 'Content-Type: text/plain; name=a.txt\r\nContent-Disposition: attachment\r\n\r\nnotes'), text: caps, html, snippet: own, want: fromHtml },
       { name: 'the text part has no text', source: mail('Content-Type: text/plain\r\n\r\n \r\n', htmlPart), text: caps, html, snippet: own, want: fromHtml },
       { name: 'the text part is the footer of a list, after the text that the parser made', source: mail(htmlPart, 'Content-Type: text/plain\r\n\r\nTo leave the list, write to us.'), text: `${caps}\nTo leave the list, write to us.`, html, snippet: own, want: fromHtml },
+      { name: 'a text part one level down, and a footer after it', source: `Content-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\n${inner('Content-Type: text/plain').replaceAll('boundary="b"', 'boundary="d"').replaceAll('--b', '--d')}\r\n--b\r\nContent-Type: text/plain\r\n\r\nTo leave the list, write to us.\r\n--b--`, text: `${caps}\nTo leave the list, write to us.`, html, snippet: `${own} To leave the list, write to us.`, want: `${own} To leave the list, write to us.` },
       { name: 'nothing to read in the HTML', source: mail('Content-Type: text/html\r\n\r\n<img src=x>'), text: '[x]', html: '<img src="x">', snippet: 'Hello Ann', want: 'Hello Ann' },
       { name: 'the same, without a source', source: null, text: null, html: '<img src="x">', snippet: 'Hello Ann', want: 'Hello Ann' },
     ];

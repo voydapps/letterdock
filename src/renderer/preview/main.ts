@@ -22,7 +22,10 @@ export interface Preview {
 
 /** What the controls must provide. Everything is called at most once per change. */
 export interface PreviewUi {
-  opening(): void;
+  /** The first page is being made. Without `kind`: the same file again (after a password). */
+  opening(kind?: 'pdf' | 'picture'): void;
+  /** The file cannot be shown (main takes this page away). */
+  failed(): void;
   /** `again`: the last one was wrong. */
   password(again: boolean): void;
   /** The file is on screen: show the tool row. */
@@ -84,7 +87,7 @@ async function show(c: Extract<PreviewCommand, { do: 'show' }>): Promise<void> {
   name = c.name;
   document.title = c.name;
   look(c.look);
-  ui.opening();
+  ui.opening(c.kind);
   const data = new Uint8Array(await (await fetch(c.file)).arrayBuffer());
   if (data.byteLength !== c.size) throw new Error('the file is not complete');
   const got =
@@ -216,7 +219,9 @@ const reachable = () => [...document.querySelectorAll<HTMLElement>('button, inpu
 function focusAt(at: 'document' | 'tools' | 'start' | 'end'): void {
   const all = reachable();
   const target = at === 'start' ? all[0] : at === 'end' ? all.at(-1) : at === 'tools' ? all.find((e) => tools.contains(e)) : answer ? all.find(inText) : area;
-  (target ?? area).focus();
+  // Main or the bar of the app sends the focus only for a key (Tab, F6) that this page never saw: the ring shows.
+  document.documentElement.dataset['kb'] = '1';
+  (target ?? area).focus({ focusVisible: true } as FocusOptions);
 }
 
 // ---------- what main says ----------
@@ -226,6 +231,7 @@ function on(c: PreviewCommand): void {
     case 'show':
       show(c).catch((e: unknown) => {
         console.warn(String(e));
+        ui.failed();
         say('failed');
       });
       break;

@@ -333,6 +333,17 @@ svg.i {
     transform: rotate(360deg);
   }
 }
+.long-wait {
+  max-width: 420px;
+  padding: 0 16px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  visibility: hidden;
+}
+.long-wait.now {
+  visibility: visible;
+}
 .password {
   width: min(340px, 100%);
   padding: 24px;
@@ -478,6 +489,10 @@ svg.i {
 @media (prefers-reduced-motion: reduce) {
   .spin {
     animation: none;
+  }
+  /* The moving picture of PDF.js on a page that is being drawn. (:root: pdf_viewer.css comes after this file) */
+  :root .pdfViewer .page.loadingIcon::after {
+    display: none;
   }
 }
 @media (forced-colors: active) {

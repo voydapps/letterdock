@@ -58,6 +58,24 @@ jobs:
         shell: pwsh
         run: ./scripts/test-installer.ps1 -ReleaseDir release
 
+      # Installs the newest PUBLISHED version, lets it find, download and install this build from a local
+      # feed, and checks that it starts again with its data. Skipped (with a notice) when this build is not
+      # newer than the published one; on a tag that is an error.
+      - name: Update test (published version updates itself to this build)
+        id: update-test
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./scripts/test-update.ps1 -ReleaseDir release
+
+      - name: Keep the logs of a failed update test
+        if: failure() && steps.update-test.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-test-logs
+          path: ${{ runner.temp }}/update-test-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
       # Code signing (later): SignPath Foundation, free for open-source projects.
       # Upload the unsigned installer to SignPath, wait for the signed one, then replace it
       # in release/ BEFORE the upload steps below. Rebuild latest.yml hashes after signing.

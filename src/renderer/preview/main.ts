@@ -204,18 +204,19 @@ addEventListener('focusin', (e) => say('typing', inText(e.target) ? '1' : '0'));
 const start = byId('edge-start');
 const end = byId('edge-end');
 /** Tab went past the last or before the first thing: the focus belongs to the bar of the app now. */
-let coming = false;
-start.addEventListener('focus', () => coming || say('leave', 'start'));
-end.addEventListener('focus', () => coming || say('leave', 'end'));
+for (const [edge, at] of [[start, 'start'], [end, 'end']] as const) {
+  edge.addEventListener('focus', () => {
+    edge.blur(); // (it would get the focus again when the page gets it back, and send it away at once)
+    say('leave', at);
+  });
+}
 
 const reachable = () => [...document.querySelectorAll<HTMLElement>('button, input, a[href], [tabindex="0"]')].filter((e) => !e.classList.contains('edge') && !e.matches(':disabled') && e.checkVisibility());
 
 function focusAt(at: 'document' | 'tools' | 'start' | 'end'): void {
   const all = reachable();
   const target = at === 'start' ? all[0] : at === 'end' ? all.at(-1) : at === 'tools' ? all.find((e) => tools.contains(e)) : answer ? all.find(inText) : area;
-  coming = true;
   (target ?? area).focus();
-  coming = false;
 }
 
 // ---------- what main says ----------

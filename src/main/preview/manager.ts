@@ -106,6 +106,7 @@ class WindowPreview {
   private index = 0;
   private messageId: number | null = null;
   private accountId: string | null = null;
+  private folderId: number | null = null;
   private closed = false;
   private insets: Insets | null = null;
   private strip = 0;
@@ -154,8 +155,8 @@ class WindowPreview {
       progress: null,
       problem: null,
       mailGone: false,
-      canPrevious: this.index > 0,
-      canNext: this.index < this.files.length - 1,
+      canPrevious: false, // (`set` knows)
+      canNext: false,
       canUse: false,
     };
   }
@@ -163,7 +164,8 @@ class WindowPreview {
   private set(change: Partial<PreviewState>): void {
     if (this.closed) return;
     const s = { ...this.state, ...change };
-    if (s.mailGone) s.canPrevious = s.canNext = false;
+    s.canPrevious = !s.mailGone && this.index > 0;
+    s.canNext = !s.mailGone && this.index < this.files.length - 1;
     s.canUse = !!this.cur?.held || (s.phase === 'problem' && USABLE.has(s.problem!.code));
     this.state = s;
     this.tell({ type: 'preview:state', state: s });
@@ -187,6 +189,7 @@ class WindowPreview {
     if (this.closed) return this.state;
     this.messageId = list.messageId;
     this.accountId = list.accountId;
+    this.folderId = list.folderId;
     this.files = list.files.flatMap((f) => {
       const kind = previewKind(f.filename);
       return kind ? [{ id: f.id, filename: f.filename!, size: f.size, kind }] : [];
@@ -203,7 +206,7 @@ class WindowPreview {
   private load(): void {
     this.endFile();
     const f = this.files[this.index]!;
-    this.state = this.freshState(f);
+    this.state = { ...this.freshState(f), mailGone: this.state.mailGone };
     const cur = this.begin();
     this.set({});
     if (f.size > PREVIEW_MAX_BYTES) return this.problem('tooLarge', { bytes: f.size }); // nothing was downloaded
@@ -543,15 +546,25 @@ class WindowPreview {
     this.cur?.view?.send({ do: 'look', look });
   }
 
+  private mailGone(gone: boolean): void {
+    if (this.closed || this.state.mailGone === gone) return;
+    // The file is not here yet: it will not come any more.
+    if (gone && !this.cur?.held && this.state.phase === 'downloading') this.problem('gone');
+    this.set({ mailGone: gone });
+  }
+
   engineEvent(e: AppEvent): void {
     if (e.type === 'engine:restarted') return this.close('engine'); // it holds nothing any more, and may have other numbers
     if (e.type === 'messages:changed') {
-      if (this.messageId === null || this.state.mailGone || !e.removed.includes(this.messageId)) return;
-      if (this.cur?.held) this.set({ mailGone: true });
-      else if (this.state.phase === 'downloading') {
-        this.problem('gone');
-        this.set({ mailGone: true });
-      } else this.set({ mailGone: true });
+      const id = this.messageId;
+      if (id === null) return;
+      if (e.removed.includes(id)) this.mailGone(true);
+      // Moved on this PC: the mail keeps its number and is in another folder. (An undo brings it back.)
+      else if (e.updated.includes(id) || e.added.includes(id))
+        void listFiles(this.d.engine, this.source).then(
+          (l) => this.messageId === id && this.mailGone(l.folderId !== this.folderId),
+          (err) => this.messageId === id && toAppError(err).code === 'NOT_FOUND' && this.mailGone(true),
+        );
     } else if (e.type === 'accounts:changed') {
       if (this.accountId === null) return;
       void listFiles(this.d.engine, this.source).catch((err) => {

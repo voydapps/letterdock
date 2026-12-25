@@ -309,7 +309,7 @@ export class EmlService {
   previewList(token: string, attachmentId: number): PreviewList {
     const files = this.require(token).attachments.filter((a) => !a.info.inline);
     if (!files.some((a) => a.info.id === attachmentId)) throw new AppException('NOT_FOUND', 'The attachment is no longer in the message.');
-    return { messageId: null, accountId: null, files: files.map((a) => ({ id: a.info.id, filename: a.info.filename, size: a.info.size })) };
+    return { messageId: null, accountId: null, folderId: null, files: files.map((a) => ({ id: a.info.id, filename: a.info.filename, size: a.info.size })) };
   }
 
   attachments(token: string): { filename: string; contentType: string; data: Uint8Array }[] {

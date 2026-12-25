@@ -124,6 +124,8 @@ export interface PreviewList {
   /** Null for a message from a .eml file. */
   messageId: number | null;
   accountId: string | null;
+  /** The mail is in it now. */
+  folderId: number | null;
   files: { id: number; filename: string | null; size: number }[];
 }
 

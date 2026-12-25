@@ -728,7 +728,7 @@ export class MessageService {
     const row = att && this.ctx.messages.row(att.message_pk);
     if (!att || !row) throw new AppException('NOT_FOUND', 'Attachment not found.');
     const files = this.ctx.messages.attachments(row.id).filter((a) => !a.inline);
-    return { messageId: row.id, accountId: row.account_id, files: files.map((a) => ({ id: a.id, filename: a.filename, size: a.size })) };
+    return { messageId: row.id, accountId: row.account_id, folderId: row.folder_id, files: files.map((a) => ({ id: a.id, filename: a.filename, size: a.size })) };
   }
 
   /** Like `prepareAttachment` with a hold, but `previewProgress` tells how far it is and `cancelPreview` ends it. */

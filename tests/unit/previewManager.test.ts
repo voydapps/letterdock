@@ -34,6 +34,7 @@ interface FakeView {
 let content: Record<number, Uint8Array>;
 /** What the engine does for an attachment: undefined = gives it at once. */
 let engineDoes: ((id: number) => Promise<never>) | undefined;
+let folderId: number;
 let progress: { received: number; total: number | null } | null;
 let listFails: unknown;
 let answersPing: boolean;
@@ -55,6 +56,7 @@ beforeEach(() => {
   content = { 1: PDF, 3: png(100, 80) };
   engineDoes = undefined;
   progress = null;
+  folderId = 70;
   listFails = undefined;
   answersPing = true;
   [views, events, order, released, given] = [[], [], [], [], []];
@@ -85,7 +87,7 @@ beforeEach(() => {
   deps = {
     engine: {
       request: ((channel: string, p: { attachmentId: number; hold: string; token?: string }) => {
-        if (channel === 'preview.list') return listFails ? Promise.reject(listFails as Error) : Promise.resolve({ messageId: p.token ? null : 50, accountId: p.token ? null : 'acc', files: FILES });
+        if (channel === 'preview.list') return listFails ? Promise.reject(listFails as Error) : Promise.resolve({ messageId: p.token ? null : 50, accountId: p.token ? null : 'acc', folderId: p.token ? null : folderId, files: FILES });
         if (channel === 'preview.progress') return Promise.resolve(progress);
         if (channel === 'preview.cancel') return released.push(p.hold), order.push('released'), Promise.resolve();
         const data = content[p.attachmentId]!;
@@ -461,9 +463,9 @@ describe('the other files, and what happens to the mail', () => {
   });
   it('the mail is moved while its file is open: the file stays, Save as works, no other files', async () => {
     const v = await show();
-    m.engineEvent({ type: 'messages:changed', removed: [49] } as never);
+    m.engineEvent({ type: 'messages:changed', updated: [], added: [], removed: [49] } as never);
     expect(state()!.mailGone).toBe(false);
-    m.engineEvent({ type: 'messages:changed', removed: [50] } as never);
+    m.engineEvent({ type: 'messages:changed', updated: [], added: [], removed: [50] } as never);
     expect(state()).toMatchObject({ phase: 'shown', mailGone: true, canNext: false, canPrevious: false, canUse: true });
     expect(v.destroyed).toBe(0);
     await m.of(win)!.use('save');
@@ -471,10 +473,22 @@ describe('the other files, and what happens to the mail', () => {
     v.on.key(k('ArrowRight', { control: true }));
     expect(state()!.attachmentId).toBe(1);
   });
+  it('moved on this PC (the mail keeps its number): the same; an undo brings it back; read or flagged is nothing', async () => {
+    await show();
+    const changed = async (o: object) => (m.engineEvent({ type: 'messages:changed', folderIds: [], added: [], updated: [], removed: [], ...o }), settle());
+    await changed({ updated: [50] });
+    expect(state()!.mailGone).toBe(false);
+    folderId = 71;
+    await changed({ updated: [50] });
+    expect(state()).toMatchObject({ mailGone: true, canNext: false });
+    folderId = 70;
+    await changed({ added: [50] });
+    expect(state()).toMatchObject({ mailGone: false, canNext: true });
+  });
   it('the mail is moved before the file came: gone', async () => {
     engineDoes = () => new Promise<never>(() => undefined);
     await show();
-    m.engineEvent({ type: 'messages:changed', removed: [50] } as never);
+    m.engineEvent({ type: 'messages:changed', updated: [], added: [], removed: [50] } as never);
     expect(state()).toMatchObject({ phase: 'problem', problem: { code: 'gone' } });
     await settle();
     expect(released).toEqual(given);
@@ -522,7 +536,7 @@ describe('a message from an .eml file', () => {
     const file = vi.mocked(deps.saveFile).mock.calls[0]![1];
     expect(file.path).toBeUndefined();
     expect(file.data).toEqual(PDF);
-    m.engineEvent({ type: 'messages:changed', removed: [50] } as never);
+    m.engineEvent({ type: 'messages:changed', updated: [], added: [], removed: [50] } as never);
     expect(state()!.mailGone).toBe(false);
     m.close(win);
     expect(() => file.data).toThrow();

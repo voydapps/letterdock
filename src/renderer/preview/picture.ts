@@ -41,6 +41,7 @@ async function moving(o: PictureOptions): Promise<Drawn | null> {
   let first: VideoFrame;
   try {
     await decoder.completed;
+    await decoder.tracks.ready; // (without it there is no track yet, and nothing would be seen to move)
     const track = decoder.tracks.selectedTrack;
     if (!track || track.frameCount < 2) {
       decoder.close();

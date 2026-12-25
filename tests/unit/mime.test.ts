@@ -162,6 +162,14 @@ describe('mailto', () => {
     expect(m.subject).toBe('Hi you');
     expect(m.body).toBe('Line1\nLine2');
   });
+  it('a plus sign belongs to an address; in a subject or text it is a space, as many websites write it', () => {
+    const m = parseMailto('mailto:jane+news@x.com,a%2Bb@x.com?cc=c+d@x.com&to=e+f@x.com&bcc=g+h@x.com&subject=Hi+there&body=1%2B1+is+2');
+    expect([m.to, m.cc, m.bcc].map((l) => l.map((a) => a.address))).toEqual([['jane+news@x.com', 'a+b@x.com', 'e+f@x.com'], ['c+d@x.com'], ['g+h@x.com']]);
+    expect([m.subject, m.body]).toEqual(['Hi there', '1+1 is 2']);
+    for (const address of ['jane+news@x.com', "o'neil&co@x.com", 'a%41b@x.com', 'who?@x.com']) {
+      expect(parseMailto(`mailto:${encodeURIComponent(address)}`).to).toEqual([{ address }]); // (as ContactPopover writes it)
+    }
+  });
   it('ignores bad input', () => {
     expect(parseMailto('https://x.com')).toEqual({ to: [], cc: [], bcc: [], subject: '', body: '' });
     expect(parseMailto('mailto:not-an-address').to).toEqual([]);

@@ -30,7 +30,10 @@ export function eachOnce(list: Address[]): Address[] {
   return list.filter(({ address }) => !seen.has(address.toLowerCase()) && seen.add(address.toLowerCase()));
 }
 
-/** Parse a mailto: URL (RFC 6068). Anything unparseable gives empty fields. */
+/**
+ * Parse a mailto: URL (RFC 6068). Anything unparseable gives empty fields. A plus sign in an address is a plus sign
+ * (jane+news@x.com). In a subject or text many websites write a space that way, so there it is a space.
+ */
 export function parseMailto(url: string): MailtoFields {
   const empty: MailtoFields = { to: [], cc: [], bcc: [], subject: '', body: '' };
   if (!/^mailto:/i.test(url)) return empty;
@@ -38,7 +41,7 @@ export function parseMailto(url: string): MailtoFields {
   const q = rest.indexOf('?');
   const dec = (s: string) => {
     try {
-      return decodeURIComponent(s.replace(/\+/g, ' '));
+      return decodeURIComponent(s);
     } catch {
       return s;
     }
@@ -49,7 +52,8 @@ export function parseMailto(url: string): MailtoFields {
       const eq = pair.indexOf('=');
       if (eq < 0) continue;
       const k = pair.slice(0, eq).toLowerCase();
-      const v = dec(pair.slice(eq + 1));
+      const raw = pair.slice(eq + 1);
+      const v = dec(k === 'subject' || k === 'body' ? raw.replace(/\+/g, ' ') : raw);
       if (k === 'to') out.to.push(...parseAddressList(v));
       else if (k === 'cc') out.cc.push(...parseAddressList(v));
       else if (k === 'bcc') out.bcc.push(...parseAddressList(v));

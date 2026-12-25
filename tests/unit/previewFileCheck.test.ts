@@ -38,7 +38,7 @@ describe('by content', () => {
   it('reads the size of a picture from its header only', async () => {
     expect(await checkFile(reader(png(30_000, 20_000)))).toEqual({ kind: 'picture', mime: 'image/png', pixels: { width: 30_000, height: 20_000 } });
     expect((await checkFile(reader(png(4_000_000_000, 2))))?.pixels?.width).toBe(4_000_000_000);
-    expect((await checkFile(reader(bytes('GIF89a', [0x40, 0x06, 0xb0, 0x04, 0]))))?.pixels).toEqual({ width: 1600, height: 1200 });
+    expect((await checkFile(reader(bytes('GIF89a', [0x40, 0x06, 0xb0, 0x04, 0, 0, 0]))))?.pixels).toEqual({ width: 1600, height: 1200 });
     expect((await checkFile(reader(jpg(8160, 6120, 60_000))))?.pixels).toEqual({ width: 8160, height: 6120 }); // behind 60 KB of camera data
     const vp8x = bytes('RIFF', be(0), 'WEBPVP8X', be(0), [0, 0, 0, 0], [0x0f, 0x27, 0], [0x87, 0x13, 0]);
     expect((await checkFile(reader(vp8x)))?.pixels).toEqual({ width: 10_000, height: 5000 });
@@ -47,6 +47,29 @@ describe('by content', () => {
     const vp8 = bytes('RIFF', be(0), 'WEBPVP8 ', be(0), [0, 0, 0, 0x9d, 1, 0x2a, 0x40, 0x06, 0xb0, 0x04]);
     expect((await checkFile(reader(vp8)))?.pixels).toEqual({ width: 1600, height: 1200 });
     expect(await checkFile(reader(bytes('%PDF-2.0')))).toEqual({ kind: 'pdf', mime: 'application/pdf' });
+  });
+  it('a GIF counts by its largest frame: the size at its start can be a lie', async () => {
+    const le = (n: number) => [n & 255, n >> 8];
+    const frame = (x: number, y: number, w: number, h: number, local = false) => [0x21, 0xf9, 4, 0, 0, 0, 0, 0, 0x2c, ...le(x), ...le(y), ...le(w), ...le(h), local ? 0x80 : 0, ...(local ? new Array<number>(6).fill(0x2c) : []), 8, 3, 0x2c, 0x2c, 0x3b, 1, 0x2c, 0];
+    const gif = (...frames: number[][]) => bytes('GIF89a', le(10), le(20), [0x80, 0, 0], new Array<number>(6).fill(0x2c), ...frames, [0x3b]);
+    const size = async (b: Uint8Array) => (await checkFile(reader(b)))?.pixels;
+    expect(await size(gif(frame(0, 0, 10, 20)))).toEqual({ width: 10, height: 20 });
+    expect(await size(gif(frame(0, 0, 12_000, 9000)))).toEqual({ width: 12_000, height: 9000 });
+    expect(await size(gif(frame(60_000, 5, 5000, 10)))).toEqual({ width: 65_000, height: 20 });
+    expect(await size(gif(frame(0, 0, 10, 20), frame(0, 0, 5, 5, true), frame(1, 2, 300, 400)))).toEqual({ width: 301, height: 402 }); // a later one, behind another palette
+    expect(await size(gif(frame(0, 0, 100, 20)).subarray(0, 40))).toEqual({ width: 100, height: 20 }); // cut off: what is there counts
+    // Behind more than one piece that is read, and with a sign that means nothing in it.
+    const long = Array.from({ length: 3000 }, () => [255, ...new Array<number>(255).fill(0x2c)]).flat();
+    expect(await size(gif([0x21, 0xfe, ...long, 0], frame(0, 0, 700, 800)))).toEqual({ width: 700, height: 800 });
+    let reads = 0;
+    const b = gif();
+    await checkFile((at, n) => (reads++, Promise.resolve(at < 19 ? b.subarray(at, at + n) : new Uint8Array(n))));
+    expect(reads).toBeLessThan(5); // no end in sight: it stops at the first thing that is no part of a GIF
+    const tiny = new Uint8Array(20_000_000).fill(1);
+    tiny.set(bytes('GIF89a', le(10), le(20), [0, 0, 0, 0x21, 0xfe]));
+    const start = performance.now();
+    expect(await size(tiny)).toEqual({ width: 10, height: 20 });
+    expect(performance.now() - start).toBeLessThan(2000);
   });
   it('a picture that does not say its size is not shown, and a bad one never makes it loop', async () => {
     expect(await checkFile(reader(png(0, 5)))).toBeNull();

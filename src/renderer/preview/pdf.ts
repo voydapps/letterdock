@@ -1,7 +1,7 @@
 // Shows a PDF with PDF.js. What keeps a hostile file harmless is mostly outside (sandbox, session without network,
 // CSP: see src/main/preview), but this file must keep these choices:
 //  - no scripts of the PDF (there is no scripting part in this build at all), no XFA forms, form fields only as pictures,
-//    no editor, no download manager, WebAssembly off;
+//    no editor, no download manager;
 //  - a click on a link never goes anywhere by itself: main asks the user (`onLink`).
 import * as pdfjs from 'pdfjs-dist';
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url';
@@ -16,6 +16,12 @@ import { nextStep, scrollArea, type Fit, type Shown, type Tell } from './shown';
  * a page with one of 100 megapixels makes the app take 2.5 to 3.2 GB for some seconds. A4 at 600 dpi has 35.)
  */
 const MAX_IMAGE_PIXELS = PREVIEW_MAX_PIXELS;
+/**
+ * A picture with more bytes than this (33 megapixels) is made smaller by PDF.js before it is kept. A3 at 400 dpi is just
+ * below it and stays sharp at 400 %; A4 at 600 dpi keeps 260 dpi. (Measured: with half of this limit the fine lines of
+ * the A3 scan are gone; with a little more, a JPEG 2000 of 600 dpi does not fit into the memory limit of the page.)
+ */
+const MAX_IMAGE_BYTES = 2 ** 27;
 /** One page on the screen (64 MB). Above that PDF.js draws the visible part sharp and the rest softer. */
 const MAX_CANVAS_PIXELS = 2 ** 24;
 const AUTO_MAX = 1.25;
@@ -43,7 +49,8 @@ export async function showPdf(o: PdfOptions): Promise<{ shown: Shown; painted: P
     cMapPacked: true,
     standardFontDataUrl: `${here}standard_fonts/`,
     wasmUrl: `${here}wasm/`,
-    useWasm: false,
+    useWasm: true, // (the picture decoders; PDF.js also uses it for the colour formulas of a file)
+    canvasMaxAreaInBytes: MAX_IMAGE_BYTES,
     enableXfa: false,
     disableAutoFetch: true,
     maxImageSize: MAX_IMAGE_PIXELS,

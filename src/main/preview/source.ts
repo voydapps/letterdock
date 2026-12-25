@@ -51,8 +51,13 @@ export function shared(free: () => void): Pick<HeldFile, 'release' | 'keep'> {
 
 const PROGRESS_MS = 250;
 
-export function listFiles(engine: EngineCalls, s: PreviewSource): Promise<PreviewList> {
-  return engine.request<PreviewList>('preview.list', { attachmentId: s.attachmentId, ...(s.token === undefined ? {} : { token: s.token }) });
+/** `messageId`: of a mail in the mailbox, once it is known. */
+export function listFiles(engine: EngineCalls, s: PreviewSource, messageId: number | null = null): Promise<PreviewList> {
+  return engine.request<PreviewList>('preview.list', {
+    attachmentId: s.attachmentId,
+    ...(s.token === undefined ? {} : { token: s.token }),
+    ...(messageId === null ? {} : { messageId }),
+  });
 }
 
 export async function getFile(

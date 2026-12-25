@@ -1,7 +1,7 @@
 // Everything the preview decides, without Electron: a fake window, a fake view, a fake engine (DESIGN-SPEC 3.17).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreviewManager, SLOW_AFTER_MS, type HostWindow, type PreviewDeps, type ViewEvents } from '../../src/main/preview/manager';
-import { FIRST_PAGE_MS, SILENT_MS, VIEW_LIMIT_MB } from '../../src/main/preview/watchdog';
+import { FIRST_PAGE_MS, HELPERS_LIMIT_MB, SILENT_MS, VIEW_LIMIT_MB } from '../../src/main/preview/watchdog';
 import { AppException, DISK_FULL_TEXT } from '../../src/shared/errors';
 import type { AppEvent, PreviewState } from '../../src/shared/ipc';
 import type { PreviewCommand, PreviewSignal } from '../../src/shared/previewChannel';
@@ -35,6 +35,8 @@ let content: Record<number, Uint8Array>;
 /** What the engine does for an attachment: undefined = gives it at once. */
 let engineDoes: ((id: number) => Promise<never>) | undefined;
 let folderId: number;
+/** The mail was stored again: its files have numbers that are this much higher. */
+let moved: number;
 let progress: { received: number; total: number | null } | null;
 let listFails: unknown;
 let answersPing: boolean;
@@ -46,6 +48,7 @@ let given: string[];
 let gone: () => void;
 let unwatched: number;
 let viewMb: number;
+let helpersMb: number;
 let online: boolean;
 let known: boolean;
 let deps: PreviewDeps;
@@ -58,11 +61,13 @@ beforeEach(() => {
   engineDoes = undefined;
   progress = null;
   folderId = 70;
+  moved = 0;
   listFails = undefined;
   answersPing = true;
   [views, events, order, released, given] = [[], [], [], [], []];
   unwatched = 0;
   viewMb = 100;
+  helpersMb = 0;
   online = known = true;
   win = {
     id: 9,
@@ -88,14 +93,17 @@ beforeEach(() => {
   };
   deps = {
     engine: {
-      request: ((channel: string, p: { attachmentId: number; hold: string; token?: string }) => {
-        if (channel === 'preview.list') return listFails ? Promise.reject(listFails as Error) : Promise.resolve({ messageId: p.token ? null : 50, accountId: p.token ? null : 'acc', folderId: p.token ? null : folderId, files: FILES });
+      request: ((channel: string, p: { attachmentId: number; messageId?: number; hold: string; token?: string }) => {
+        if (channel === 'preview.list' && !p.token && p.messageId === undefined && !FILES.some((f) => f.id + moved === p.attachmentId)) return Promise.reject(new AppException('NOT_FOUND', 'x'));
+        if (channel === 'preview.list') return listFails ? Promise.reject(listFails as Error) : Promise.resolve({ messageId: p.token ? null : 50, accountId: p.token ? null : 'acc', folderId: p.token ? null : folderId, files: FILES.map((f) => ({ ...f, id: f.id + moved })) });
         if (channel === 'preview.progress') return Promise.resolve(progress);
         if (channel === 'preview.cancel') return released.push(p.hold), order.push('released'), Promise.resolve();
-        const data = content[p.attachmentId]!;
+        const id = p.attachmentId - moved;
+        const data = content[id];
+        if (!data) return Promise.reject(new AppException('NOT_FOUND', 'x'));
         if (channel === 'eml.attachment') return Promise.resolve({ filename: 'budget.pdf', data });
         given.push(p.hold);
-        return engineDoes?.(p.attachmentId) ?? Promise.resolve({ path: `C:\\cache\\${p.attachmentId}`, filename: FILES.find((f) => f.id === p.attachmentId)!.filename, size: data.length, contentType: '' });
+        return engineDoes?.(id) ?? Promise.resolve({ path: `C:\\cache\\${id}`, filename: FILES.find((f) => f.id === id)!.filename, size: data.length, contentType: '' });
       }) as PreviewDeps['engine']['request'],
     },
     createView: (_w, o, on) => {
@@ -110,7 +118,7 @@ beforeEach(() => {
         setBounds: (b) => v.bounds.push(b),
         setBackground: () => undefined,
         focus: () => v.focused++,
-        memory: () => ({ viewMb, graphicsMb: 10 }),
+        memory: () => ({ viewMb, graphicsMb: 10, helpersMb }),
         destroy: () => (v.destroyed++, order.push('view gone')),
       };
     },
@@ -314,7 +322,7 @@ describe('every way out: the view first and at once, then the file, one time eac
     await settle();
     expect([v.destroyed, released, state()]).toEqual([1, given, null]);
   });
-  it('no first page after 15 s: stopped, and "Try again" works', async () => {
+  it('no first page after 45 s: stopped, and "Try again" works', async () => {
     await m.open(win, { attachmentId: 1 });
     await settle();
     await vi.advanceTimersByTimeAsync(FIRST_PAGE_MS + 500);
@@ -324,9 +332,10 @@ describe('every way out: the view first and at once, then the file, one time eac
     await settle();
     expect(views.length).toBe(2);
   });
-  it('too much memory: stopped at once, "cannot be shown"', async () => {
+  it.each(['in the page', 'in main'])('too much memory %s: stopped at once, "cannot be shown"', async (where) => {
     const v = await show();
-    viewMb = VIEW_LIMIT_MB + 1;
+    if (where === 'in main') helpersMb = HELPERS_LIMIT_MB + 1;
+    else viewMb = VIEW_LIMIT_MB + 1;
     await vi.advanceTimersByTimeAsync(500);
     expect(v.destroyed).toBe(1);
     expect(state()).toMatchObject({ phase: 'problem', problem: { code: 'cannotShow' }, canUse: true });
@@ -472,6 +481,20 @@ describe('the other files, and what happens to the mail', () => {
     expect(state()!.attachmentId).toBe(4);
     m.key(win, k('ArrowLeft', { control: true, isAutoRepeat: true }));
     expect(state()!.attachmentId).toBe(4);
+  });
+  it('the mail is stored again while its file is open: it is not gone, and the other files are found', async () => {
+    const v = await show();
+    moved = 100;
+    m.engineEvent({ type: 'messages:changed', folderIds: [70], added: [], updated: [50], removed: [] } as never);
+    await settle();
+    expect(state()).toMatchObject({ phase: 'shown', mailGone: false, attachmentId: 101, canNext: true });
+    m.engineEvent({ type: 'accounts:changed' } as never);
+    await settle();
+    expect(state()).toMatchObject({ phase: 'shown' });
+    moved = 200; // (and nobody said so)
+    v.on.key(k('ArrowRight', { control: true }));
+    await settle();
+    expect(state()).toMatchObject({ phase: 'opening', attachmentId: 203, position: 2 });
   });
   it('the mail is moved while its file is open: the file stays, Save as works, no other files', async () => {
     const v = await show();

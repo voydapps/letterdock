@@ -1,12 +1,12 @@
 // The watchdog of the preview (DESIGN-SPEC 3.17.6), with a fake clock.
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { FIRST_PAGE_MS, GRAPHICS_LIMIT_MB, PreviewWatchdog, SILENT_MS, VIEW_LIMIT_MB, type Memory } from '../../src/main/preview/watchdog';
+import { FIRST_PAGE_MS, GRAPHICS_LIMIT_MB, HELPERS_LIMIT_MB, PreviewWatchdog, SILENT_MS, VIEW_LIMIT_MB, type Memory } from '../../src/main/preview/watchdog';
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 function make(o: { answers?: boolean } = {}) {
-  const s = { answers: o.answers ?? true, memory: { viewMb: 100, graphicsMb: 50 } as Memory | null, asleep: false, pings: [] as number[] };
+  const s = { answers: o.answers ?? true, memory: { viewMb: 100, graphicsMb: 50, helpersMb: 0 } as Memory | null, asleep: false, pings: [] as number[] };
   const onStop = vi.fn();
   const dog: PreviewWatchdog = new PreviewWatchdog({
     ping: (n) => {
@@ -21,7 +21,7 @@ function make(o: { answers?: boolean } = {}) {
   return { s, dog, onStop, reason: () => onStop.mock.calls[0]?.[0] as string | undefined };
 }
 
-it('no first page for 15 s: stopped, once', () => {
+it('no first page for 45 s: stopped, once, although the page answers', () => {
   const t = make();
   vi.advanceTimersByTime(FIRST_PAGE_MS - 300);
   expect(t.onStop).not.toHaveBeenCalled();
@@ -40,12 +40,12 @@ it('after the first page it may take as long as it likes, as long as it answers'
 });
 it('waiting for a password does not count, but the page still has to answer; then the time starts again', () => {
   const t = make();
-  vi.advanceTimersByTime(14_000);
+  vi.advanceTimersByTime(FIRST_PAGE_MS - 1000);
   t.dog.waitsForPassword(true);
   vi.advanceTimersByTime(600_000);
   expect(t.onStop).not.toHaveBeenCalled();
   t.dog.waitsForPassword(false);
-  vi.advanceTimersByTime(14_000);
+  vi.advanceTimersByTime(FIRST_PAGE_MS - 1000);
   expect(t.onStop).not.toHaveBeenCalled();
   vi.advanceTimersByTime(1500);
   expect(t.reason()).toBe('noFirstPage');
@@ -72,11 +72,11 @@ it('a slow page that answers late is not silent', () => {
   }
   expect(t.onStop).not.toHaveBeenCalled();
 });
-it('too much memory, in the page or in the graphics process: stopped within half a second', () => {
-  for (const m of [{ viewMb: VIEW_LIMIT_MB + 1, graphicsMb: 0 }, { viewMb: 1, graphicsMb: GRAPHICS_LIMIT_MB + 1 }]) {
+it('too much memory, in the page, in the graphics process or in main: stopped within half a second', () => {
+  for (const m of [{ viewMb: VIEW_LIMIT_MB + 1, graphicsMb: 0, helpersMb: 0 }, { viewMb: 1, graphicsMb: GRAPHICS_LIMIT_MB + 1, helpersMb: 0 }, { viewMb: 1, graphicsMb: 0, helpersMb: HELPERS_LIMIT_MB + 1 }]) {
     const t = make();
     t.dog.firstPage();
-    t.s.memory = { viewMb: VIEW_LIMIT_MB, graphicsMb: GRAPHICS_LIMIT_MB };
+    t.s.memory = { viewMb: VIEW_LIMIT_MB, graphicsMb: GRAPHICS_LIMIT_MB, helpersMb: HELPERS_LIMIT_MB };
     vi.advanceTimersByTime(5000);
     expect(t.onStop).not.toHaveBeenCalled();
     t.s.memory = m;

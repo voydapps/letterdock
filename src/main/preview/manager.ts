@@ -8,6 +8,7 @@
 //  - After every `await` the file may be another one, or the preview may be closed: `now()` tells.
 import { AppException, toAppError } from '../../shared/errors';
 import { displayFileName } from '../../shared/fileName';
+import type { PreviewList } from '../../shared/internal';
 import type { AppEvent, PreviewProblem, PreviewProblemCode, PreviewState } from '../../shared/ipc';
 import type { PreviewCommand, PreviewLook, PreviewSignal } from '../../shared/previewChannel';
 import { PREVIEW_MAX_BYTES, PREVIEW_MAX_PIXELS, previewKind, type PreviewKind } from '../../shared/previewTypes';
@@ -96,6 +97,12 @@ interface Current {
   slow: ReturnType<typeof setTimeout> | null;
   passwords: number;
 }
+
+const withPreview = (list: PreviewList): Listed[] =>
+  list.files.flatMap((f) => {
+    const kind = previewKind(f.filename);
+    return kind ? [{ id: f.id, filename: f.filename!, size: f.size, kind }] : [];
+  });
 
 let ids = 0;
 
@@ -190,10 +197,7 @@ class WindowPreview {
     this.messageId = list.messageId;
     this.accountId = list.accountId;
     this.folderId = list.folderId;
-    this.files = list.files.flatMap((f) => {
-      const kind = previewKind(f.filename);
-      return kind ? [{ id: f.id, filename: f.filename!, size: f.size, kind }] : [];
-    });
+    this.files = withPreview(list);
     this.index = this.files.findIndex((f) => f.id === this.source.attachmentId);
     if (this.index < 0) {
       this.close('no preview');
@@ -201,6 +205,18 @@ class WindowPreview {
     }
     this.load();
     return this.state;
+  }
+
+  /** A mail that is stored again keeps its files, but they have new numbers. The old ones may belong to another mail. */
+  private async listAgain(): Promise<PreviewList> {
+    const list = await listFiles(this.d.engine, this.source, this.messageId);
+    const now = withPreview(list);
+    if (!this.closed && now.length === this.files.length && now.every((f, i) => f.filename === this.files[i]!.filename)) {
+      this.files.forEach((f, i) => (f.id = now[i]!.id));
+      const { id } = this.files[this.index]!;
+      if (id !== this.state.attachmentId) this.set({ attachmentId: id });
+    }
+    return list;
   }
 
   private load(): void {
@@ -240,6 +256,10 @@ class WindowPreview {
     wait();
     let last = 0;
     try {
+      if (this.messageId !== null) {
+        await this.listAgain();
+        if (!this.now(cur)) return null;
+      }
       const held = await getFile(this.d.engine, { ...this.source, attachmentId: f.id }, {
         signal: cur.abort.signal,
         onProgress: (p) => {
@@ -562,13 +582,13 @@ class WindowPreview {
       if (e.removed.includes(id)) this.mailGone(true);
       // Moved on this PC: the mail keeps its number and is in another folder. (An undo brings it back.)
       else if (e.updated.includes(id) || e.added.includes(id))
-        void listFiles(this.d.engine, this.source).then(
+        void this.listAgain().then(
           (l) => this.messageId === id && this.mailGone(l.folderId !== this.folderId),
           (err) => this.messageId === id && toAppError(err).code === 'NOT_FOUND' && this.mailGone(true),
         );
     } else if (e.type === 'accounts:changed') {
       if (this.accountId === null) return;
-      void listFiles(this.d.engine, this.source).catch((err) => {
+      void listFiles(this.d.engine, this.source, this.messageId).catch((err) => {
         if (toAppError(err).code === 'NOT_FOUND' && !this.state.mailGone) this.close('account');
       });
     } else if (e.type === 'account:status') {

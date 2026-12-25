@@ -2,7 +2,7 @@
 //
 // Sending is always queued: compose.send stores the finished message in the outbox and starts the
 // real SMTP send after the undo-send delay. outbox.cancel inside that window is "Undo send".
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
@@ -135,12 +135,15 @@ const DAMAGED = 'This message is damaged and cannot be sent. Delete it and write
 
 /** The same message? (Addresses and attachments are cleaned the same way on both sides.) */
 function sameContent(a: SendReq | null, b: SendReq | null): boolean {
-  const key = (c: SendReq) => {
-    const people = (l: Address[]) => l.map((x) => [x.name ?? '', x.address.toLowerCase()]);
-    return JSON.stringify([c.accountId, people(c.to), people(c.cc), people(c.bcc), c.subject, c.html, c.attachmentTokens]);
-  };
-  return a !== null && b !== null && key(a) === key(b);
+  return a !== null && b !== null && contentKey(a) === contentKey(b);
 }
+
+function contentKey(c: SendReq): string {
+  const people = (l: Address[]) => l.map((x) => [x.name ?? '', x.address.toLowerCase()]);
+  return JSON.stringify([c.accountId, people(c.to), people(c.cc), people(c.bcc), c.subject, c.html, c.attachmentTokens]);
+}
+
+const contentHash = (c: SendReq): string => createHash('sha256').update(contentKey(cleaned(c))).digest('hex');
 
 /** As it is stored. */
 const cleaned = (r: SendReq): SendReq => ({ ...r, to: validOnly(r.to), cc: validOnly(r.cc), bcc: validOnly(r.bcc) });
@@ -195,6 +198,8 @@ export class ComposeService implements DraftsApi {
   /** Draft uploads: timers, running ones, and the upload state of drafts whose server copy is old. */
   /** Orders ("Send", "Send later") that are being carried out, by draft. */
   private readonly orders = new Map<string, { kind: 'send' | 'plan'; req: SendReq; sendAt: number | null; run: Promise<unknown> }>();
+  /** What was sent while the app runs, by draft: a hash of it. */
+  private readonly sentTexts = new Map<string, string>();
   private pushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pushing = new Set<string>();
   /** Uploads that are running, by account and Message-ID (a delete of the server copy waits for them). */
@@ -927,6 +932,8 @@ export class ComposeService implements DraftsApi {
         // (Not scheduled yet: that can still fail, so it is saved. When it works, the draft goes.)
         if (planned !== undefined) return Promise.resolve({ savedAt: this.ctx.now() });
       }
+      // A window that was closed right after "Send" saves the same text once more: that would make it a draft again.
+      if (this.isInOutbox(req) || this.sentTexts.get(req.draftId) === contentHash(req)) return Promise.resolve({ savedAt: this.ctx.now() });
       return Promise.resolve(this.saveDraftNow(req));
     } catch (e) {
       return Promise.reject(e);
@@ -1823,6 +1830,14 @@ export class ComposeService implements DraftsApi {
       .some((r) => r.state !== 'failed' && r.settled !== 1 && parseColumn(outboxMeta, r.meta_json)?.req.draftId === draftId);
   }
 
+  /** Is this very text on its way, or sent? */
+  private isInOutbox(req: SendReq): boolean {
+    return this.repo.listOutbox().some((r) => {
+      const sent = r.state === 'failed' ? null : (parseColumn(outboxMeta, r.meta_json)?.req ?? null);
+      return sent?.draftId === req.draftId && sameContent(cleaned(sent), cleaned(req));
+    });
+  }
+
   /** `noDelay`: leave at once (system mail such as an unsubscribe request; no undo window). */
   send(req: SendReq, opts: { noDelay?: boolean } = {}): Promise<SendRes> {
     return this.order('send', req, null, () => this.enqueue(req, opts));
@@ -2427,6 +2442,7 @@ export class ComposeService implements DraftsApi {
       return [plan, draft, mark];
     });
     for (const run of after) run?.();
+    this.sentTexts.set(meta.req.draftId, contentHash(meta.req));
     // The people we wrote to become the best autocomplete suggestions at once. (The mark keeps the
     // Sent-folder copy that arrives later from being counted a second time.) The numbers live in memory too: a try
     // that was rolled back must not count.

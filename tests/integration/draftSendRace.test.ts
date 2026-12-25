@@ -206,3 +206,89 @@ describe('sending a draft leaves no copy in the server Drafts folder', () => {
     expect(h2.folderMessages(drafts.id)).toHaveLength(0);
   });
 });
+
+// The window was closed while "Send" was on its way to a busy engine: it saves the same text once more, after the order.
+describe('a late save of the same text after Send', () => {
+  const forgotten = (h: Harness) => h.engine.ctx.db.prepare('SELECT count(*) FROM draft_state').pluck().get() === 0;
+  const nothingIn = async (h: Harness, drafts: number) => {
+    await settle();
+    await h.engine.compose.drain();
+    expect([h.folderMessages(drafts).length, serverDrafts().length, tombstones(h)]).toEqual([0, 0, 0]);
+  };
+
+  for (const saved of [false, true]) {
+    for (const when of ['is being built', 'waits for Undo', 'is being sent', 'is sent'] as const) {
+      it(`the message ${when} (${saved ? 'its draft is on the server' : 'never saved before'}): no draft stays or comes back`, async () => {
+        const { h, acc, drafts } = await boot();
+        h.engine.ctx.settings().undoSendDelayMs = when === 'waits for Undo' ? 900 : 0;
+        const req = await newReq(h, acc.id, 'Late save');
+        if (saved) {
+          await call(h, 'compose.saveDraft', req);
+          await waitFor('uploaded', () => serverDrafts().length === 1);
+          await h.engine.compose.drain();
+        }
+        const stored = imap!.mailbox('Drafts').uidnext;
+        let go = () => {};
+        const gate = new Promise<void>((r) => (go = r));
+        let sending = false;
+        h.engine.ctx.sendCheckpoint = async (point) => {
+          if (when !== 'is being sent' || point !== 'handedOver') return;
+          sending = true;
+          await gate;
+        };
+        const sent = call(h, 'compose.send', req);
+        if (when !== 'is being built') await sent;
+        if (when === 'is being sent') await waitFor('sending', () => sending);
+        if (when === 'is sent') await waitFor('sent', () => smtp!.mails.length === 1 && forgotten(h));
+        await call(h, 'compose.saveDraft', req);
+        if (when !== 'is being built') {
+          await settle();
+          expect(smtp!.mails).toHaveLength(when === 'is sent' ? 1 : 0);
+          expect(h.folderMessages(drafts.id)).toHaveLength(saved && when !== 'is sent' ? 1 : 0); // (as it was)
+          expect(imap!.mailbox('Drafts').uidnext).toBe(stored); // nothing was uploaded
+        }
+        go();
+        await sent;
+        await waitFor('sent', () => smtp!.mails.length === 1 && forgotten(h));
+        await nothingIn(h, drafts.id);
+        expect(smtp!.mails).toHaveLength(1);
+        expect(smtp!.mails[0]!.parsed).toMatchObject({ subject: 'Late save', html: expect.stringContaining('<p>Body</p>') });
+      }, 20_000);
+    }
+  }
+
+  it('the message is being scheduled, or is scheduled: it is no draft', async () => {
+    const { h, acc, drafts } = await boot();
+    const req = await newReq(h, acc.id, 'Late save, planned');
+    const planned = call(h, 'scheduled.create', { draftId: req.draftId, sendAt: Date.now() + 3_600_000, draft: req });
+    await call(h, 'compose.saveDraft', req);
+    await planned;
+    await waitFor('forgotten', () => forgotten(h));
+    await nothingIn(h, drafts.id);
+    await call(h, 'compose.saveDraft', req);
+    await nothingIn(h, drafts.id);
+    expect(await call(h, 'scheduled.list', {})).toHaveLength(1);
+  });
+
+  it('another text is never lost: it is a draft of its own', async () => {
+    const { h, acc, drafts } = await boot();
+    const req = await newReq(h, acc.id, 'Went on');
+    await call(h, 'compose.send', req);
+    await waitFor('sent', () => smtp!.mails.length === 1 && forgotten(h));
+    await call(h, 'compose.saveDraft', { ...req, html: '<p>More</p>' });
+    await waitFor('uploaded', () => serverDrafts().length === 1);
+    expect(h.folderMessages(drafts.id)).toHaveLength(1);
+  });
+
+  it('Undo after a late save: the text comes back', async () => {
+    const { h, acc } = await boot();
+    h.engine.ctx.settings().undoSendDelayMs = 30_000;
+    const req = await newReq(h, acc.id, 'Undone');
+    const { outboxId } = await call<{ outboxId: number }>(h, 'compose.send', req);
+    await call(h, 'compose.saveDraft', req);
+    await call(h, 'outbox.cancel', { outboxId });
+    expect((await call<ComposeDraft>(h, 'compose.prepare', { mode: 'new', draftId: req.draftId })).html).toBe('<p>Body</p>');
+    await call(h, 'compose.saveDraft', req);
+    await waitFor('a draft again', () => serverDrafts().length === 1);
+  });
+});

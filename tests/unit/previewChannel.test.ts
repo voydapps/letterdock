@@ -1,7 +1,7 @@
 // The channel with the preview page: main believes nothing of what comes (shared/previewChannel.ts), and the file is sent once.
 import { describe, expect, it, vi } from 'vitest';
 import { CommandLine, MAX_REQUESTS_PER_SECOND, readSignal, RequestMeter } from '../../src/main/preview/channel';
-import { pageFile, PREVIEW_CSP, ServedView } from '../../src/main/preview/viewSession';
+import { pageFile, PERMISSIONS_POLICY, PREVIEW_CSP, ServedView } from '../../src/main/preview/viewSession';
 import { BIG_LINE, linkQuestion, SMALL_LINE, widthOf } from '../../src/main/preview/links';
 import { toBounds, toInsets } from '../../src/main/preview/bounds';
 
@@ -119,6 +119,9 @@ describe('what a view may load', () => {
   it('the content policy stays as it was tested', () => {
     expect(PREVIEW_CSP).toContain("default-src 'none'");
     expect(PREVIEW_CSP).not.toMatch(/unsafe|\*|https?:/);
+    // window.print() needs `allow-modals`.
+    expect(PREVIEW_CSP.split('; ').find((p) => p.startsWith('sandbox'))).toBe('sandbox allow-scripts allow-same-origin allow-forms');
+    expect(PERMISSIONS_POLICY).toMatch(/^picture-in-picture=\(\), fullscreen=\(\), clipboard-read=\(\), clipboard-write=\(\)/);
   });
 });
 

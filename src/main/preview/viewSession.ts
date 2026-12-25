@@ -13,7 +13,11 @@ export const VIEW_SCHEME = 'letterdock-view';
 const DEAD_PROXY = 'http://127.0.0.1:1';
 const PARTITION = 'letterdock-view'; // no "persist:" = in memory only
 
-/** Tested with every kind of file in docs: no violation. No WebAssembly, no inline script or style, nothing from outside. */
+/**
+ * Tested with every kind of file in docs: no violation. No WebAssembly, no inline script or style, nothing from outside.
+ *  - `sandbox` without `allow-modals`: `window.print()` does nothing. (It opened the print dialog of Windows, and main
+ *    stood still until then.) `allow-forms` is for the password.
+ */
 export const PREVIEW_CSP = [
   "default-src 'none'",
   "script-src 'self'",
@@ -25,7 +29,13 @@ export const PREVIEW_CSP = [
   "base-uri 'none'",
   "form-action 'none'",
   "frame-ancestors 'none'",
+  'sandbox allow-scripts allow-same-origin allow-forms',
 ].join('; ');
+
+/** What the page never needs. Without the first one a small window with anything in it could stay above all others. */
+export const PERMISSIONS_POLICY = ['picture-in-picture', 'fullscreen', 'clipboard-read', 'clipboard-write', 'display-capture', 'camera', 'microphone', 'geolocation', 'publickey-credentials-get', 'publickey-credentials-create']
+  .map((name) => `${name}=()`)
+  .join(', ');
 
 const MIME: Readonly<Record<string, string>> = {
   '.html': 'text/html; charset=utf-8',
@@ -140,9 +150,11 @@ export class ViewSession {
     this.views.set(view.host, view);
   }
 
+  /** Also forgets what the page stored: it stays in the memory of main otherwise. Only of this view: another window can have one. */
   remove(view: ServedView): void {
     this.views.delete(view.host);
     view.close();
+    void this.made?.session.clearStorageData({ origin: view.origin }).catch(() => undefined);
   }
 
   get(): { session: Session; ready: Promise<void> } {
@@ -156,8 +168,9 @@ export class ViewSession {
     ses.webRequest.onBeforeRequest((d, answer) => answer({ cancel: !this.allowed(d) }));
     ses.protocol.handle(VIEW_SCHEME, (r) => this.serve(r));
     // Whatever no other rule sees goes to a proxy that is not there ("direct" would let it out, and without a setting
-    // Windows looks for a proxy on the network). What is left, measured: a page that is taken over completely, past the
-    // content policy, could make Windows look up a host name with "dns-prefetch". Electron has no switch for that.
+    // Windows looks for a proxy on the network). It does not stop "dns-prefetch": a page that is taken over could write
+    // what it knows, also a password that was typed, into a host name and make Windows look it up. The content policy
+    // and X-DNS-Prefetch-Control do not stop that either. The switch in viewHost.ts does.
     const ready = ses.setProxy({ mode: 'fixed_servers', proxyRules: DEAD_PROXY, proxyBypassRules: '<-loopback>' });
     return (this.made = { session: ses, ready });
   }
@@ -183,7 +196,7 @@ export class ViewSession {
     try {
       const data = await readFile(join(this.pageDir, name));
       return new Response(data, {
-        headers: { 'Content-Type': MIME[extname(name)] ?? 'application/octet-stream', 'Content-Security-Policy': PREVIEW_CSP, ...SAFE },
+        headers: { 'Content-Type': MIME[extname(name)] ?? 'application/octet-stream', 'Content-Security-Policy': PREVIEW_CSP, 'Permissions-Policy': PERMISSIONS_POLICY, ...SAFE },
       });
     } catch {
       return gone();

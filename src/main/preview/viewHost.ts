@@ -6,8 +6,23 @@ import { app, WebContentsView, type BrowserWindow, type WebContents } from 'elec
 import { ServedView, ViewSession } from './viewSession';
 import type { HostWindow, PreviewDeps, ViewPort } from './manager';
 
+/**
+ * Parts of Chromium that this page never needs. An unknown name is ignored without a word, so an update of Electron can
+ * drop one: docs/test-desktop has a job that looks at each of them in the packaged app (`escape`).
+ */
+export const SWITCHED_OFF = {
+  // A small window with any page in it, above all others (the one for videos has no such switch: PERMISSIONS_POLICY in
+  // viewSession.ts), and the dialogs of Windows for files and folders.
+  disableBlinkFeatures: 'DocumentPictureInPictureAPI,FileSystemAccess,FileSystemAccessLocal',
+  // <link rel="dns-prefetch"> asks Windows for any host name (viewSession.ts).
+  additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
+};
+
 const megabytes = (m: Electron.ProcessMetric) => (m.memory.privateBytes ?? m.memory.workingSetSize) / 1024;
-const graphics = (all: Electron.ProcessMetric[]) => all.filter((m) => m.type === 'GPU').reduce((sum, m) => sum + megabytes(m), 0);
+const sum = (all: Electron.ProcessMetric[], which: (m: Electron.ProcessMetric) => boolean) => all.filter(which).reduce((n, m) => n + megabytes(m), 0);
+const graphics = (all: Electron.ProcessMetric[]) => sum(all, (m) => m.type === 'GPU');
+/** Main and its helpers (network, storage): what a page stores (Blob, IndexedDB) is there. Not the engine. */
+const helpers = (all: Electron.ProcessMetric[]) => sum(all, (m) => m.type === 'Browser' || (m.type === 'Utility' && m.serviceName !== 'node.mojom.NodeService'));
 
 export class ViewHost {
   private readonly session: ViewSession;
@@ -51,6 +66,7 @@ export class ViewHost {
           navigateOnDragDrop: false,
           // The first page must come although the window is behind others.
           backgroundThrottling: false,
+          ...SWITCHED_OFF,
         },
       });
     } finally {
@@ -60,6 +76,7 @@ export class ViewHost {
     served.contentsId = wc.id;
     this.session.add(served);
 
+    wc.setAudioMuted(true);
     // ---- nothing leaves this page ----
     wc.setWindowOpenHandler(() => ({ action: 'deny' }));
     wc.on('will-attach-webview', (ev) => ev.preventDefault());
@@ -72,6 +89,7 @@ export class ViewHost {
     wc.on('frame-created', (_e, d) => d.frame?.parent && gone('it made a frame'));
     wc.on('enter-html-full-screen', () => gone('full screen')); // (refused by the session; this can only be a bug)
     wc.on('render-process-gone', (_e, d) => gone(d.reason));
+    wc.on('destroyed', () => gone('it closed itself'));
     wc.on('did-fail-load', (_e, code, _text, _url, isMain) => isMain && gone(`load ${code}`));
     wc.on('before-input-event', (ev, input) => {
       if (over || on.key(input)) ev.preventDefault();
@@ -80,17 +98,18 @@ export class ViewHost {
       if (!over && (mouse.type === 'mouseDown' || mouse.type === 'mouseUp')) on.click();
     });
 
+    const there = () => !over && !wc.isDestroyed();
     const port: ViewPort = {
       send: (c) => served.commands.send(c),
-      setBounds: (r) => !over && view.setBounds(r),
-      setBackground: (color) => !over && view.setBackgroundColor(color),
-      focus: () => !over && wc.focus(),
+      setBounds: (r) => there() && view.setBounds(r),
+      setBackground: (color) => there() && view.setBackgroundColor(color),
+      focus: () => there() && wc.focus(),
       memory: () => {
-        if (over || wc.isDestroyed()) return null;
+        if (!there()) return null;
         const all = app.getAppMetrics();
         const pid = wc.getOSProcessId();
         const mine = pid ? all.find((x) => x.pid === pid) : undefined;
-        return mine ? { viewMb: megabytes(mine), graphicsMb: graphics(all) - graphicsBefore } : null;
+        return mine ? { viewMb: megabytes(mine), graphicsMb: graphics(all) - before.graphics, helpersMb: helpers(all) - before.helpers } : null;
       },
       destroy: () => {
         if (over) return;
@@ -109,16 +128,17 @@ export class ViewHost {
       },
     };
 
-    const graphicsBefore = graphics(app.getAppMetrics());
+    const metrics = app.getAppMetrics();
+    const before = { graphics: graphics(metrics), helpers: helpers(metrics) };
     view.setBackgroundColor(o.background);
     view.setBounds(o.bounds);
     win.contentView.addChildView(view);
     this.shown.add(win.id);
     served.commands.send(o.first(served.offer(o.file)));
     void ready.then(async () => {
-      if (over) return;
+      if (!there()) return;
       wc.once('dom-ready', () => {
-        if (over) return;
+        if (!there()) return;
         wc.setZoomFactor(o.zoom);
         void wc.setVisualZoomLevelLimits(1, 1).catch(() => undefined);
       });

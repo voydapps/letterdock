@@ -1,7 +1,7 @@
 // Everything the preview decides, without Electron: a fake window, a fake view, a fake engine (DESIGN-SPEC 3.17).
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PreviewManager, SLOW_AFTER_MS, type HostWindow, type PreviewDeps, type ViewEvents } from '../../src/main/preview/manager';
-import { FIRST_PAGE_MS, SILENT_MS, VIEW_LIMIT_MB } from '../../src/main/preview/watchdog';
+import { FIRST_PAGE_MS, HELPERS_LIMIT_MB, SILENT_MS, VIEW_LIMIT_MB } from '../../src/main/preview/watchdog';
 import { AppException, DISK_FULL_TEXT } from '../../src/shared/errors';
 import type { AppEvent, PreviewState } from '../../src/shared/ipc';
 import type { PreviewCommand, PreviewSignal } from '../../src/shared/previewChannel';
@@ -48,6 +48,7 @@ let given: string[];
 let gone: () => void;
 let unwatched: number;
 let viewMb: number;
+let helpersMb: number;
 let online: boolean;
 let known: boolean;
 let deps: PreviewDeps;
@@ -66,6 +67,7 @@ beforeEach(() => {
   [views, events, order, released, given] = [[], [], [], [], []];
   unwatched = 0;
   viewMb = 100;
+  helpersMb = 0;
   online = known = true;
   win = {
     id: 9,
@@ -116,7 +118,7 @@ beforeEach(() => {
         setBounds: (b) => v.bounds.push(b),
         setBackground: () => undefined,
         focus: () => v.focused++,
-        memory: () => ({ viewMb, graphicsMb: 10 }),
+        memory: () => ({ viewMb, graphicsMb: 10, helpersMb }),
         destroy: () => (v.destroyed++, order.push('view gone')),
       };
     },
@@ -320,7 +322,7 @@ describe('every way out: the view first and at once, then the file, one time eac
     await settle();
     expect([v.destroyed, released, state()]).toEqual([1, given, null]);
   });
-  it('no first page after 15 s: stopped, and "Try again" works', async () => {
+  it('no first page after 45 s: stopped, and "Try again" works', async () => {
     await m.open(win, { attachmentId: 1 });
     await settle();
     await vi.advanceTimersByTimeAsync(FIRST_PAGE_MS + 500);
@@ -330,9 +332,10 @@ describe('every way out: the view first and at once, then the file, one time eac
     await settle();
     expect(views.length).toBe(2);
   });
-  it('too much memory: stopped at once, "cannot be shown"', async () => {
+  it.each(['in the page', 'in main'])('too much memory %s: stopped at once, "cannot be shown"', async (where) => {
     const v = await show();
-    viewMb = VIEW_LIMIT_MB + 1;
+    if (where === 'in main') helpersMb = HELPERS_LIMIT_MB + 1;
+    else viewMb = VIEW_LIMIT_MB + 1;
     await vi.advanceTimersByTimeAsync(500);
     expect(v.destroyed).toBe(1);
     expect(state()).toMatchObject({ phase: 'problem', problem: { code: 'cannotShow' }, canUse: true });

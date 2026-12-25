@@ -4,7 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { MessageBody } from '../../src/shared/ipc';
+import type { ComposeDraft, MessageBody } from '../../src/shared/ipc';
 import { createHarness, REAL_PARSE_WORKER, waitFor, waitForInboxCursors, type Harness, type HarnessOptions } from '../fakes/engineHarness';
 import { rawMessage, startFakeImap, type FakeImapServer } from '../fakes/fakeImapServer';
 
@@ -116,6 +116,29 @@ it('HTML with 40,000 nested elements opens as text, also with the real worker, a
   expect(body).toMatchObject({ notice: 'incomplete', html: null, text: 'First line\nbottom' });
   expect(h!.engine.ctx.messages.isBodyBlocked(row(id))).toBe(true);
 });
+
+it.each([['<li><td>'], ['<p><li>word ']])('1 MB of %s: opening, replying and saving the draft do not hold up the engine', async (piece) => {
+  const c = await boot([withBody('nested', `<p>First line</p>${piece.repeat(Math.ceil((1024 * 1024) / piece.length))}`)], { parseWorkerFile: REAL_PARSE_WORKER });
+  const id = c.id('nested');
+  const { engine } = h!;
+  let last = performance.now();
+  let longest = 0;
+  const watch = setInterval(() => {
+    longest = Math.max(longest, performance.now() - last);
+    last = performance.now();
+  }, 5);
+  const body = await open(id);
+  expect(body.html ?? body.text).toContain('First line');
+  const draft = (await engine.handle('compose.prepare', { mode: 'reply', sourceMessageId: id })) as ComposeDraft;
+  expect(draft.html).toContain('First line');
+  await engine.handle('compose.saveDraft', {
+    draftId: draft.draftId, accountId: c.acc.id, to: draft.to, cc: [], bcc: [], subject: draft.subject, html: draft.html,
+    attachmentTokens: [],
+  });
+  await new Promise((r) => setTimeout(r, 50));
+  clearInterval(watch);
+  expect(longest).toBeLessThan(2000);
+}, 60_000);
 
 it('ordinary mail leaves no mark', async () => {
   const c = await boot([withBody('fine', '<p>Hello</p>')]);

@@ -2,7 +2,6 @@
 import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { app, BrowserWindow, dialog, nativeTheme, net, shell } from 'electron';
-import { convert as htmlToText } from 'html-to-text';
 import type {
   DraftAttachment,
   IpcReq,
@@ -20,8 +19,6 @@ import { AppException, toAppError } from '../shared/errors';
 import type { PreparedAttachment } from '../shared/internal';
 import { isSafeExternalUrl } from '../shared/safety';
 import { safeFileName } from '../shared/fileName';
-import { nestedDeeperAt } from '../shared/nesting';
-import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../shared/wordsApart';
 import type { EngineHost } from './engineHost';
 import type { OAuthService } from './oauth/service';
 import type { Logger } from './logger';
@@ -34,6 +31,7 @@ import { attachmentDialog } from './attachmentOpen';
 import { saveAttachmentsToFolder } from './emlSave';
 import { copyMailFile, markMailFile, writeMailFile } from './mailFile';
 import { buildPrintDocument } from './print/printDocument';
+import { printText } from './print/printText';
 import { printDocument, type PrintDeps } from './print/printWindow';
 import { SavedPaths, saveEml } from './saveEml';
 import { postOneClick } from './unsubscribe/oneClick';
@@ -100,22 +98,8 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
   const savedPaths = new SavedPaths();
 
   async function printMessage(h: MessageHeader, body: MessageBody | null, bodyHtml: string | undefined): Promise<PrintMessageRes> {
-    let text = '';
-    if (bodyHtml === undefined && body) {
-      const all = body.html ?? '';
-      const tooDeep = nestedDeeperAt(all); // (the converter needs up to 10 seconds for such mail: only the part before it)
-      // No sanitized HTML given: print the plain text (made from the HTML if there is no text part).
-      text =
-        body.text ??
-        (body.html
-          ? htmlToText(joinNoWidth(tooDeep < 0 ? all : all.slice(0, tooDeep)), {
-              wordwrap: false,
-              limits: { maxDepth: 500 }, // as in engine/smtp/mime.ts: no stack overflow on hostile mail
-              formatters: APART_FORMATTERS,
-              selectors: APART_SELECTORS,
-            })
-          : '');
-    }
+    // No sanitized HTML given: print the plain text.
+    const text = bodyHtml === undefined && body ? printText(body) : '';
     const html = buildPrintDocument({
       subject: h.subject,
       from: h.from,

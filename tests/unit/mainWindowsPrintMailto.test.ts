@@ -10,6 +10,7 @@ import {
   PRINT_CSP,
   stripDangerousTags,
 } from '../../src/main/print/printDocument';
+import { printText } from '../../src/main/print/printText';
 import { schemas } from '../../src/main/ipcSchemas';
 import { viewerHash } from '../../src/main/viewerState';
 import { isMainChannel } from '../../src/shared/channels';
@@ -84,6 +85,20 @@ describe('print scale for wide emails', () => {
     const base = { subject: 's', from: null, to: [], cc: [], date: 0, text: '' };
     expect(buildPrintDocument({ ...base, bodyHtml: '<table width="1200"></table>' })).toContain('style="zoom:0.53"');
     expect(buildPrintDocument({ ...base, bodyHtml: '<p>Hi</p>' })).not.toContain('zoom:');
+  });
+});
+
+describe('printText', () => {
+  it('takes the text part, else the words of the HTML, with cells apart', () => {
+    expect(printText({ text: 'a', html: '<p>b</p>' })).toBe('a');
+    expect(printText({ text: null, html: null })).toBe('');
+    expect(printText({ text: null, html: '<table><tr><td>store opens</td><td>nine</td></tr><tr><td>auto&#8203;mobile</td></tr></table>' })).toBe('store opens nine\nautomobile');
+  });
+  it('mail with endless nesting: the part before it, a note, and no long wait', () => {
+    const t = performance.now();
+    const text = printText({ text: null, html: `<p>First line</p>${'<li><td>'.repeat(131_072)}` });
+    expect(performance.now() - t).toBeLessThan(3000);
+    expect(text).toMatch(/^First line[\s\S]*\[The rest of this message can not be printed\.\]$/);
   });
 });
 

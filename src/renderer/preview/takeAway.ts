@@ -11,11 +11,13 @@
 // frame, where all of this would be back. A page that makes a frame is ended (30 ms).
 //
 // What stays, and what it costs main at most (measured, a loop of 3 seconds each): a click on a button that sends a form
-// 0.9 s; every other one that was tried less than 0.1 s, or main ends the page. Nothing of it is dangerous.
+// up to 0.9 s (a page without the right to send forms costs the same); every other one that was tried less than 0.1 s, or
+// main ends the page. After a real click of the user a script can still open the small window to choose a colour.
 //
 // The job `escape` in docs/test-desktop compares the real page and the real workers with this list and with
 // tests/fixtures/previewKept.txt. A new version of Electron brings new names: the job prints them, and each one goes
-// into one of the two lists.
+// into one of the two lists. It compares what stands in the window, in `navigator` and in `document`, not the members of
+// all the other interfaces: those in takenAway.json were found by reading.
 import takenAway from './takenAway.json';
 
 /** PDF.js starts two for a file. (A page that starts them in a loop stopped main for 4 seconds, and took 500 MB of it.) */

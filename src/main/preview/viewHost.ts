@@ -8,7 +8,7 @@ import type { HostWindow, PreviewDeps, ViewPort } from './manager';
 
 /**
  * Parts of Chromium that this page never needs. An unknown name is ignored without a word, so an update of Electron can
- * drop one: docs/test-desktop has a job that looks at each of them in the packaged app (`escape`).
+ * drop one: docs/test-desktop has jobs that look at each of them in the packaged app (`switches`, `escape`).
  */
 export const SWITCHED_OFF = {
   // A small window with any page in it, above all others (the one for videos has no such switch: PERMISSIONS_POLICY in

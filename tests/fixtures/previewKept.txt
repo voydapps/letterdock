@@ -1,4 +1,4 @@
-# What the preview page and its workers may keep: each name was looked at (Electron 44). See src/renderer/preview/takeAway.ts.
+# What the preview page and its workers keep: taken from the real ones (Electron 44) after takeAway.ts, and read through once.
 # New after an update of Electron? The job `escape` prints it. Does it reach anything outside the page, or cost main time?
 # Then it goes into src/renderer/preview/takenAway.json, else in here.
 AbortController AbortSignal AbstractRange AggregateError AnalyserNode Animation AnimationEffect AnimationEvent AnimationPlaybackEvent AnimationTimeline

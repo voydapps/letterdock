@@ -20,7 +20,8 @@ import { AppException, toAppError } from '../shared/errors';
 import type { PreparedAttachment } from '../shared/internal';
 import { isSafeExternalUrl } from '../shared/safety';
 import { safeFileName } from '../shared/fileName';
-import { APART_FORMATTERS, APART_SELECTORS } from '../shared/wordsApart';
+import { nestedDeeperAt } from '../shared/nesting';
+import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../shared/wordsApart';
 import type { EngineHost } from './engineHost';
 import type { OAuthService } from './oauth/service';
 import type { Logger } from './logger';
@@ -101,11 +102,13 @@ export function createMainHandlers(d: HandlerDeps): MainHandlers {
   async function printMessage(h: MessageHeader, body: MessageBody | null, bodyHtml: string | undefined): Promise<PrintMessageRes> {
     let text = '';
     if (bodyHtml === undefined && body) {
+      const all = body.html ?? '';
+      const tooDeep = nestedDeeperAt(all); // (the converter needs up to 10 seconds for such mail: only the part before it)
       // No sanitized HTML given: print the plain text (made from the HTML if there is no text part).
       text =
         body.text ??
         (body.html
-          ? htmlToText(body.html, {
+          ? htmlToText(joinNoWidth(tooDeep < 0 ? all : all.slice(0, tooDeep)), {
               wordwrap: false,
               limits: { maxDepth: 500 }, // as in engine/smtp/mime.ts: no stack overflow on hostile mail
               formatters: APART_FORMATTERS,

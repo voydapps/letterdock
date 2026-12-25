@@ -162,6 +162,14 @@ const pre: FormatCallback = (elem, walk, builder, options) => {
   (builder.options.formatters!['pre'] as FormatCallback)(elem, walk, builder, options);
 };
 
+const NO_WIDTH = '(?:\\u200b|&(?:#0*8203|#x0*200b|ZeroWidthSpace);)+';
+const INSIDE_WORD = new RegExp(`(?<=[\\p{L}\\p{N}])${NO_WIDTH}(?=[\\p{L}\\p{N}])`, 'giu');
+
+/** A space without a width inside a word shows nothing (a line may break there). The library makes a real space of it. */
+export function joinNoWidth(html: string): string {
+  return html.replace(INSIDE_WORD, '');
+}
+
 /** For the option `formatters`. */
 export const APART_FORMATTERS: NonNullable<HtmlToTextOptions['formatters']> = {
   apartTable: table,

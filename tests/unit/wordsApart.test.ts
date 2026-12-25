@@ -110,6 +110,14 @@ describe('other blocks', () => {
     expect(htmlToPlain(html)).toBe(text);
   });
 
+  it.each([
+    ['zero&#8203;width auto&#x200B;mobile long\u200b\u200bword &#8203;a&ZeroWidthSpace;b&#8203; c', 'zerowidth automobile longword ab c'],
+    ['a&#8203;, b&#8203;<b>c</b>', 'a , b c'], // (as before)
+    ['1&lt;&#8203;b&gt;2', '1< b>2'],
+  ])('a space without a width inside a word: %s', (html, text) => {
+    expect(htmlToPlain(html)).toBe(text);
+  });
+
   it('parts of words stay together', () => {
     const html = '<b>W</b>ord <i>it</i>alic auto<wbr>mobile a<!-- c -->b <span style="display:inline">c</span>d <b>Hello</b>, you';
     expect(htmlToPlain(html)).toBe('Word italic automobile ab cd Hello, you');
@@ -193,7 +201,7 @@ describe('compared with 0.9.1', () => {
   };
 
   it('mail without tables, pictures and the blocks that were glued is exactly the same', () => {
-    const texts = ['word', 'word ', ' word', ' ', '\n', '&nbsp;', ', ', 'a &amp; b', '&#8203;', '<br>', '<hr>', '<wbr>', '<!-- x -->', '<style>a{}</style>', LINK];
+    const texts = ['word', 'word ', ' word', ' ', '\n', '&nbsp;', ', ', 'a &amp; b', ' &#8203; ', '\u200b,', '<br>', '<hr>', '<wbr>', '<!-- x -->', '<style>a{}</style>', LINK];
     for (let seed = 1; seed <= 2500; seed++) {
       const html = soup(seed, [...INLINE, ...KNOWN.filter((t) => t !== 'pre'), 'span style="color:red"', 'a name="x"'], texts);
       expect(htmlToPlain(html), `${seed}: ${html}`).toBe(oldHtmlToPlain(html));
@@ -249,6 +257,10 @@ describe('big and hostile mail', () => {
     ['cells', fill('<td>')],
     ['cells with many parts', fill(`<td>${'<b></b>'.repeat(40)}</td>`)],
     ['blocks', fill('<center>a</center>')],
+    ['cells in items of a list, nested by the parser', fill('<li><td>')],
+    ['the same with text', fill('<p><li>word ')],
+    ['spaces without a width', fill('a&#8203;')],
+    ['one long row of them', `a${fill('&#8203;')}`],
     ['nested blocks', fill('<center>'.repeat(990) + 'a' + '</center>'.repeat(990))],
     ['pictures', fill('<img>')],
     ['a long style', `<span style="${fill('; ')}">x</span>`],
@@ -260,7 +272,8 @@ describe('big and hostile mail', () => {
   it('text below the depth limit is cut, as before', () => {
     const deep = (n: number) => `top${'<table><tr><td>'.repeat(n)}deep${'</td></tr></table>'.repeat(n)}`;
     expect(htmlToPlain(deep(160))).toMatch(/^top\s+deep$/);
-    expect(htmlToPlain(deep(5000))).toMatch(/^top\s+\.\.\.$/);
+    expect(htmlToPlain(deep(1000))).toMatch(/^top\s+\.\.\.$/);
+    expect(htmlToPlain(deep(5000))).toMatch(/^top\s+deep$/); // (not given to the parser: the simple text has all words)
     for (const n of [160, 165, 166, 167, 170]) expect(htmlToPlain(deep(n)).includes('deep'), `${n}`).toBe(oldHtmlToPlain(deep(n)).includes('deep'));
   });
 });

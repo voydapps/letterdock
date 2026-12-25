@@ -452,25 +452,32 @@ export function ftsText(text: string | null, html: string | null): string {
   return missing ? `${start}\n${missing}` : start;
 }
 
+/** A word that was cut in pieces has not more of them than this. */
+const MAX_PIECES = 20;
+
 /**
- * For the repair of stored mail: `now` with the words of the index text `old` that would get lost. The two parts of a word
- * that is one word now are not lost.
+ * For the repair of stored mail: `now` with the words of the index text `old` that would get lost. The pieces of a word
+ * that is one word now ("W ord") are not lost.
  */
 export function keepWords(old: string, now: string): string {
   if (old === now) return now;
   const have = new Set<string>();
   for (const [w] of now.matchAll(WORD)) have.add(plainWord(w));
-  const all = [...have].join(' ');
-  let lost: [word: string, key: string][] = [];
-  for (const [w] of old.matchAll(WORD)) {
-    const key = plainWord(w);
-    if (!key || have.has(key)) continue;
-    have.add(key);
-    lost.push([w, key]);
-  }
-  // (Looking for the parts must not take long. In doubt a word stays.)
-  if (lost.length * all.length < 50_000_000) lost = lost.filter(([, key]) => !all.includes(key));
-  return lost.length === 0 ? now : `${now}\n${lost.map(([w]) => w).join(' ')}`;
+  const words = [...old.matchAll(WORD)].map(([w]) => w);
+  const keys = words.map(plainWord);
+  /** Up to here the words are pieces of a word. */
+  let end = 0;
+  const lost: string[] = [];
+  keys.forEach((key, i) => {
+    let joined = key;
+    for (let k = i + 1; k < keys.length && k < i + MAX_PIECES && joined.length <= 100; k++) {
+      joined += keys[k]!;
+      if (k >= end && have.has(joined)) end = k + 1;
+    }
+    if (i < end || !key || have.has(key)) return;
+    lost.push(words[i]!);
+  });
+  return lost.length === 0 ? now : `${now}\n${[...new Map(lost.map((w) => [plainWord(w), w])).values()].join(' ')}`;
 }
 
 /** Hint for the UI: does the HTML pull in remote content (http/https images, srcset, CSS url())? */

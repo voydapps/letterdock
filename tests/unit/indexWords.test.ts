@@ -1,7 +1,7 @@
 // The words of HTML mail in the search index and in previews: a word that is joined with the next one, or cut in two
 // by a tag, can not be found.
 import { describe, expect, it } from 'vitest';
-import { ftsText, makeSnippet, stripHtml } from '../../src/engine/messages/bodyUtils';
+import { ftsText, keepWords, makeSnippet, stripHtml } from '../../src/engine/messages/bodyUtils';
 import { htmlToLines } from '../../src/engine/messages/fallbackBody';
 import { stripHtml as oldStripHtml } from '../fixtures/legacyBodyUtils';
 
@@ -129,5 +129,32 @@ describe('words of HTML in the index and in previews', () => {
     stripHtml(html);
     stripHtml(`<b ${html}>x`);
     expect(performance.now() - t).toBeLessThan(2000);
+  });
+});
+
+describe('keepWords: what the repair keeps of the old index text', () => {
+  it.each([
+    ['art lost', 'party time', 'party time\nart lost'],
+    ['the re is art', 'there is a party', 'there is a party\nart'],
+    ['art y p art y', 'party', 'party\nart y'],
+    ['W ord and W ord', 'Word and Word', 'Word and Word'],
+    ['n e w s letter', 'Newsletter', 'Newsletter'],
+    ['caf\u00e9 s', 'CAFES', 'CAFES'],
+    ['one two', 'two one', 'two one'],
+    ['one three', 'one two', 'one two\nthree'],
+  ])('%j, now %j', (old, now, want) => {
+    expect(keepWords(old, now)).toBe(want);
+  });
+
+  it('is quick for a full index text', () => {
+    for (const w of ['a ', 'ab ', 'word ', `${'a'.repeat(99)} `]) {
+      const old = w.repeat(Math.ceil((100 * 1024) / w.length));
+      const other = Array.from({ length: 15_000 }, (_, i) => `x${i}`).join(' ');
+      const t = performance.now();
+      keepWords(old, old.replaceAll(' ', ''));
+      keepWords(old, other);
+      keepWords(other, old);
+      expect(performance.now() - t, w).toBeLessThan(2000);
+    }
   });
 });

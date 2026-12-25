@@ -1,6 +1,7 @@
 // "Automatic": the choices for new mail, one per sender (DESIGN-SPEC 0.8 C3).
 import { useEffect, useState } from 'react';
 import type { SenderChoice } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Button, Dialog, EmptyState } from '../../components/ui';
 import { call } from '../../lib/api';
 import { toast, toastError } from '../../store/toasts';
@@ -44,7 +45,7 @@ export function AutomaticTab() {
     try {
       await call('senderChoice.remove', { addresses: [c.address] });
       setVersion((v) => v + 1);
-      toast(`Choice removed for ${c.name ?? c.address}.`, {
+      toast(`Choice removed for ${personName(c)}.`, {
         actionLabel: 'Undo',
         duration: 10_000,
         onAction: () =>
@@ -107,11 +108,11 @@ export function AutomaticTab() {
         ) : (
           <ul className="snd-items">
             {shown.map((c) => {
-              const name = c.name ?? c.address;
+              const name = personName(c);
               return (
                 <li key={c.address} className="snd-item">
                   <div className="snd-who">
-                    <b title={c.address}>{name}</b>
+                    <b title={personAddress(c.address)}>{name}</b>
                     <span>
                       {c.paused
                         ? 'Paused: you write to them.'
@@ -162,7 +163,7 @@ export function AutomaticTab() {
           onClose={() => setAsk(null)}
           initialFocus=".foot .btn:not(.primary)"
         >
-          <p className="dlg-p">Mail from {ask.choice.address} will go to Trash without asking.</p>
+          <p className="dlg-p">Mail from {personAddress(ask.choice.address)} will go to Trash without asking.</p>
           <div className="foot">
             <Button onClick={() => setAsk(null)}>Cancel</Button>
             <Button

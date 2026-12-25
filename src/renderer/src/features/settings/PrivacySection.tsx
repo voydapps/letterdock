@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { personAddress } from '../../../../shared/personName';
 import { Button, Checkbox, Dialog, Radio } from '../../components/ui';
 import { useApp } from '../../store/app';
 import { asAppError, call } from '../../lib/api';
@@ -88,11 +89,11 @@ export function AllowedSenders({ active }: { active: boolean }) {
         <ul className="allowed scroll" role="region" tabIndex={0} aria-labelledby="allowed-title">
           {list.map((addr) => (
             <li key={addr}>
-              <span>{addr}</span>
+              <span>{personAddress(addr)}</span>
               <Button
                 size="sm"
                 variant="subtle"
-                aria-label={`Remove ${addr}`}
+                aria-label={`Remove ${personAddress(addr)}`}
                 onClick={() =>
                   call('senders.allowImages', { address: addr, allow: false })
                     .then(reload)

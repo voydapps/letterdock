@@ -661,3 +661,54 @@ describe('place and look', () => {
     expect(last().sent.at(-1)).toMatchObject({ do: 'look' });
   });
 });
+
+describe('every state says which opening it is about, and a call for another one does nothing', () => {
+  const openings = () => events.flatMap((e) => (e.type === 'preview:state' ? [e.opening] : []));
+  const openAs = async (opening: number, id = 1) => {
+    await m.open(win, { attachmentId: id }, opening);
+    await settle();
+    say('painted');
+  };
+  it('from the first state to the last, through problems, a crash, "Try again" and the next file', async () => {
+    engineDoes = () => Promise.reject(new AppException('TIMEOUT', 'x'));
+    await m.open(win, { attachmentId: 1 }, 41);
+    await settle();
+    expect(state()!.problem!.code).toBe('failed');
+    engineDoes = undefined;
+    m.of(win, 41)!.retry();
+    await settle();
+    last().on.gone('crashed');
+    m.of(win, 41)!.step(1);
+    await settle();
+    m.engineEvent({ type: 'engine:restarted' });
+    expect(state()).toBeNull();
+    expect(new Set(openings())).toEqual(new Set([41]));
+  });
+  it('the next one: the "closed" of the old one says the old number', async () => {
+    await openAs(41);
+    events.length = 0;
+    await openAs(42, 3);
+    expect(events[0]).toEqual({ type: 'preview:state', opening: 41, state: null });
+    expect(new Set(openings().slice(1))).toEqual(new Set([42]));
+  });
+  it('Close, Next, "Try again" and the rest for a file that is not on screen any more', async () => {
+    await openAs(41);
+    await openAs(42);
+    m.close(win, 'button', 41);
+    expect([m.of(win, 41), last().destroyed]).toEqual([null, 0]);
+    m.close(win, 'button', 42);
+    expect(last().destroyed).toBe(1);
+    await openAs(43);
+    m.close(win, 'button', null); // a page that has just started: whatever is there
+    expect([m.isOpen(win), last().destroyed]).toEqual([false, 1]);
+  });
+  it('two windows with the same number do not touch each other', async () => {
+    const other = { ...win, id: 10 };
+    await openAs(41);
+    await m.open(other, { attachmentId: 3 }, 41);
+    await settle();
+    m.close(win, 'button', 41);
+    expect([m.isOpen(win), m.isOpen(other)]).toEqual([false, true]);
+    m.close(other);
+  });
+});

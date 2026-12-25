@@ -11,6 +11,7 @@ import type * as Ui from '../../src/renderer/src/components/ui';
 import type * as App from '../../src/renderer/src/store/ui';
 import type * as Toasts from '../../src/renderer/src/store/toasts';
 import type * as File from '../../src/renderer/src/features/reading/fileMode';
+import { matchShortcut } from '../../src/renderer/src/lib/shortcuts';
 import type { PreviewState } from '../../src/shared/ipc';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -98,16 +99,19 @@ const state = (over: Partial<PreviewState> = {}): PreviewState => ({
   progress: null, problem: null, mailGone: false, canPrevious: false, canNext: true, canUse: true, ...over,
 });
 const say = (e: unknown) => act(async () => listener!(e));
-const main = (over: Partial<PreviewState> = {}) => say({ type: 'preview:state', state: state(over) });
+/** The number the app gave to its last `preview.open`: main says it with every state. */
+const opening = () => (sent('preview.open').at(-1)?.[1] as { opening: number } | undefined)?.opening;
+const main = (over: Partial<PreviewState> = {}, of = opening()) => say({ type: 'preview:state', opening: of, state: state(over) });
+const closed = (of = opening()) => say({ type: 'preview:state', opening: of, state: null });
 const open = async (id = 1) => {
   await act(async () => chip(id).click());
   await flush();
 };
 
 beforeEach(async () => {
-  calls.length = 0;
   answers = {};
   await mount();
+  calls.length = 0; // (a page that starts says that it shows nothing)
 });
 afterEach(async () => {
   vi.useRealTimers();
@@ -157,7 +161,7 @@ describe('the chip', () => {
     expect(labels()).toEqual(['Show', 'Save as...', 'Copy file name']);
     await act(async () => m.ui.useMenu.setState({ menu: null }));
     await open();
-    expect(sent('preview.open')).toEqual([['preview.open', { attachmentId: 1, token: 't1' }]]);
+    expect(sent('preview.open')).toEqual([['preview.open', { attachmentId: 1, token: 't1', opening: opening() }]]);
     await main();
     expect(button('Open in another program')).toBeUndefined();
     expect(el('.pv-meta').textContent).toBe('PDF · 240 KB');
@@ -174,7 +178,7 @@ describe('the layer', () => {
   it('opens once, says where the view goes, makes the rest inert and takes the focus', async () => {
     await open();
     await open();
-    expect(sent('preview.open')).toEqual([['preview.open', { attachmentId: 1 }]]);
+    expect(sent('preview.open')).toEqual([['preview.open', { attachmentId: 1, opening: opening() }]]);
     expect(sent('preview.layout')[0]![1]).toMatchObject({ y: 48, strip: 0 });
     expect(el('.pv-under').hasAttribute('inert')).toBe(true);
     expect('preview' in document.documentElement.dataset).toBe(true);
@@ -247,7 +251,7 @@ describe('the layer', () => {
   it('follows main when main closes it, with the focus on the chip of the file shown last', async () => {
     await open();
     await main({ attachmentId: 2, filename: 'path.jpg', kind: 'picture' });
-    await say({ type: 'preview:state', state: null });
+    await closed();
     expect(document.activeElement).toBe(chip(2));
     expect(sent('preview.close')).toHaveLength(0);
   });
@@ -287,7 +291,7 @@ describe('the layer', () => {
       await open();
       await main();
       chip(1).removeAttribute('data-att');
-      await say({ type: 'preview:state', state: null });
+      await closed();
     };
     await gone();
     expect(document.activeElement).toBe(page.querySelector('.mbody'));
@@ -330,18 +334,188 @@ describe('the layer', () => {
     expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('Letterdock does not open this kind of link.');
   });
 
+  it('gives F1 and Ctrl+/ back to the app when main has closed for them', async () => {
+    const got: string[] = [];
+    const onKey = (e: KeyboardEvent) => got.push(`${m.store.isPreviewOpen()} ${matchShortcut(e)?.id}`);
+    window.addEventListener('keydown', onKey);
+    for (const combo of ['F1', 'Ctrl+/']) {
+      await open();
+      await main();
+      await closed();
+      await say({ type: 'preview:key', combo });
+    }
+    window.removeEventListener('keydown', onKey);
+    expect(got).toEqual(['false cheatsheet', 'false cheatsheet']);
+  });
+
   it('keeps Tab inside: into the view at the ends of the bar, and back to the asked end', async () => {
     await open();
     await main();
     const tab = (shiftKey = false) => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })));
     await tab(true);
-    expect(sent('preview.focus').at(-1)![1]).toEqual({ at: 'end' });
+    expect(sent('preview.focus').at(-1)![1]).toEqual({ at: 'end', opening: opening() });
     button('Open in another program')!.focus();
     await tab();
-    expect(sent('preview.focus').at(-1)![1]).toEqual({ at: 'start' });
+    expect(sent('preview.focus').at(-1)![1]).toEqual({ at: 'start', opening: opening() });
     await say({ type: 'preview:focusBar', at: 'start' });
     expect(document.activeElement).toBe(button('Close preview'));
     await say({ type: 'preview:focusBar', at: 'end' });
     expect(document.activeElement).toBe(button('Open in another program'));
+  });
+});
+
+/** Real clicks come one by one: React has drawn between them. */
+const click = (e: HTMLElement) => act(async () => e.click());
+const bar = () => (el('.pv-layer') && !el('.pv-layer').classList.contains('pv-leaving') ? el('.pv-file').textContent : null);
+
+describe('every state belongs to one opening', () => {
+  it('Close and at once another file: the late "closed" of the first does not take the bar of the second', async () => {
+    await open();
+    await main();
+    const first = opening();
+    await click(button('Close preview')!);
+    await click(chip(2));
+    await main({}, first); // on its way when the user closed it
+    expect(bar()).toBe('path.jpg');
+    await closed(first);
+    expect(bar()).toBe('path.jpg');
+    expect(m.store.isPreviewOpen()).toBe(true);
+    await main({ attachmentId: 2, filename: 'path.jpg', kind: 'picture' });
+    expect(el('.pv-meta').textContent).toContain('Picture');
+    expect(el('.pv-under').hasAttribute('inert')).toBe(true);
+    await click(button('Close preview')!);
+    expect(sent('preview.close').at(-1)![1]).toEqual({ opening: opening() });
+    expect(opening()).not.toBe(first);
+  });
+
+  it('both clicks before anything is drawn: the page under it is inert again and the focus is on Close', async () => {
+    await open();
+    await main();
+    await act(async () => {
+      button('Close preview')!.click();
+      chip(1).click();
+    });
+    expect(bar()).toBe('budget.pdf');
+    expect(el('.pv-under').hasAttribute('inert')).toBe(true);
+    expect('preview' in document.documentElement.dataset).toBe(true);
+    expect(document.activeElement).toBe(button('Close preview'));
+  });
+
+  it('another file without Close: the "closed" of the first is not for the second', async () => {
+    await open();
+    await main();
+    const first = opening();
+    await act(async () => m.store.openPreview(LIST[1]!, { sender: null, token: null }));
+    await closed(first);
+    expect(bar()).toBe('path.jpg');
+    expect(sent('preview.close')).toEqual([]); // (main does that itself)
+  });
+
+  it('a state after our own Close: no layer comes back, and one close is enough', async () => {
+    await open();
+    await main();
+    await click(button('Close preview')!);
+    for (let i = 0; i < 5; i++) await main({ phase: 'downloading' });
+    expect(bar()).toBeNull();
+    expect(sent('preview.close')).toHaveLength(1);
+  });
+
+  it('an opening this page does not know (it loaded again): it tells main to close exactly that one', async () => {
+    await main({}, 77);
+    await main({}, 77);
+    expect(bar()).toBeNull();
+    expect(sent('preview.close')).toEqual([['preview.close', { opening: 77 }]]);
+    await closed(77);
+    // Also while another one is open: that stays.
+    await open();
+    await main();
+    await main({}, 78);
+    expect(sent('preview.close').at(-1)).toEqual(['preview.close', { opening: 78 }]);
+    expect(bar()).toBe('budget.pdf');
+  });
+
+  it('a close that did not arrive is said again', async () => {
+    answers['preview.close'] = () => Promise.reject({ code: 'INTERNAL', message: 'x' });
+    await main({}, 77);
+    await main({}, 77);
+    expect(sent('preview.close')).toHaveLength(2);
+  });
+
+  it('a page that starts, or goes away, leaves no view behind', async () => {
+    await act(async () => root.unmount());
+    calls.length = 0;
+    document.body.innerHTML = '';
+    await mount();
+    expect(sent('preview.close')).toEqual([['preview.close', { opening: null }]]);
+    await open();
+    await main();
+    await act(async () => root.unmount());
+    expect(sent('preview.close').at(-1)).toEqual(['preview.close', { opening: opening() }]);
+    root = createRoot(host);
+  });
+
+  it('a late refusal of the first does not take the second', async () => {
+    let refuse!: (e: unknown) => void;
+    answers['preview.open'] = () => new Promise((_r, no) => (refuse = no));
+    await open();
+    await click(button('Close preview')!);
+    delete answers['preview.open'];
+    await click(chip(2));
+    await act(async () => refuse({ code: 'INVALID_INPUT', message: 'Letterdock cannot show this type of file.' }));
+    expect(bar()).toBe('path.jpg');
+  });
+
+  it('a refusal of the open one takes the layer away and says why', async () => {
+    answers['preview.open'] = () => Promise.reject({ code: 'INVALID_INPUT', message: 'Letterdock cannot show this type of file.' });
+    await open();
+    expect(bar()).toBeNull();
+    expect(m.toasts.useToasts.getState().items.at(-1)!.message).toBe('Letterdock cannot show this type of file.');
+    expect(sent('preview.close')).toEqual([['preview.close', { opening: null }]]);
+  });
+
+  it('Next, Try again, Save as and the place of the view say which opening they mean', async () => {
+    await open();
+    await main();
+    await click(button('Next file')!);
+    await main({ phase: 'problem', problem: { code: 'stopped' } });
+    await click(button('Try again')!);
+    await click(button('Save as')!);
+    await click(button('Open in another program')!);
+    const of = opening();
+    expect(sent('preview.step')).toEqual([['preview.step', { by: 1, opening: of }]]);
+    expect(sent('preview.retry')).toEqual([['preview.retry', { opening: of }]]);
+    expect(sent('preview.saveAs')).toEqual([['preview.saveAs', { opening: of }]]);
+    expect(sent('preview.openWith')).toEqual([['preview.openWith', { opening: of }]]);
+    for (const [, req] of sent('preview.layout')) expect(req).toMatchObject({ opening: of });
+  });
+});
+
+describe('a held key', () => {
+  const press = (key: string, repeat: boolean, at: Element = document.activeElement!) => {
+    const e = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true });
+    at.dispatchEvent(e);
+    return e.defaultPrevented;
+  };
+  it.each(['Enter', ' '])('%j opens or closes once: its repeats do nothing on the chip and in the bar', async (key) => {
+    chip(1).focus();
+    expect(press(key, false)).toBe(false);
+    await open(); // (what the key does on a button; jsdom makes no click of it)
+    expect(document.activeElement).toBe(button('Close preview'));
+    expect(press(key, true)).toBe(true);
+    await main({ phase: 'problem', problem: { code: 'failed' } });
+    expect(press(key, true, button('Try again')!)).toBe(true);
+    expect(press(key, false)).toBe(false); // pressed again: it counts
+    await click(button('Close preview')!);
+    expect(document.activeElement).toBe(chip(1));
+    expect(press(key, true)).toBe(true);
+    // Wherever the focus goes while it is held.
+    const list = document.body.appendChild(Object.assign(document.createElement('div'), { tabIndex: 0 }));
+    expect(press(key, true, list)).toBe(true);
+    expect(press(key, false, list)).toBe(false);
+    expect(press(key, true, list)).toBe(false); // its own hold
+  });
+  it('leaves the other keys alone', () => {
+    expect(press('ArrowDown', true, chip(1))).toBe(false);
+    expect(press('Tab', true, chip(1))).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { compile } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { tooMuchAt } from '../../shared/nesting';
+import { personLine } from '../../shared/personName';
 import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../../shared/wordsApart';
 import { htmlToLines } from '../messages/fallbackBody';
 import { letters, withoutPreview } from './hiddenText';
@@ -184,7 +185,7 @@ export function replyReferences(
 
 function whoLine(a: Address | null): string {
   if (!a) return 'someone';
-  return a.name ? `${a.name} <${a.address}>` : a.address;
+  return personLine(a);
 }
 
 function formatDate(ms: number): string {

@@ -14,12 +14,12 @@ it('the calls of a window are known and answered in main; those to the engine ar
 });
 
 it('only ids, tokens and small numbers', () => {
-  const ok = (c: keyof typeof schemas, v: unknown) => schemas[c].safeParse(v).success;
+  const ok = (c: keyof typeof schemas, v: object) => schemas[c].safeParse({ opening: 7, ...v }).success;
   expect(ok('preview.open', { attachmentId: 3 })).toBe(true);
   expect(ok('preview.open', { attachmentId: 3, token: '3f2b8c1e-5d4a-4b7e-9c11-0a1b2c3d4e5f' })).toBe(true);
   for (const v of [{}, { attachmentId: '3' }, { attachmentId: -1 }, { attachmentId: 1.5 }, { attachmentId: 3, token: 'C:\\a.eml' }, { path: 'C:\\a.pdf' }]) expect(ok('preview.open', v), JSON.stringify(v)).toBe(false);
   // Something more is thrown away before main sees it.
-  expect(schemas['preview.open'].parse({ attachmentId: 3, path: 'C:\\x', hold: 'y' })).toEqual({ attachmentId: 3 });
+  expect(schemas['preview.open'].parse({ attachmentId: 3, opening: 7, path: 'C:\\x', hold: 'y' })).toEqual({ attachmentId: 3, opening: 7 });
   expect(ok('preview.step', { by: 1 })).toBe(true);
   expect(ok('preview.step', { by: 2 })).toBe(false);
   expect(ok('preview.focus', { at: 'tools' })).toBe(false);
@@ -28,12 +28,24 @@ it('only ids, tokens and small numbers', () => {
   for (const [k, v] of [['x', NaN], ['width', -1], ['height', Infinity], ['strip', -1], ['y', '84'], ['width', 1e9]] as const) expect(ok('preview.layout', { ...rect, [k]: v }), `${k} ${v}`).toBe(false);
 });
 
+it('every call says which opening it is about', () => {
+  const rect = { x: 0, y: 84, width: 900, height: 490, strip: 0 };
+  const calls = { open: { attachmentId: 3 }, close: {}, step: { by: 1 }, retry: {}, layout: rect, focus: { at: 'start' }, saveAs: {}, openWith: {} };
+  for (const [c, req] of Object.entries(calls)) {
+    const { [`preview.${c}` as 'preview.open']: schema } = schemas;
+    expect(schema.safeParse({ ...req, opening: 1_800_000_000_000 }).success, c).toBe(true);
+    for (const opening of [undefined, 0, -1, 1.5, '7', 2 ** 60]) expect(schema.safeParse({ ...req, opening }).success, `${c} ${opening}`).toBe(false);
+    // Only a close may mean "whatever is open".
+    expect(schema.safeParse({ ...req, opening: null }).success, c).toBe(c === 'close');
+  }
+});
+
 it('main gets the page that asks, not something the page says', async () => {
   const open = vi.fn(() => 'done');
   const page = { id: 5 } as never;
   const deps = { engine: { request: vi.fn() }, mainHandlers: { 'preview.open': open }, log: nullLogger() } as never;
-  expect(await dispatch(deps, 'preview.open', { attachmentId: 3, from: { id: 1 } }, page)).toEqual({ ok: true, value: 'done' });
-  expect(open).toHaveBeenCalledWith({ attachmentId: 3 }, page);
+  expect(await dispatch(deps, 'preview.open', { attachmentId: 3, opening: 7, from: { id: 1 } }, page)).toEqual({ ok: true, value: 'done' });
+  expect(open).toHaveBeenCalledWith({ attachmentId: 3, opening: 7 }, page);
 });
 
 it('an .eml file: its files without the pictures in the text; a closed or wrong token gives nothing', async () => {

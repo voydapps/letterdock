@@ -1,4 +1,5 @@
 import type { ConversationParticipant, ConversationRow } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 
 /** Names for the first line of a conversation row (DESIGN-SPEC 3.10.2): up to 3, then "+N". */
 export interface ParticipantView {
@@ -6,13 +7,9 @@ export interface ParticipantView {
   more: number;
 }
 
-function fullNameOf(p: ConversationParticipant): string {
-  return p.name?.trim() || p.address;
-}
-
 function firstNameOf(p: ConversationParticipant): string {
-  const full = fullNameOf(p);
-  if (!p.name?.trim()) return full;
+  const full = personName(p);
+  if (full === personAddress(p.address)) return full;
   return full.split(/\s+/)[0] ?? full;
 }
 
@@ -22,7 +19,7 @@ export function participantView(list: ConversationParticipant[]): ParticipantVie
   const unique = new Set(firsts).size === firsts.length;
   return {
     shown: first.map((p) => ({
-      label: p.isMe ? 'me' : unique ? firstNameOf(p) : fullNameOf(p),
+      label: p.isMe ? 'me' : unique ? firstNameOf(p) : personName(p),
       unread: p.hasUnread,
       me: p.isMe,
     })),

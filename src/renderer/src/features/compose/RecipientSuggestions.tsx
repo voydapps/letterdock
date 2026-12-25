@@ -1,6 +1,7 @@
 // The suggestion list under a recipient field (DESIGN-SPEC 3.7.1). It only draws; the field owns the keys.
 import { useEffect, useRef, type ReactNode } from 'react';
 import type { ContactSuggestion } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Icon } from '../../components/Icon';
 import { AccountBadge, Initials } from '../../components/ui';
 import { useApp } from '../../store/app';
@@ -49,7 +50,8 @@ export function hintOf(c: ContactSuggestion, now = Date.now()): string {
 }
 
 export function optionLabel(c: ContactSuggestion, otherAccountName?: string): string {
-  const who = c.name ? `${c.name}, ${c.address}` : c.address;
+  const [name, address] = [personName(c), personAddress(c.address)];
+  const who = name === address ? address : `${name}, ${address}`;
   if (c.isOwn) return `${who}, your account`;
   if (otherAccountName) return `${who}, from ${otherAccountName}`;
   return c.sentCount >= 2 ? `${who}, sent ${c.sentCount} times` : who;
@@ -115,7 +117,9 @@ export function RecipientSuggestions({
           const other = c.otherAccountId ? accounts.find((a) => a.id === c.otherAccountId) : undefined;
           const hint = other && !c.isOwn ? `From ${other.displayName}` : hintOf(c);
           const firstOther = !!other && !items.slice(0, i).some((x) => x.otherAccountId) && i > 0;
-          const shownName = c.name ?? c.address;
+          const address = personAddress(c.address);
+          const shownName = personName(c);
+          const named = shownName !== address;
           const active = i === activeIndex;
           return (
             <div
@@ -136,8 +140,8 @@ export function RecipientSuggestions({
             >
               <Initials name={shownName} />
               <span className="rsug-tx">
-                <span className="rsug-nm">{highlight(shownName, query, c.name ? 'name' : 'address')}</span>
-                {c.name ? <span className="rsug-ad">{highlight(c.address, query, 'address')}</span> : null}
+                <span className="rsug-nm">{highlight(shownName, query, named ? 'name' : 'address')}</span>
+                {named ? <span className="rsug-ad">{highlight(address, query, 'address')}</span> : null}
               </span>
               {other ? (
                 <AccountBadge color={colorOf(other.id)} name={other.displayName} letter={other.badge} />

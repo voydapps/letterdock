@@ -1,4 +1,5 @@
 import type { Account, MessageBody, MessageHeader } from '../../../../shared/ipc';
+import { personAddress } from '../../../../shared/personName';
 import { AccountBadge, Initials } from '../../components/ui';
 import { fullDate, senderName } from '../../lib/format';
 import { canMakeRuleFrom } from '../rules/ruleActions';
@@ -26,16 +27,17 @@ export function HeaderBlock({
 }) {
   const from = header.from;
   const name = senderName(from);
+  const address = from ? personAddress(from.address) : '';
   const allowRule = canMakeRuleFrom(header);
   return (
     <div className="rhead">
-      <Initials name={from?.name?.trim() || from?.address || ''} className="lg" />
+      <Initials name={from ? name : ''} className="lg" />
       <div className="who">
         <div>
           {from ? (
             <AddressButton address={from} accountId={header.accountId} allowRule={allowRule}>
               <span className="nm">{name}</span>
-              {from.name ? <span className="ad"> &lt;{from.address}&gt;</span> : null}
+              {name !== address ? <span className="ad"> &lt;{address}&gt;</span> : null}
             </AddressButton>
           ) : (
             <span className="nm">{name}</span>

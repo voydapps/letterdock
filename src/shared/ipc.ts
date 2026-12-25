@@ -1824,20 +1824,24 @@ export interface IpcMethods {
 
   // Attachment preview (DESIGN-SPEC 3.17). Each window has at most one; all calls are about the one of the window that
   // asks. What happens comes with the events `preview:*` below. Paths never leave main.
+  // `opening`: a number that the window makes for each `preview.open`, never the same twice (not after a reload either).
+  // Every state comes back with it, and a call for an opening that is not the one on screen does nothing. So nothing that
+  // was on its way when the user closed one file and opened the next can touch the next.
   /** The click on a chip. Closes an open preview first. `token`: in a .eml window. Rejects only for a file without a preview. */
-  'preview.open': { req: { attachmentId: number; token?: string }; res: PreviewState };
-  'preview.close': { req: void; res: void };
-  'preview.step': { req: { by: 1 | -1 }; res: void };
+  'preview.open': { req: { attachmentId: number; token?: string; opening: number }; res: PreviewState };
+  /** `null`: whatever is open. For a page that shows none (it has just started). */
+  'preview.close': { req: { opening: number | null }; res: void };
+  'preview.step': { req: { by: 1 | -1; opening: number }; res: void };
   /** "Try again". */
-  'preview.retry': { req: void; res: void };
+  'preview.retry': { req: { opening: number }; res: void };
   /** The place under the bar in CSS pixels of the window. `strip`: free pixels at the bottom for a toast (0: none). Send it when anything of it changes. */
-  'preview.layout': { req: { x: number; y: number; width: number; height: number; strip: number }; res: void };
+  'preview.layout': { req: { x: number; y: number; width: number; height: number; strip: number; opening: number }; res: void };
   /** The focus goes into the view: Tab after the last button of the bar ('start'), Shift+Tab before the first ('end'), or the document. */
-  'preview.focus': { req: { at: 'start' | 'end' | 'document' }; res: void };
+  'preview.focus': { req: { at: 'start' | 'end' | 'document'; opening: number }; res: void };
   /** The original file. For a file that is too large to show it is downloaded now (phase 'downloading' meanwhile). Rejects with DB_ERROR when the disk is full. */
-  'preview.saveAs': { req: void; res: { saved: boolean } };
+  'preview.saveAs': { req: { opening: number }; res: { saved: boolean } };
   /** Not for .eml windows. */
-  'preview.openWith': { req: void; res: void };
+  'preview.openWith': { req: { opening: number }; res: void };
   'attachments.cidData': {
     req: { messageId: MessageId; contentId: string };
     res: { contentType: string; data: Uint8Array } | null;
@@ -2117,8 +2121,12 @@ export type AppEvent =
   | { type: 'ui:emlNotice'; tone: 'error' | 'info'; message: string }
   /** Sent to the main window: show Settings on this page. */
   | { type: 'ui:openSettings'; section: 'mail'; anchor?: 'quick-replies' }
-  /** Everything about the preview of this window, each time something changes. `null`: it is closed; put the focus back. */
-  | { type: 'preview:state'; state: PreviewStateOrNone }
+  /**
+   * Everything about the preview of this window, each time something changes. `null`: it is closed; put the focus back.
+   * `opening`: which one (see `preview.open`). A window that gets a state of one it does not show must close that one:
+   * the view would stay on screen without its bar.
+   */
+  | { type: 'preview:state'; opening: number; state: PreviewStateOrNone }
   /** The focus comes back from the view: Tab past its end ('start' of the bar), Shift+Tab or F6 before its start ('end'). */
   | { type: 'preview:focusBar'; at: 'start' | 'end' }
   /**

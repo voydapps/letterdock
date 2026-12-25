@@ -182,8 +182,8 @@ export const SHORTCUTS: Shortcut[] = [
     id: 'cheatsheet',
     group: 'Global',
     label: 'Show shortcuts',
-    keys: 'Ctrl+/',
-    match: [k('/', { ctrl: true })],
+    keys: 'Ctrl+/ / F1',
+    match: [k('/', { ctrl: true }), k('F1')],
   },
   { id: 'back', group: 'Global', label: 'Close dialog, search or message', keys: 'Esc', match: [k('Escape')] },
   {

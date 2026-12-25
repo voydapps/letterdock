@@ -1,6 +1,7 @@
 // The questions for several senders at once (DESIGN-SPEC 0.8 C2): move, unsubscribe, always to Trash.
 import { useMemo, useRef, useState } from 'react';
 import type { CleanupPreview, SenderRow, SenderUnsubscribe } from '../../../../shared/ipc';
+import { personAddress, personName } from '../../../../shared/personName';
 import { Button, Checkbox, Dialog } from '../../components/ui';
 import { call } from '../../lib/api';
 import { jobBusy } from '../../lib/bulk';
@@ -65,7 +66,7 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
         includeProtected: withPeople,
       },
       total: count,
-      from: `from ${one ? (one.name ?? one.address) : senders(included.length)}`,
+      from: `from ${one ? personName(one) : senders(included.length)}`,
     });
   };
 
@@ -92,7 +93,7 @@ export function BulkMoveDialog({ req, onClose }: { req: Move; onClose: () => voi
           <ul className="cl-list scroll" tabIndex={0} aria-label="Senders">
             {included.map((s) => (
               <li key={s.address}>
-                <span title={s.address}>{s.name ?? s.address}</span>
+                <span title={personAddress(s.address)}>{personName(s)}</span>
                 <span className="cl-num">{num(s.count)}</span>
               </li>
             ))}
@@ -135,7 +136,7 @@ export function AlwaysDialog({ req, onClose }: { req: Many; onClose: () => void 
     if (moving && jobBusy()) return;
     onClose();
     const one = chosen.length === 1 ? chosen[0]! : null;
-    const who = one ? (one.name ?? one.address) : senders(chosen.length);
+    const who = one ? personName(one) : senders(chosen.length);
     if (moving) {
       await runCleanup({
         req: {
@@ -254,7 +255,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
   const [showFailed, setShowFailed] = useState(false);
   const stop = useRef(false);
   const ready = !!info.data && !info.busy;
-  const label = (g: Group) => g.row.name ?? g.row.address;
+  const label = (g: Group) => personName(g.row);
   const theirs = chosen.map((g) => g.row.address);
   const found = useCounted<CleanupPreview>(
     theirs.length > 0 && !run ? JSON.stringify([theirs, req.period]) : null,
@@ -371,7 +372,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
                     )
                   }
                   label={
-                    <span className="cl-acc" title={g.row.address}>
+                    <span className="cl-acc" title={personAddress(g.row.address)}>
                       {label(g)}
                     </span>
                   }
@@ -386,7 +387,7 @@ export function UnsubscribeDialog({ req, onClose }: { req: Many; onClose: () => 
                 const u = g.accounts.find((x) => x.info.available && x.info.auth === 'verified')!;
                 return (
                   <div key={g.row.address} className="cl-pageline">
-                    <span title={g.row.address}>{label(g)}</span>
+                    <span title={personAddress(g.row.address)}>{label(g)}</span>
                     <button
                       type="button"
                       className="link"

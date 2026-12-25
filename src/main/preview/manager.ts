@@ -138,6 +138,8 @@ class WindowPreview {
     readonly win: HostWindow,
     private readonly source: PreviewSource,
     private readonly onClosed: () => void,
+    /** The number the window gave to this opening: it comes back with every state. */
+    readonly opening = 0,
   ) {
     this.state = this.freshState({ id: source.attachmentId, filename: '', size: 0, kind: 'pdf' });
     this.unwatch = d.watchWindow(win, {
@@ -182,7 +184,7 @@ class WindowPreview {
     s.canNext = !s.mailGone && this.index < this.files.length - 1;
     s.canUse = !!this.cur?.held || (s.phase === 'problem' && USABLE.has(s.problem!.code));
     this.state = s;
-    this.tell({ type: 'preview:state', state: s });
+    this.tell({ type: 'preview:state', opening: this.opening, state: s });
   }
 
   private tell(e: AppEvent): void {
@@ -381,7 +383,7 @@ class WindowPreview {
       this.d.log.info({ why }, 'preview closed');
       if (!this.win.isDestroyed()) {
         this.win.setFullScreenable(this.couldFullScreen);
-        this.tell({ type: 'preview:state', state: null });
+        this.tell({ type: 'preview:state', opening: this.opening, state: null });
       }
     }
   }
@@ -650,25 +652,28 @@ export class PreviewManager {
     return this.open_.has(win.id);
   }
 
-  async open(win: HostWindow, source: PreviewSource): Promise<PreviewState> {
+  async open(win: HostWindow, source: PreviewSource, opening?: number): Promise<PreviewState> {
     this.close(win, 'another file');
-    const p: WindowPreview = new WindowPreview(this.d, win, source, () => {
+    const closed = () => {
       if (this.open_.get(win.id) === p) this.open_.delete(win.id);
-    });
+    };
+    const p: WindowPreview = new WindowPreview(this.d, win, source, closed, opening);
     this.open_.set(win.id, p);
     return p.open();
   }
 
-  close(win: { id: number }, why = 'button'): void {
-    this.open_.get(win.id)?.close(why);
+  /** `opening`: only if it is this one (null: any). The window may have opened another file since. */
+  close(win: { id: number }, why = 'button', opening: number | null = null): void {
+    this.of(win, opening)?.close(why);
   }
 
   closeAll(why: string): void {
     for (const p of [...this.open_.values()]) p.close(why);
   }
 
-  of(win: { id: number }): Pick<WindowPreview, 'step' | 'retry' | 'layout' | 'focus' | 'use'> | null {
-    return this.open_.get(win.id) ?? null;
+  of(win: { id: number }, opening: number | null = null): Pick<WindowPreview, 'step' | 'retry' | 'layout' | 'focus' | 'use' | 'close'> | null {
+    const p = this.open_.get(win.id);
+    return p && (opening === null || p.opening === opening) ? p : null;
   }
 
   /** A key in a window of the app. True: the window does not get it. (Its view asks by itself, see viewHost.ts.) */

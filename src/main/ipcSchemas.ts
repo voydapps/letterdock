@@ -4,6 +4,8 @@ import { z } from 'zod';
 import type { IpcChannel, IpcReq } from '../shared/ipc';
 
 const id = z.number().int().nonnegative();
+/** Which preview of a window (shared/ipc.ts, `preview.open`). */
+const opening = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const accountId = z.string().min(1).max(100);
 /** The opaque id of a message opened from a .eml file (a UUID made by main). */
 const emlToken = z.string().regex(/^[A-Za-z0-9-]{8,80}$/);
@@ -391,20 +393,21 @@ export const schemas: Schemas = {
   }),
   'attachments.open': z.object({ attachmentId: id }),
   'attachments.saveAs': z.object({ attachmentId: id }),
-  'preview.open': z.object({ attachmentId: id, token: emlToken.optional() }),
-  'preview.close': none,
-  'preview.step': z.object({ by: z.union([z.literal(1), z.literal(-1)]) }),
-  'preview.retry': none,
+  'preview.open': z.object({ attachmentId: id, token: emlToken.optional(), opening }),
+  'preview.close': z.object({ opening: opening.nullable() }),
+  'preview.step': z.object({ by: z.union([z.literal(1), z.literal(-1)]), opening }),
+  'preview.retry': z.object({ opening }),
   'preview.layout': z.object({
     x: z.number().min(0).max(100_000),
     y: z.number().min(0).max(100_000),
     width: z.number().min(0).max(100_000),
     height: z.number().min(0).max(100_000),
     strip: z.number().min(0).max(1000),
+    opening,
   }),
-  'preview.focus': z.object({ at: z.enum(['start', 'end', 'document']) }),
-  'preview.saveAs': none,
-  'preview.openWith': none,
+  'preview.focus': z.object({ at: z.enum(['start', 'end', 'document']), opening }),
+  'preview.saveAs': z.object({ opening }),
+  'preview.openWith': z.object({ opening }),
   'attachments.cidData': z.object({ messageId: id, contentId: str(500) }),
 
   'compose.openWindow': prepareCompose,

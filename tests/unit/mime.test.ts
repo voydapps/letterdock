@@ -170,6 +170,18 @@ describe('mailto', () => {
       expect(parseMailto(`mailto:${encodeURIComponent(address)}`).to).toEqual([{ address }]); // (as ContactPopover writes it)
     }
   });
+  it('a plus sign after a comma is a space (URLSearchParams writes ", " so); an address in <> is read right or left out', () => {
+    const to = (list: string) => parseMailto(`mailto:${list}`).to.map((a) => a.address);
+    const cc = (query: string) => parseMailto(`mailto:jo@x.com?${query}`).cc.map((a) => a.address);
+    expect(cc('cc=ann@x.com,+bob@y.com')).toEqual(['ann@x.com', 'bob@y.com']);
+    expect(cc(new URLSearchParams({ cc: 'ann@x.com, jane+news@y.com; Bob B <b+c@z.com>' }).toString())).toEqual(['ann@x.com', 'jane+news@y.com', 'b+c@z.com']);
+    expect(to('+a@x.com+,++b@y.com;+%20+c@z.com')).toEqual(['a@x.com', 'b@y.com', 'c@z.com']);
+    expect(to('Jane+Doe+<jane@x.com>')).toEqual(['jane@x.com']);
+    expect(to('%22boss@x.com,+Jane%22+<+jane@x.com+>')).toEqual(['jane@x.com']); // (no name from a link: it could look like another address)
+    expect(to('<jane@x.com,a<b@x.com,a@x.com>b,<>,Jane+<jane>,ok@x.com')).toEqual(['ok@x.com']);
+    expect(to('%2Bjane@x.com')).toEqual(['+jane@x.com']);
+    expect(to(encodeURIComponent('+jane@x.com'))).toEqual(['+jane@x.com']); // (as ContactPopover writes it)
+  });
   it('ignores bad input', () => {
     expect(parseMailto('https://x.com')).toEqual({ to: [], cc: [], bcc: [], subject: '', body: '' });
     expect(parseMailto('mailto:not-an-address').to).toEqual([]);

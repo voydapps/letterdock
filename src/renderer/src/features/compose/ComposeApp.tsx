@@ -763,7 +763,8 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       ) : null}
       {missingText && missingHelp !== null && !sentDone ? (
         <Banner tone="danger" onDismiss={() => setMissingHelp(null)} className="cbanner">
-          {missingText + missingHelp}
+          <div className="cb-files">{missingText}</div>
+          {missingHelp}
         </Banner>
       ) : null}
       {accountBad && account ? (

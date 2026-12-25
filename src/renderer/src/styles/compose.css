@@ -86,9 +86,9 @@
   flex: none;
   overflow-wrap: anywhere;
 }
-/* Long file names in a low window: the text of the mail keeps its place. */
-.cbanner > div {
-  max-height: 30vh;
+/* Long file names in a low window: the text of the mail keeps its place, and what to do stays in sight below them. */
+.cb-files {
+  max-height: 25vh;
   overflow: auto;
 }
 .cfields {

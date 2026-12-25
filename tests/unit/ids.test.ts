@@ -28,10 +28,17 @@ afterEach(() => {
 
 let uid = 0;
 const add = (m: MessageRepo): number => m.upsertHeaders([header({ folderId: 1, uid: ++uid, messageId: `<${uid}@x>` })]).added[0]!;
+/** Many messages in one commit (a commit for each is too slow on a slow disk). The id of the last one. */
+const addMany = (m: MessageRepo, count: number): number =>
+  db.transaction(() => {
+    let id = 0;
+    for (let i = 0; i < count; i++) id = add(m);
+    return id;
+  })();
 
 it('the transaction that moved the number up is taken back: an id that was given after it does not come again', () => {
   const m = new MessageRepo(db);
-  for (let i = 0; i < 1000; i++) add(m); // (the next one moves it up)
+  addMany(m, 1000); // (the next one moves it up)
   const nothing = new Error('taken back');
   expect(() => db.transaction(() => { for (let i = 0; i < 5; i++) add(m); throw nothing; })()).toThrow(nothing);
   const id = add(m);
@@ -85,8 +92,7 @@ it('a repair from an old backup starts far above it: nobody knows what was given
   const m = new MessageRepo(db);
   const first = add(m);
   backupNow(db, { dataDir: dir, now: Date.now() - 86_400_000 });
-  let last = 0;
-  for (let i = 0; i < 2500; i++) last = add(m);
+  const last = addMany(m, 2500);
   db.close();
   writeFileSync(join(dir, 'mail.db'), 'garbage garbage');
   open('repair');

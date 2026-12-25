@@ -25,7 +25,7 @@ import type {
 } from '../../shared/ipc';
 import { isDiskFull, AppException, makeError, toAppError } from '../../shared/errors';
 import { displayFileName } from '../../shared/fileName';
-import { missingFilesText } from '../../shared/missingFiles';
+import { missingFilesText, stillMissing, withHave } from '../../shared/missingFiles';
 import { replaceControlChars } from '../../shared/safety';
 import { findProviderByHost } from '../../shared/providers';
 import { isValidEmail } from '../accounts/autodiscover';
@@ -409,18 +409,13 @@ export class ComposeService implements DraftsApi {
 
   /** Remember what a draft should have and does not have. `told`: "Send" said so already. */
   private noteMissing(draftId: string, attached: { filename: string }[], files: MissingFile[], told: number | null = null): void {
-    const note = files.map((f) => ({ ...f, have: attached.filter((a) => a.filename === f.filename).length }));
+    const note = withHave(files, attached);
     this.repo.setMissing(draftId, note.length > 0 ? { told, files: note } : null);
   }
 
   /** What is still missing: not what the user has added since. */
   private stillMissing(draftId: string, attached: { filename: string }[]): MissingFile[] {
-    const added = new Map<string | null, number>();
-    return (this.repo.missing(draftId)?.files ?? []).filter((f) => {
-      const left = added.get(f.filename) ?? attached.filter((a) => a.filename === f.filename).length - f.have;
-      added.set(f.filename, left - 1);
-      return left <= 0;
-    });
+    return stillMissing(this.repo.missing(draftId)?.files ?? [], attached);
   }
 
   /**

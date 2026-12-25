@@ -12,6 +12,24 @@ const WHY: Record<MissingAttachment['reason'], string> = {
 };
 const MAX_LISTED = 5;
 
+type Named = { filename: string | null };
+const count = (attached: readonly Named[], filename: string | null): number => attached.filter((a) => a.filename === filename).length;
+
+/** With how many attached files have the same name now (`have`): one more later, and the user has added it. */
+export function withHave<T extends Named>(files: readonly T[], attached: readonly Named[]): (T & { have: number })[] {
+  return files.map((f) => ({ ...f, have: count(attached, f.filename) }));
+}
+
+/** What is still missing: not what the user has added since. */
+export function stillMissing<T extends Named & { have: number }>(files: readonly T[], attached: readonly Named[]): T[] {
+  const added = new Map<string | null, number>();
+  return files.filter((f) => {
+    const left = added.get(f.filename) ?? count(attached, f.filename) - f.have;
+    added.set(f.filename, left - 1);
+    return left <= 0;
+  });
+}
+
 function nameOf(f: MissingAttachment): string {
   if (f.filename === null) return f.original ? 'the attachments of the original message' : 'a file';
   const chars = [...displayFileName(f.filename)];

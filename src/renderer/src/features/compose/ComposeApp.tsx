@@ -27,6 +27,7 @@ import { SchedulePickerDialog } from '../scheduled/SchedulePickerDialog';
 
 // The quick replies menu loads the first time it opens (DESIGN-SPEC 3.13.4).
 const QuickReplyMenu = lazy(() => import('../light/QuickReplyMenu'));
+import { missingFilesText, stillMissing, withHave } from '../../../../shared/missingFiles';
 import { whenText } from '../../lib/schedule';
 import { FormatBar, RichEditor, type RichEditorHandle, type ToolbarState } from './RichEditor';
 
@@ -132,6 +133,10 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   const [sending, setSending] = useState(false);
   const [sentDone, setSentDone] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
+  // Files that could not come along (Forward, a reopened draft). Said from the start, less what the user adds. The first
+  // Send is refused with the same words and what to do: that is `missingHelp`, so nothing is said twice. Null: closed by hand.
+  const [couldNotCome] = useState(() => withHave(draft.missingAttachments ?? [], draft.attachments));
+  const [missingHelp, setMissingHelp] = useState<string | null>('');
   const [toError, setToError] = useState<string | null>(null);
   const [fixError, setFixError] = useState<{ kind: RecipientKind; text: string } | null>(null);
   const [confirm, setConfirm] = useState<Confirm>(null);
@@ -169,6 +174,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
 
   const account = accounts.find((a) => a.id === accountId);
   const total = atts.reduce((n, a) => n + a.size, 0);
+  const missingText = missingFilesText(stillMissing(couldNotCome, atts));
 
   // Text typed in a recipient box but not yet a chip. A complete address counts as a recipient when
   // saving or sending; anything else is never stored as one (and blocks Send).
@@ -478,7 +484,8 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         setConfirm('subject');
         return;
       }
-      if (!skip.attach && atts.length === 0 && pending.length === 0 && mentionsAttachment(editor.current?.getOwnText() ?? '')) {
+      // (with a missing file the engine asks, and it knows the name)
+      if (!skip.attach && !missingText && atts.length === 0 && pending.length === 0 && mentionsAttachment(editor.current?.getOwnText() ?? '')) {
         setConfirm('attach');
         return;
       }
@@ -499,10 +506,11 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       } catch (e) {
         setSending(false);
         const err = asAppError(e);
-        setBanner(err.message);
+        if (missingText && err.message.startsWith(missingText)) setMissingHelp(err.message.slice(missingText.length));
+        else setBanner(err.message);
       }
     },
-    [sending, to, cc, bcc, total, subject, atts.length, pending.length, buildReq, withPending, draft.draftId],
+    [sending, to, cc, bcc, total, missingText, subject, atts.length, pending.length, buildReq, withPending, draft.draftId],
   );
   const trySendRef = useRef(trySend);
   useEffect(() => {
@@ -751,6 +759,11 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       {banner ? (
         <Banner tone="danger" onDismiss={() => setBanner(null)} className="cbanner">
           {banner}
+        </Banner>
+      ) : null}
+      {missingText && missingHelp !== null && !sentDone ? (
+        <Banner tone="danger" onDismiss={() => setMissingHelp(null)} className="cbanner">
+          {missingText + missingHelp}
         </Banner>
       ) : null}
       {accountBad && account ? (

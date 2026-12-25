@@ -84,6 +84,12 @@
 .cbanner {
   margin: 8px 12px 0;
   flex: none;
+  overflow-wrap: anywhere;
+}
+/* Long file names in a low window: the text of the mail keeps its place. */
+.cbanner > div {
+  max-height: 30vh;
+  overflow: auto;
 }
 .cfields {
   flex: none;

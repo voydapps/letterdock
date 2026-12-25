@@ -237,7 +237,12 @@ export class MessageService {
     }
     const loaded = this.download(id, row, auto, opened);
     // It cannot be downloaded now: its text is here. (Who needs the files asks `filesUnknown` again.)
-    return noFiles ? loaded.catch(() => this.buildBody(this.requireRow(id), false, cached)) : loaded;
+    if (!noFiles) return loaded;
+    return loaded.catch(() => {
+      const now = this.requireRow(id);
+      opened();
+      return this.buildBody(now, false, cached);
+    });
   }
 
   private download(id: MessageId, row: MessageRow, auto: boolean, opened: () => void): Promise<MessageBody> {

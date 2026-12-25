@@ -6,7 +6,7 @@ import MailComposer from 'nodemailer/lib/mail-composer';
 import { compile } from 'html-to-text';
 import type { Address, ComposeMode, MessageBody } from '../../shared/ipc';
 import { isValidEmail } from '../accounts/autodiscover';
-import { nestedDeeperAt } from '../../shared/nesting';
+import { tooMuchAt } from '../../shared/nesting';
 import { APART_FORMATTERS, APART_SELECTORS, joinNoWidth } from '../../shared/wordsApart';
 import { htmlToLines } from '../messages/fallbackBody';
 import { letters, withoutPreview } from './hiddenText';
@@ -37,7 +37,7 @@ let converter: ((html: string) => string) | null = null;
 
 /** HTML to readable plain text (for the text/plain alternative and for quoting). */
 export function htmlToPlain(html: string): string {
-  if (nestedDeeperAt(html) >= 0) return htmlToLines(html); // it would take the converter up to 10 seconds
+  if (tooMuchAt(html) >= 0) return htmlToLines(html); // it would take the converter many seconds
   // Made once: reading all the settings takes longer than a small mail.
   converter ??= compile({
     wordwrap: false,
@@ -55,7 +55,11 @@ export function htmlToPlain(html: string): string {
       { selector: 'script', format: 'skip' },
     ],
   });
-  return converter(joinNoWidth(html));
+  try {
+    return converter(joinNoWidth(html));
+  } catch {
+    return htmlToLines(html); // (it can not count a list from 10000 in Roman numbers, for example)
+  }
 }
 
 const MAX_QUOTE_CHARS = 200_000;

@@ -235,6 +235,45 @@ describe('compared with 0.9.1', () => {
   });
 });
 
+describe('levels of quotes and lists', () => {
+  const time = (f: () => unknown) => {
+    const t = performance.now();
+    f();
+    return performance.now() - t;
+  };
+  const LINE = '<div>Some words of an answer, as people write them, and a few more here.</div>';
+  const thread = (levels: number, bytes: number) =>
+    `<div>${`${LINE.repeat(Math.floor(bytes / levels / LINE.length))}<p>On Monday Bob wrote:</p><ul><li>a</li><li>b</li></ul><blockquote type="cite">`.repeat(levels)}${'</blockquote>'.repeat(levels)}</div>`;
+
+  it.each([[30, 1000], [50, 1000], [50, 50], [90, 500]])('a long thread with %i levels and %i KB reads as before', (levels, kb) => {
+    const html = thread(levels, kb * 1024);
+    const text = htmlToPlain(html);
+    expect(text).toBe(oldHtmlToPlain(html));
+    expect(text).toContain(`\n${'> '.repeat(levels - 1)}Some words`);
+  });
+
+  it.each([
+    ['quotes', '<blockquote>', 400, 'x<br>'],
+    ['lists', '<ul><li>', 200, 'x<br>'],
+    ['numbered lists', '<ol><li>', 200, '<div>x</div>'],
+    ['both, with paragraphs', '<blockquote><ul><li>', 100, '<p>x'],
+    ['lines in <pre>', `${'<blockquote>'.repeat(300)}<pre>`, 1, 'x\n'],
+    ['text without tags for lines', '<blockquote>', 400, '<option>x'],
+  ])('many levels times many lines: %s', (_name, open, levels, piece) => {
+    const size = 1024 * 1024;
+    const html = `first ${open.repeat(levels)}${piece.repeat(size / piece.length)}`;
+    const plain = LINE.repeat(size / LINE.length);
+    htmlToPlain(plain);
+    const normal = Math.max(20, time(() => htmlToPlain(plain)));
+    const took = time(() => expect(htmlToPlain(html)).toMatch(/^first/));
+    expect(took).toBeLessThan(15 * normal);
+  }, 120_000);
+
+  it('a numbered list that the library can not count', () => {
+    expect(htmlToPlain('<p>a</p><ol type="i" start="10000"><li>b</li></ol>')).toMatch(/^a\s+b$/);
+  });
+});
+
 describe('big and hostile mail', () => {
   const fill = (piece: string, size = 1024 * 1024) => piece.repeat(Math.ceil(size / piece.length));
   const nested = (start: string, inner: string) => fill(start.repeat(990) + inner + '</td></tr></table>'.repeat(990));
@@ -265,8 +304,11 @@ describe('big and hostile mail', () => {
     ['pictures', fill('<img>')],
     ['a long style', `<span style="${fill('; ')}">x</span>`],
     ['a style of spaces', `<span style="${fill(' ')}">x</span>`],
-  ])('%s: no overflow, and not slower than a few seconds', (_name, html) => {
-    expect(time(() => htmlToPlain(html))).toBeLessThan(5000);
+  ])('%s: no overflow, and not much slower than a plain mail of that size', (_name, html) => {
+    const plain = fill('<div>Some words of an answer, as people write them, and a few more here.</div>');
+    htmlToPlain(plain);
+    const normal = Math.max(20, time(() => htmlToPlain(plain)));
+    expect(time(() => htmlToPlain(html))).toBeLessThan(20 * normal);
   });
 
   it('text below the depth limit is cut, as before', () => {

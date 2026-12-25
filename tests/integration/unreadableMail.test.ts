@@ -117,8 +117,13 @@ it('HTML with 40,000 nested elements opens as text, also with the real worker, a
   expect(h!.engine.ctx.messages.isBodyBlocked(row(id))).toBe(true);
 });
 
-it.each([['<li><td>'], ['<p><li>word ']])('1 MB of %s: opening, replying and saving the draft do not hold up the engine', async (piece) => {
-  const c = await boot([withBody('nested', `<p>First line</p>${piece.repeat(Math.ceil((1024 * 1024) / piece.length))}`)], { parseWorkerFile: REAL_PARSE_WORKER });
+it.each([
+  ['cells in list items', '', '<li><td>'],
+  ['list items in paragraphs', '', '<p><li>word '],
+  ['lines in 400 quotes', '<blockquote>'.repeat(400), 'x<br>'],
+  ['lines in 200 lists', '<ul><li>'.repeat(200), 'x<br>'],
+])('1 MB of %s: opening, replying and saving the draft do not hold up the engine', async (_name, start, piece) => {
+  const c = await boot([withBody('nested', `<p>First line</p>${start}${piece.repeat(Math.ceil((1024 * 1024) / piece.length))}`)], { parseWorkerFile: REAL_PARSE_WORKER });
   const id = c.id('nested');
   const { engine } = h!;
   let last = performance.now();
@@ -137,7 +142,7 @@ it.each([['<li><td>'], ['<p><li>word ']])('1 MB of %s: opening, replying and sav
   });
   await new Promise((r) => setTimeout(r, 50));
   clearInterval(watch);
-  expect(longest).toBeLessThan(2000);
+  expect(longest).toBeLessThan(1500);
 }, 60_000);
 
 it('ordinary mail leaves no mark', async () => {

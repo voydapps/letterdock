@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.10.0 - 2026-12-26
+<!-- hero: See pictures and PDF files without leaving Letterdock. -->
+### New
+- See pictures (PNG, JPEG, GIF, WebP) and PDF files from a message inside Letterdock. Click the file: you can zoom, turn, search in a PDF and go to the next file. "Save as" and "Open in another program" are still there.
+- Nothing is downloaded before you click. The file is shown in a locked view without internet access, and a link in a PDF always asks first and shows where it goes.
+- F1 opens the list of shortcuts, the same as Ctrl+/. Both also work after you clicked inside a message.
+
+### Changed
+- When a file cannot come along in a forward or a draft, Letterdock names it and stops the first Send. Before, the message could go out without it.
+- The question before a file is opened always shows the real ending of its name.
+
+### Fixed
+- Text from tables no longer sticks together when you reply, forward, print or paste.
+- Search finds more words in newsletters, also in mail you already have. This runs by itself in the background after the update.
+- After a message was stored again, one of its files could be mixed up with a file of another message. This can no longer happen.
+- A message with endless nested HTML no longer blocks the app when you reply to it or print it.
+- Hidden marks in a sender's name or a subject can no longer turn the text around. Hebrew, Arabic and Persian still read right.
+
 ## 0.9.1 - 2026-12-24
 ### Fixed
 - The hidden preview line of many newsletters no longer shows up in the text when you reply or forward.

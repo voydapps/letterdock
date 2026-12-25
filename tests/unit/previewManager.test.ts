@@ -285,11 +285,13 @@ describe('every way out: the view first and at once, then the file, one time eac
     const v = await show();
     const hold = given[0]!;
     order.length = 0;
+    win.focused = 0;
     ways[name]!(v);
     // Synchronously: nobody was waited for.
     expect(v.destroyed).toBe(1);
     expect(order.slice(0, 2)).toEqual(['view gone', 'released']);
     expect(released).toEqual([hold]);
+    expect(win.focused).toBe(1); // the page that had the keys is gone: the window gets them
     m.close(win);
     m.close(win);
     gone();

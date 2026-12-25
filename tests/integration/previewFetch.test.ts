@@ -153,9 +153,7 @@ it('each error has its state', async () => {
   expect(files()).toEqual([]);
   disk.full = false;
   expect(held()).toBe(0);
-  // The mail is gone from the server, but this PC does not know yet.
-  const uid = h.inboxMessages(h.engine.sessions.statuses()[0]!.accountId)[0]!;
-  expect(uid.id).toBe(messageId);
+  // The server refuses.
   imap.rejectCommands(['UID FETCH', 'FETCH'], 'Internal error');
   expect(await fails(get(ids[0]!))).toBe('failed');
   expect(await fails(get(ids[0]!), false)).toBe('offline');
@@ -163,5 +161,36 @@ it('each error has its state', async () => {
   // The number means nothing (any more).
   expect(await fails(get(999_999))).toBe('gone');
   expect(await fails(listFiles(engine, { attachmentId: 999_999 }))).toBe('gone');
+  expect(held()).toBe(0);
+}, 60_000);
+
+it('no network: said within seconds, not "downloading" for ever; and it works when the network is back', async () => {
+  // Windows says so.
+  await h.engine.handle('system.networkChanged', { online: false });
+  let at = performance.now();
+  expect(await fails(get(ids[0]!), false)).toBe('offline');
+  expect(performance.now() - at).toBeLessThan(3000);
+  await h.engine.handle('system.networkChanged', { online: true });
+  const f = await get(ids[0]!);
+  expect(f.size).toBe(PDF.length);
+  f.release();
+  await waitFor('let go', () => held() === 0);
+  // The server cannot be reached at all.
+  h.engine.ctx.db.prepare('UPDATE attachment SET cached_path = NULL').run();
+  await proxy.close();
+  at = performance.now();
+  expect(await fails(get(ids[0]!))).toBe('failed');
+  expect(performance.now() - at).toBeLessThan(15_000);
+  expect(held()).toBe(0);
+}, 60_000);
+
+it('the mail is gone from the server and this PC does not know yet: gone', async () => {
+  imap.dropConnections();
+  const uid = (h.engine.ctx.db.prepare('SELECT uid FROM message WHERE id = ?').get(messageId) as { uid: number }).uid;
+  await h.engine.handle('system.networkChanged', { online: false });
+  await imap.expunge('INBOX', uid);
+  void h.engine.handle('system.networkChanged', { online: true });
+  expect(await fails(get(ids[0]!))).toBe('gone');
+  expect(files()).toEqual([]);
   expect(held()).toBe(0);
 }, 60_000);

@@ -13,6 +13,8 @@ export class ViewHost {
   private readonly session: ViewSession;
   /** The contents that are being made right now belong to a preview. */
   private making = false;
+  /** Windows with a view, by number. */
+  private readonly shown = new Set<number>();
 
   constructor(pageDir: string) {
     this.session = new ViewSession(pageDir);
@@ -93,7 +95,11 @@ export class ViewHost {
       destroy: () => {
         if (over) return;
         over = true;
+        this.shown.delete(win.id);
         this.session.remove(served);
+        // The manager gives the focus back to a window that is in front. Another one gets it when the user comes back to
+        // it: Windows would give it to the view that is gone, and no key would arrive.
+        if (!win.isDestroyed() && !win.isFocused()) win.once('focus', () => this.shown.has(win.id) || win.webContents.focus());
         try {
           if (!win.isDestroyed()) win.contentView.removeChildView(view);
         } finally {
@@ -107,6 +113,7 @@ export class ViewHost {
     view.setBackgroundColor(o.background);
     view.setBounds(o.bounds);
     win.contentView.addChildView(view);
+    this.shown.add(win.id);
     served.commands.send(o.first(served.offer(o.file)));
     void ready.then(async () => {
       if (over) return;

@@ -116,7 +116,7 @@ export class ServedView {
 }
 
 type BodyInit = ConstructorParameters<typeof Response>[0];
-const SAFE = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
+const SAFE = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'X-DNS-Prefetch-Control': 'off' };
 const gone = () => new Response(null, { status: 404 });
 
 /** The built page: plain names in plain folders, no way out of the folder. */

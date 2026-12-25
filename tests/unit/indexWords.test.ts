@@ -24,6 +24,7 @@ describe('words of HTML in the index and in previews', () => {
     ['blocks', 'a<div>b</div>c<br>d<li>e</li>f<center>g</center>h<dt>i</dt>j<hr>k<img src="x">l<option>m', 'a b c d e f g h i j k l m'],
     ['a part of a word', '<b>W</b>ord auto<wbr>mobile H<sub>2</sub>O w<font color="red">o</font>rd <b><i>W</i></b>ord', 'Word automobile H2O word Word'],
     ['signs after a word', '<b>Hello</b>, you: <i>20</i>%', 'Hello, you: 20%'],
+    ['a note', 'price<sup>1</sup> Brand<sup>TM</sup>', 'price 1 Brand TM'],
     ['links in a row', '<a href="x">Shop</a><a href="y">Sale</a>', 'Shop Sale'],
     ['two elements in a row', '<span>Home</span><span>About</span><b>us</b><b>all</b>', 'Home About us all'],
     ['a class or a style that can set it apart', '<span class="t">a</span>b<b style="display:block">c</b>d<span style="padding-left:9px">e</span>f', 'a b c d e f'],
@@ -39,7 +40,7 @@ describe('words of HTML in the index and in previews', () => {
   });
 
   it('random mail: the same words, none joined and none split', () => {
-    const LETTER = ['b', 'i', 'u', 'em', 'strong', 'span', 'font color="red"', 'sup', 'small'];
+    const LETTER = ['b', 'i', 'u', 'em', 'strong', 'span', 'font color="red"', 'sub', 'small'];
     const APART = ['td', 'th', 'tr', 'li', 'div', 'p', 'h1', 'center', 'dt', 'dd', 'a href="x"', 'span class="a"', 'b style="display:block"', 'address', 'caption', 'option', 'pre'];
     const end = (tag: string) => `</${tag.split(' ')[0]}>`;
     for (let seed = 1; seed <= 3000; seed++) {

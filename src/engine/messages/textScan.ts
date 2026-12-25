@@ -49,8 +49,8 @@ export function replaceBlocks(s: string, names: string[]): string {
   return pos === 0 ? out + s : out + s.slice(pos);
 }
 
-/** Tags for the look of letters: they can stand inside a word. (A link is not one: links in a row are seen apart.) */
-const LETTER_TAGS = new Set('b i u s em strong small big font span sub sup mark ins del strike tt wbr'.split(' '));
+/** Tags for the look of letters: they can stand inside a word. (Not a link: links in a row are seen apart. Not sup: "price<sup>1</sup>" is a word and a note.) */
+const LETTER_TAGS = new Set('b i u s em strong small big font span sub mark ins del strike tt wbr'.split(' '));
 /** With a class or one of these styles, an element can stand apart from the text around it. */
 const MAY_BE_APART = /\b(?:class|id)\b|display|position|float|width|height|padding|margin|border/i;
 const MAX_ATTRS = 500;

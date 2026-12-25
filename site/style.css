@@ -554,7 +554,7 @@ h3 {
   }
 }
 
-/* features: compact tiles, 13 of them open in place (no JS needed) */
+/* features: compact tiles, 14 of them open in place (no JS needed) */
 .tiles {
   display: grid;
   gap: 12px;

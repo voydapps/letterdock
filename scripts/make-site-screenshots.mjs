@@ -12,6 +12,8 @@
 //      the picture to the exact size from the website spec, and writes
 //      site/screenshots/<name>.png (palette-optimized) and <name>.webp (quality 82), plus the
 //      native 2x capture for the screenshot viewer: site/screenshots/full/<name>.png and .webp.
+//   A shot with `view` also shows an attachment: the app draws its bar, and the file is shown by the real preview page
+//   (src/renderer/preview), opened alone at the size and place the app asked for, as the view of main does.
 //   5. Makes site/og.png (1200x630 social card) and the favicons from build/icon.svg.
 //
 // Needs (one time):  npm install   and   npx playwright install chromium
@@ -94,6 +96,84 @@ async function decorate(page) {
     d.innerHTML = html;
     bar.appendChild(d);
   }, CAPTION_HTML);
+}
+
+// ---------- the attachment preview ----------
+// In the app the file is shown by a page of its own in a locked view on top of the window (src/main/preview). A browser
+// has no such view. So this script is that page's "main": it gives the real page its one command and its file, takes a
+// picture of it at the place the app asked for, and lays it over the picture of the window.
+
+/** The file that the preview page is showing now. */
+let previewFile = null;
+
+function previewMain() {
+  const pdfjsDir = join(root, 'node_modules', 'pdfjs-dist');
+  return {
+    name: 'site-preview-main',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const path = (req.url ?? '').split('?')[0];
+        const asset = /^\/preview\/pdfjs\/((?:cmaps|standard_fonts|wasm)\/[\w.-]+)$/.exec(path);
+        if (path.startsWith('/signal/')) {
+          res.statusCode = 204;
+          res.end();
+        } else if (path === '/commands' && previewFile) {
+          const { bytes, name, kind, type, dark } = previewFile;
+          res.end(`${JSON.stringify({ do: 'show', kind, type, name, size: bytes.length, file: '/preview-file', look: { dark, accent: null } })}\n`);
+        } else if (path === '/preview-file' && previewFile) {
+          res.setHeader('Content-Type', 'application/octet-stream');
+          res.end(previewFile.bytes);
+        } else if (asset) {
+          res.setHeader('Content-Type', asset[1].endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream');
+          res.end(readFileSync(join(pdfjsDir, asset[1])));
+        } else next();
+      });
+    },
+  };
+}
+
+/** A made-up invoice for the demo mail "Invoice #1187 for October", printed to a real PDF by Chromium. */
+async function invoicePdf(browser) {
+  const rows = [['Website care, October', '1', '480.00'], ['New photos for the shop page', '6', '210.00'], ['Spring menu layout', '1', '150.00']];
+  const page = await browser.newPage();
+  await page.setContent(`<!doctype html><meta charset="utf-8"><style>
+    body { margin: 0; padding: 36px 48px; font: 13px/1.5 Arial, sans-serif; color: #1a1a1a; }
+    header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid #0e6e6e; padding-bottom: 12px; }
+    h1 { margin: 0; font-size: 26px; color: #0e6e6e; } h2 { margin: 0; font-size: 18px; }
+    p { margin: 0; } .dim { color: #5c5c5c; } .to { display: flex; justify-content: space-between; margin: 16px 0; }
+    table { width: 100%; border-collapse: collapse; } th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #d6d6d6; }
+    th:not(:first-child), td:not(:first-child) { text-align: right; } tfoot td { font-weight: 700; font-size: 15px; border-bottom: 0; }
+  </style>
+  <header><div><h2>Priya Nair Design</h2><p class="dim">priya@example.com</p></div><h1>Invoice #1187</h1></header>
+  <div class="to"><p><span class="dim">Bill to</span><br>Anna Rossi<br>anna@example.com</p><p><span class="dim">Date</span> 13 October 2026<br><span class="dim">Due</span> 27 October 2026</p></div>
+  <table><thead><tr><th>Work</th><th>Quantity</th><th>Amount (EUR)</th></tr></thead>
+  <tbody>${rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</tbody>
+  <tfoot><tr><td>Total</td><td></td><td>840.00</td></tr></tfoot></table>`);
+  const bytes = await page.pdf({ width: '740px', height: '400px', printBackground: true });
+  await page.close();
+  return bytes;
+}
+
+/** Lays the preview page over `raw` (the 2x picture of the window), at the place the app gave for the view. */
+async function addView(ctx, page, base, raw, s) {
+  const rect = await page.evaluate(() => window.__fakePreviewRect);
+  if (!rect) throw new Error(`${s.name}: the app did not say where the view goes`);
+  previewFile = { ...(await s.view()), dark: s.theme === 'dark' };
+  const view = await ctx.newPage();
+  view.on('pageerror', (e) => console.warn(`  [${s.name}] preview page error: ${e.message}`));
+  await view.setViewportSize({ width: Math.round(rect.width), height: Math.round(rect.height) });
+  const painted = view.waitForRequest(/\/signal\/\d+\/painted\//, { timeout: 20000 });
+  await view.goto(`${base}/preview/index.html`);
+  await painted;
+  await sleep(800);
+  const picture = await view.screenshot();
+  previewFile = null;
+  // The window's thin border stays on top, as it does in the app (the view ends inside the window).
+  const w = Math.round(rect.width * 2);
+  const h = Math.round(rect.height * 2);
+  const edges = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><path d="M1 0V${h}M${w - 1} 0V${h}" stroke="#808080" stroke-opacity=".45" stroke-width="2"/></svg>`;
+  const framed = await sharp(picture).composite([{ input: Buffer.from(edges) }]).png().toBuffer();
+  return sharp(raw).composite([{ input: framed, left: Math.round(rect.x * 2), top: Math.round(rect.y * 2) }]).png().toBuffer();
 }
 
 // ---------- the pictures ----------
@@ -181,6 +261,21 @@ shot({ name: 'add-account', size: [800, 600], theme: 'light', state: async (page
   await page.getByText(/app password/i).first().waitFor();
   await sleep(500);
 } });
+// 0.10: a PDF from a mail, shown inside Letterdock.
+let invoice = null;
+shot({
+  name: 'preview', size: [1000, 700], theme: 'light',
+  state: async (page) => {
+    await openMessage(page, 'Invoice #1187');
+    await page.getByRole('button', { name: /^Show invoice-1187\.pdf/ }).click();
+    await page.locator('.pv-bar').waitFor();
+    await page.mouse.move(5, 5);
+    await page.evaluate(() => document.activeElement?.blur()); // (in the app the focus is in the view)
+    await sleep(500);
+  },
+  view: async () => ({ bytes: invoice, name: 'invoice-1187.pdf', kind: 'pdf', type: 'application/pdf' }),
+});
+
 // The compose window is its own page. Its "Send later" menu is open.
 shot({
   name: 'send-later', size: [900, 650], theme: 'light', ready: '[contenteditable="true"]',
@@ -269,7 +364,8 @@ async function capture(browser, base, s) {
   if (s.frame !== false) await decorate(page);
   await s.state?.(page);
   await sleep(300);
-  const raw = await page.screenshot({ omitBackground: true, ...(s.crop ? { clip: s.crop } : {}) });
+  let raw = await page.screenshot({ omitBackground: true, ...(s.crop ? { clip: s.crop } : {}) });
+  if (s.view) raw = await addView(ctx, page, base, raw, s);
   await ctx.close();
   return raw;
 }
@@ -278,7 +374,7 @@ async function main() {
   const server = await createServer({
     root: join(root, 'src', 'renderer'),
     configFile: false,
-    plugins: [react()],
+    plugins: [react(), previewMain()],
     server: { host: '127.0.0.1', port: 0 },
     logLevel: 'warn',
   });
@@ -287,6 +383,7 @@ async function main() {
   const browser = await chromium.launch();
   const written = [];
   try {
+    invoice = await invoicePdf(browser);
     for (const s of SHOTS) {
       if (only && !only.includes(s.name)) continue;
       const raw = s.build ? await s.build((o) => capture(browser, base, { theme: s.theme, ...o })) : await capture(browser, base, s);

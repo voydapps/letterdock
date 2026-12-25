@@ -51,6 +51,7 @@
       "description": "A free, open-source email client for Windows with unlimited accounts. Your mail stays on your PC.",
       "applicationCategory": "CommunicationApplication",
       "operatingSystem": "Windows 10, Windows 11",
+      "featureList": ["Unlimited email accounts", "One inbox for all accounts", "Search across accounts", "See pictures and PDF files inside the app", "Send later", "Rules", "Works offline", "Blocked pictures until you allow them"],
       "softwareVersion": "0.9.1",
       "isAccessibleForFree": true,
       "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
@@ -110,7 +111,7 @@
     </div>
     <p class="small">Free and open source (MIT) · Windows 10 and 11, 64-bit · about 100 MB</p>
     <p class="small">Not sure it is safe? <a href="#install">See how to install</a>. If the download does not start, <a href="https://github.com/voydapps/letterdock/releases/latest">open the download page</a>.</p>
-    <p class="whatsnew"><!-- whatsnew:start --><span class="chip">New in 0.9.0</span> A clearer list, text in messages as big as you like, and fewer waits.<!-- whatsnew:end --> <a href="changelog.html">See what changed</a></p>
+    <p class="whatsnew"><!-- whatsnew:start --><span class="chip">New in 0.10.0</span> See pictures and PDF files without leaving Letterdock.<!-- whatsnew:end --> <a href="changelog.html">See what changed</a></p>
     <div class="hero-shot">
       <a class="zoom" href="screenshots/full/hero-light.png" aria-label="Enlarge screenshot: Unified inbox"><picture>
         <source data-t="dark" data-m="(max-width: 600px)" media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="screenshots/hero-mobile-dark.webp" type="image/webp">
@@ -183,6 +184,17 @@
         <div class="more">
           <p>One search box looks through every account at once. It stays quick on very large mailboxes. We tested with 50,000 emails.</p>
           <a class="zoom" href="screenshots/full/search.png" aria-label="Enlarge screenshot: Search across accounts"><picture><source srcset="screenshots/search.webp" type="image/webp"><img class="shot" src="screenshots/search.png" width="1000" height="700" loading="lazy" decoding="async" alt="Searching 'invoice' and getting results from several accounts."></picture></a>
+        </div>
+      </details>
+      <details class="tile" name="feat">
+        <summary>
+          <span class="chip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg></span>
+          <span class="t"><strong>Pictures and PDF files</strong><span>See them without leaving Letterdock.</span></span>
+          <span class="plus" aria-hidden="true"></span>
+        </summary>
+        <div class="more">
+          <p>Click a picture (PNG, JPEG, GIF, WebP) or a PDF in a message. You can zoom, turn, search in a PDF and go to the next file. Nothing is downloaded before you click. The file is shown in a locked view without internet access, and a link in a PDF always asks first and shows where it goes. Save as and Open in another program are still there.</p>
+          <a class="zoom" href="screenshots/full/preview.png" aria-label="Enlarge screenshot: Pictures and PDF files"><picture><source srcset="screenshots/preview.webp" type="image/webp"><img class="shot" src="screenshots/preview.png" width="1000" height="700" loading="lazy" decoding="async" alt="An invoice in a PDF file, shown inside Letterdock with buttons to close, save, zoom, turn and search."></picture></a>
         </div>
       </details>
       <details class="tile" name="feat">
@@ -297,10 +309,6 @@
         </div>
       </details>
       <div class="tile plain">
-        <span class="chip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M4 5h16v14H4zM7 10l3 2-3 2M12 15h5"/></svg></span>
-        <span class="t"><strong>Command box</strong><span>Press Ctrl+K, then type a folder or a command.</span></span>
-      </div>
-      <div class="tile plain">
         <span class="chip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7"/></svg></span>
         <span class="t"><strong>Pin and mute</strong><span>Pin mail to the top. Mute a thread so new replies skip your inbox.</span></span>
       </div>
@@ -314,7 +322,7 @@
       </div>
       <div class="tile plain">
         <span class="chip-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8"/></svg></span>
-        <span class="t"><strong>Keyboard shortcuts</strong><span>Outlook keys, or Gmail-style keys such as J, K and R. Pick one in Settings.</span></span>
+        <span class="t"><strong>Keyboard and commands</strong><span>Ctrl+K finds a command. F1 lists the keys, Outlook or Gmail style.</span></span>
       </div>
     </div>
   </div>
@@ -411,7 +419,7 @@
       <div class="card">
         <h3>Letterdock talks to</h3>
         <ul>
-          <li>Your email provider&rsquo;s servers, to get and send your mail (for example Gmail or Yahoo).</li>
+          <li>Your email provider&rsquo;s servers, to get and send your mail (for example Gmail or Yahoo). If a file you open is not on your PC yet, it comes from there.</li>
           <li>GitHub, to check if there is a newer version of Letterdock. No personal data is sent.</li>
           <li>Websites that supply pictures in an email, but only after you allow images for that message or sender. Known tracking pictures stay blocked, and Letterdock tells you when a message had them.</li>
           <li>The sender of a mailing list, only when you click Unsubscribe. Depending on the message, Letterdock sends a short request, sends an email from your account, or opens the sender&rsquo;s page in your browser after asking you.</li>
@@ -424,6 +432,7 @@
           <li>Send your mail, contacts or passwords to us. We have no servers.</li>
           <li>Track you. There is no telemetry and no analytics.</li>
           <li>Show ads.</li>
+          <li>Give the view that shows a picture or PDF file access to the internet. A link in a PDF asks you first.</li>
           <li>Unsubscribe for you. It happens only when you click.</li>
         </ul>
       </div>
@@ -445,6 +454,7 @@
       <details><summary>Is Letterdock an alternative to Outlook or Thunderbird?</summary><div class="ans"><p>It does the same basic job: read and send mail from many accounts on a Windows PC. Letterdock is newer. Outlook and Hotmail accounts cannot be added yet (Sign in with Microsoft is coming). Try it and see if it fits you.</p></div></details>
       <details><summary>Can I use more than one email account?</summary><div class="ans"><p>Yes. There is no limit. All accounts can share one inbox.</p></div></details>
       <details><summary>Is it safe? Why does Windows warn me?</summary><div class="ans"><p>The installer is not signed with a paid certificate yet, so Windows is careful. The code is public and anyone can check it. See <a href="#install">How to install</a>. Dangerous attachments, such as programs, can only be saved, not opened.</p></div></details>
+      <details><summary>Can I open PDF files and pictures in Letterdock?</summary><div class="ans"><p>Yes: PDF, PNG, JPEG, GIF and WebP files from a message. Click the file to see it inside Letterdock. Nothing is downloaded before you click. To print it, or for other kinds of files, use another program.</p></div></details>
       <details><summary>Where is my mail stored?</summary><div class="ans"><p>On your PC only. Your mail also stays on your provider&rsquo;s server, as always. Removing an account in Letterdock does not delete mail on the server. Letterdock also keeps small backups on your PC of things like your accounts (without passwords), rules, contacts and draft texts. It can repair a damaged mail database.</p></div></details>
       <details><summary>Does Letterdock work without internet?</summary><div class="ans"><p>Yes, for mail you already have. New mail downloads in the background, so your mail opens at once. You can read, search and write replies with no internet. Replies wait in the outbox and go out when you are back online. Send later needs the app to be running.</p></div></details>
       <details><summary>Can Letterdock open .eml files? And .msg?</summary><div class="ans"><p>Yes for .eml. Double-click a saved message, use Open with, drag it onto Letterdock, or press Ctrl+O. Letterdock shows up in Windows Default apps for .eml, but it never makes itself the default. .msg files (from Outlook) are not supported.</p></div></details>

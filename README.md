@@ -10,6 +10,7 @@ Made by voyd.
 
 - Unlimited email accounts (IMAP/SMTP), all in one place
 - One inbox for all accounts, conversations with replied and forwarded marks, search across accounts
+- See pictures (PNG, JPEG, GIF, WebP) and PDF files inside the app: zoom, turn, search in a PDF, go to the next file. Nothing is downloaded before you click, and the view has no internet access
 - Send later, rules that sort mail for you, and offline reading. New mail downloads in the background
 - Never sends a message twice by itself, also after a broken connection. If it is not sure a message left, it tells you
 - Repairs a damaged mail database, and keeps small backups on your PC to help with that
@@ -17,7 +18,7 @@ Made by voyd.
 - Snooze, one-click unsubscribe, quick replies and a command box
 - Notification buttons (Mark as read, Archive, Delete) and an unread number on the taskbar
 - Open and save `.eml` files (Letterdock appears in Windows Default apps for `.eml`; it never makes itself the default)
-- Keyboard shortcuts in Gmail and Outlook styles
+- Keyboard shortcuts in Gmail and Outlook styles (F1 or Ctrl+/ shows the list)
 - Dark mode for emails and blocked pictures until you allow them
 - Automatic updates from GitHub Releases
 - Your mail is stored on your own PC
@@ -41,6 +42,10 @@ Made by voyd.
 | <img src="site/screenshots/email-dark.png" alt="A bright email shown in dark mode inside Letterdock." width="100%"> | <img src="site/screenshots/settings-accounts.png" alt="The Accounts page listing four email accounts and an Add account button." width="100%"> |
 |:---:|:---:|
 | Bright emails in dark mode | Add as many accounts as you like |
+
+| <img src="site/screenshots/preview.png" alt="An invoice in a PDF file, shown inside Letterdock." width="100%"> | <img src="site/screenshots/senders.png" alt="The Senders page, a list of people and companies with how much mail each one sent." width="100%"> |
+|:---:|:---:|
+| PDF files and pictures open inside the app | See who sends you the most |
 
 Website: <https://voydapps.github.io/letterdock/>
 
@@ -85,7 +90,7 @@ Set `LETTERDOCK_DATA_DIR` to run with a throwaway data folder. Set `LETTERDOCK_M
 
 ## Privacy
 
-Letterdock has no telemetry and no analytics, and no Letterdock servers. Your mail, accounts and settings stay on your PC (in `%APPDATA%\Letterdock`). Passwords are kept in Windows protected storage (DPAPI). The app talks to your own mail servers, to GitHub (to check for updates), to your email domain and Thunderbird's public settings list (to find server settings when you add an account), and to image servers only after you allow pictures.
+Letterdock has no telemetry and no analytics, and no Letterdock servers. Your mail, accounts and settings stay on your PC (in `%APPDATA%\Letterdock`). Passwords are kept in Windows protected storage (DPAPI). A file you open comes from your own mail server if it is not on your PC yet. The view that shows a picture or PDF has no internet access. The app talks to your own mail servers, to GitHub (to check for updates), to your email domain and Thunderbird's public settings list (to find server settings when you add an account), and to image servers only after you allow pictures.
 
 ## License
 

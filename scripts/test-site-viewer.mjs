@@ -1,5 +1,5 @@
 // Headless check of the website screenshot viewer:  node scripts/test-site-viewer.mjs [out-dir]  (writes pictures only when out-dir is given)
-// 15 pictures: the hero and the 13 feature tiles (Clean up senders has two). The tile pictures sit in closed <details> and load only when opened.
+// 16 pictures: the hero and the 14 feature tiles (Clean up senders has two). The tile pictures sit in closed <details> and load only when opened.
 import { chromium } from 'playwright';
 import http from 'node:http'; import fs from 'node:fs'; import path from 'node:path';
 const root = path.resolve('site');
@@ -16,9 +16,9 @@ for (const [w,h,scheme] of [[1440,900,'light'],[375,812,'dark'],[320,640,'light'
   pg.on('request',r=>{ if(/\/screenshots\/(?!hero)/.test(r.url())) shotReq.push(r.url()); if(!r.url().startsWith(base)&&!r.url().startsWith('data:')) ext.push(r.url()); });
   shotReq.length=0; await pg.goto(base);
   ok(await pg.evaluate(()=>document.documentElement.scrollWidth<=innerWidth), `${w}: no horizontal scroll`);
-  const n = await pg.locator('a.zoom').count(); ok(n===15, `${w}: 15 zoom links (${n})`);
+  const n = await pg.locator('a.zoom').count(); ok(n===16, `${w}: 16 zoom links (${n})`);
   ok(shotReq.length===0, `${w}: no feature picture requested before a tile is opened (${shotReq.length})`);
-  const SEND = 4; // 0 hero, 1 unified inbox, 2 conversations, 3 search, 4 send later
+  const SEND = 5; // 0 hero, 1 unified inbox, 2 conversations, 3 search, 4 pictures and PDF files, 5 send later
   const third = pg.locator('a.zoom').nth(SEND);
   ok((await third.getAttribute('aria-label')).endsWith('Send later'), `${w}: link ${SEND} is Send later`);
   await third.evaluate(a=>a.closest('details').querySelector('summary').scrollIntoView({block:'center'}));
@@ -29,25 +29,25 @@ for (const [w,h,scheme] of [[1440,900,'light'],[375,812,'dark'],[320,640,'light'
   await pg.keyboard.press('Enter');
   await pg.waitForSelector('dialog.viewer[open]');
   await pg.waitForFunction(()=>{const i=document.querySelector('.v-fig img');return i.complete&&i.naturalWidth>0});
-  ok((await pg.textContent('.v-count'))==='5 / 15', `${w}: counter 5 / 15`);
+  ok((await pg.textContent('.v-count'))==='6 / 16', `${w}: counter 6 / 16`);
   ok((await pg.textContent('figcaption'))==='Send later', `${w}: caption Send later`);
   ok(await pg.evaluate(()=>getComputedStyle(document.documentElement).overflow==='hidden'), `${w}: scroll locked`);
   const g = await pg.evaluate(()=>{const i=document.querySelector('.v-fig img').getBoundingClientRect();const c=document.querySelector('.v-close').getBoundingClientRect();const im=document.querySelector('.v-fig img');return {iw:i.width,ih:i.height,nw:im.naturalWidth,right:innerWidth-c.right,cw:c.width,ch:c.height,fits:i.bottom<=innerHeight&&i.right<=innerWidth,sw:document.documentElement.scrollWidth<=innerWidth}});
   console.log(JSON.stringify(g));
   ok(g.iw<=g.nw+1 && g.fits && g.cw>=44 && g.ch>=44, `${w}: image fits, not upscaled, close 44px`);
   await pg.waitForTimeout(400); if (out) await pg.screenshot({path:`${out}/viewer-${w}.png`});
-  await pg.keyboard.press('ArrowRight'); ok((await pg.textContent('.v-count'))==='6 / 15', `${w}: right arrow`);
-  await pg.keyboard.press('ArrowLeft'); await pg.keyboard.press('ArrowLeft'); ok((await pg.textContent('.v-count'))==='4 / 15', `${w}: left arrow`);
-  await pg.click('.v-next'); ok((await pg.textContent('.v-count'))==='5 / 15', `${w}: next button`);
+  await pg.keyboard.press('ArrowRight'); ok((await pg.textContent('.v-count'))==='7 / 16', `${w}: right arrow`);
+  await pg.keyboard.press('ArrowLeft'); await pg.keyboard.press('ArrowLeft'); ok((await pg.textContent('.v-count'))==='5 / 16', `${w}: left arrow`);
+  await pg.click('.v-next'); ok((await pg.textContent('.v-count'))==='6 / 16', `${w}: next button`);
   for(let i=0;i<4;i++) await pg.keyboard.press('Tab');
   ok(await pg.evaluate(()=>!!document.activeElement.closest('dialog')), `${w}: focus trapped`);
   await pg.keyboard.press('Escape');
   await pg.waitForFunction(()=>!document.querySelector('dialog.viewer[open]'));
-  ok(await pg.evaluate(()=>document.activeElement===document.querySelectorAll('a.zoom')[4]), `${w}: focus returned`);
+  ok(await pg.evaluate(()=>document.activeElement===document.querySelectorAll('a.zoom')[5]), `${w}: focus returned`);
   // backdrop + hero + wrap
   await pg.locator('a.zoom').first().click({force:true}); await pg.waitForSelector('dialog.viewer[open]');
-  ok((await pg.textContent('.v-count'))==='1 / 15', `${w}: hero opens`);
-  await pg.keyboard.press('ArrowLeft'); ok((await pg.textContent('.v-count'))==='15 / 15', `${w}: wraps to the last tile picture`);
+  ok((await pg.textContent('.v-count'))==='1 / 16', `${w}: hero opens`);
+  await pg.keyboard.press('ArrowLeft'); ok((await pg.textContent('.v-count'))==='16 / 16', `${w}: wraps to the last tile picture`);
   // That picture sits in a closed tile (never loaded): the viewer falls back to the link target, the full-size PNG.
   await pg.waitForFunction(()=>{const i=document.querySelector('.v-fig img');return i.complete&&i.naturalWidth>0});
   ok((await pg.textContent('figcaption'))==='Notifications and tray' && (await pg.getAttribute('.v-fig img','src')).endsWith('screenshots/full/notifications.png'), `${w}: closed-tile picture opens from its link`);
@@ -62,7 +62,7 @@ for (const [w,h,scheme] of [[1440,900,'light'],[1440,900,'dark'],[1024,800,'ligh
   const pg = await ctx.newPage(); await pg.goto(base);
   const m = ()=>pg.evaluate(()=>{const s=document.getElementById('features');const nx=s.nextElementSibling;return {sec:s.getBoundingClientRect().height,next:nx.getBoundingClientRect().top+scrollY,doc:document.documentElement.scrollHeight,sw:document.documentElement.scrollWidth<=innerWidth}});
   const closed = await m();
-  const sum = pg.locator('details.tile summary').nth(3); // Send later
+  const sum = pg.locator('details.tile summary').nth(4); // Send later
   await sum.scrollIntoViewIfNeeded(); await sum.click();
   await pg.waitForFunction(()=>document.querySelectorAll('details.tile[open]').length===1);
   await pg.waitForTimeout(300);
@@ -94,7 +94,7 @@ for (const [w,h,scheme] of [[1440,900,'light'],[1440,900,'dark'],[1024,800,'ligh
   ok(await pg.evaluate(()=>document.querySelectorAll('details.tile[open]').length)===(w>=600?0:1), `${w} ${scheme}: click outside closes the overlay (phones keep the in-place tile open)`);
   if (w<600) await sum.click();
   // another tile closes the first
-  await sum.click(); await pg.locator('details.tile summary').nth(5).evaluate(e=>e.focus()); await pg.keyboard.press('Enter');
+  await sum.click(); await pg.locator('details.tile summary').nth(6).evaluate(e=>e.focus()); await pg.keyboard.press('Enter');
   ok(await pg.evaluate(()=>document.querySelectorAll('details.tile[open]').length===1), `${w} ${scheme}: one tile open at a time`);
   await ctx.close();
 }
@@ -112,7 +112,7 @@ for (const [w,scheme] of [[600,'light'],[1000,'light'],[1440,'light'],[1440,'dar
 for (const scheme of ['light','dark']) {
   const ctx = await b.newContext({viewport:{width:1440,height:900},colorScheme:scheme});
   const pg = await ctx.newPage(); await pg.goto(base);
-  const sum = pg.locator('details.tile summary').nth(11); await sum.scrollIntoViewIfNeeded(); await sum.click();
+  const sum = pg.locator('details.tile summary').nth(12); await sum.scrollIntoViewIfNeeded(); await sum.click();
   await pg.waitForFunction(()=>document.querySelectorAll('details.tile[open]').length===1); await pg.waitForTimeout(300);
   const g = await pg.evaluate(()=>{const m=document.querySelector('details.tile[open] .more').getBoundingClientRect();const f=document.getElementById('features').getBoundingClientRect();const el=document.elementFromPoint(m.left+m.width/2,m.bottom-6);return {over:m.bottom-f.bottom,top:!!(el&&el.closest('details.tile[open] .more'))}});
   console.log('deep row', scheme, JSON.stringify(g));

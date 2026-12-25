@@ -2,6 +2,7 @@
 // (http://localhost:5173/?fake=1). Never included in production builds.
 // It mimics the M2/M3 backend behaviour: moved messages keep their id and arrive in
 // `messages:changed.updated`, sends always queue, undo tokens, search, OAuth waiting, outbox.
+import { canPreview, previewKind } from '../../../shared/previewTypes';
 import type {
   ApplyActionRes,
   SelectionApplyReq,
@@ -1969,6 +1970,33 @@ function handle(channel: IpcChannel, req: unknown): Promise<unknown> {
     }
     case 'attachments.cidData':
       return delay(null, 10);
+    // The attachment preview: only the app's own part (the bar). The file is in a view of main, which a browser does
+    // not have. scripts/make-site-screenshots.mjs puts the real preview page at the place that was asked for.
+    case 'preview.open': {
+      const { attachmentId, opening } = r as { attachmentId: number; opening: number };
+      const messageId = Math.floor(attachmentId / 10);
+      const files = (demo?.bodies.get(messageId)?.attachments ?? []).map((a, i) => ({ ...a, id: messageId * 10 + i })).filter((a) => canPreview(a.filename));
+      const at = files.findIndex((a) => a.id === attachmentId);
+      const file = files[at];
+      if (!file) return err('NOT_FOUND', 'That file is gone.');
+      setTimeout(() => {
+        emitLocal({
+          type: 'preview:state',
+          opening,
+          state: {
+            id: attachmentId, attachmentId, filename: file.filename, kind: previewKind(file.filename)!, size: file.size,
+            position: at + 1, count: files.length, phase: 'shown', progress: null, problem: null, mailGone: false,
+            canPrevious: at > 0, canNext: at < files.length - 1, canUse: true,
+          },
+        });
+      }, 30);
+      return delay(undefined, 10);
+    }
+    case 'preview.layout':
+      (window as unknown as { __fakePreviewRect?: unknown }).__fakePreviewRect = r;
+      return delay(undefined, 10);
+    case 'preview.close':
+      return delay(undefined, 10);
     case 'system.networkChanged': {
       // Dev behavior of the offline queue: going offline queues 3 changes for Personal Gmail,
       // coming back online sends them and one is refused for good (the change is undone).

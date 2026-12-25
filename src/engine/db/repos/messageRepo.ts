@@ -1635,6 +1635,21 @@ export class MessageRepo {
     return r ? { text: r.text_plain, html: r.html, incomplete: r.incomplete === 1 } : null;
   }
 
+  /**
+   * This mail has files, and nothing here says which: the row of a draft that was written on this PC (see upsertLocalDraft)
+   * has the text only. Its files are in the data of the draft, or in the mail on the server.
+   */
+  filesUnknown(id: MessageId): boolean {
+    return (
+      this.db
+        .prepare(
+          `SELECT 1 FROM message m JOIN body b ON b.message_pk = m.id
+            WHERE m.id = ? AND m.has_attachments = 1 AND b.raw_z IS NULL AND NOT EXISTS (SELECT 1 FROM attachment WHERE message_pk = m.id)`,
+        )
+        .get(id) !== undefined
+    );
+  }
+
   /** The stored compressed raw source of a cached message, or null when there is none. */
   getRawZ(id: MessageId): Buffer | null {
     const r = this.db.prepare('SELECT raw_z FROM body WHERE message_pk = ?').get(id) as

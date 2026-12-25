@@ -201,6 +201,8 @@ export interface DraftsApi {
    * draft we show already. Returns the ids it removed.
    */
   reconcile(folderId: number, addedIds: number[], words?: ReadonlyMap<number, string>): number[];
+  /** Is this row a draft whose saved text (and list of files) is on this PC? The copy on the server may be older. */
+  hasSavedText(messageId: number): boolean;
   /** Is this row a draft that only exists on this PC so far? */
   isLocalDraft(messageId: number): boolean;
   /** The user deleted a local-only draft: forget it. */

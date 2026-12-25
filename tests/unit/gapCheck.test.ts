@@ -218,6 +218,7 @@ describe('what was moved, deleted or thrown away here does not come back', () =>
     s.ctx.drafts = {
       queuedCount: () => 0,
       flush: async () => undefined,
+      hasSavedText: () => false,
       isLocalDraft: () => false,
       discardRow: async () => undefined,
       reconcile: (_f, ids) => {

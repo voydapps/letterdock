@@ -407,6 +407,13 @@ export class ComposeService implements DraftsApi {
     return { attachments, lost };
   }
 
+  /** The files of a saved draft, and all that is missing. */
+  private async savedFiles(draftId: string, content: SendReq): Promise<{ attachments: DraftAttachment[]; missing: MissingFile[] }> {
+    const { attachments, lost } = await this.filesOf(content.attachmentTokens);
+    const known = this.stillMissing(draftId, attachments);
+    return { attachments, missing: [...known, ...lost.filter((l) => !known.some((k) => k.token === l.token))] };
+  }
+
   /** Remember what a draft should have and does not have. `told`: "Send" said so already. */
   private noteMissing(draftId: string, attached: { filename: string }[], files: MissingFile[], told: number | null = null): void {
     const note = withHave(files, attached);
@@ -464,7 +471,25 @@ export class ComposeService implements DraftsApi {
         missing.push(this.notCopied(a, e));
       }
     }
-    return { attachments, missing: [...missing, ...unknownFiles(src)] };
+    // The row of a draft written here has no list of files: its saved data has it.
+    const own = src.attachments.length > 0 ? null : this.repo.draftByRow(src.id);
+    const content = parseContent(own?.content_json ?? null);
+    if (own && content) {
+      const saved = await this.savedFiles(own.draft_id, content);
+      missing.push(...saved.missing.map(forWindow));
+      for (const a of saved.attachments) {
+        try {
+          // (A copy: the files of the draft go when it is sent or thrown away.)
+          attachments.push(await this.registerFile(this.repo.file(a.tokenId)!.path, a.filename, a.contentType));
+        } catch (e) {
+          missing.push(this.notCopied(a, e));
+        }
+      }
+      return { attachments, missing };
+    }
+    const unknown = unknownFiles(src);
+    if (unknown.length === 0 && this.ctx.messages.filesUnknown(src.id)) unknown.push({ filename: null, original: true, reason: 'offline' });
+    return { attachments, missing: [...missing, ...unknown] };
   }
 
   private notCopied(a: { filename: string | null; size: number }, e: unknown): MissingAttachment {
@@ -668,9 +693,7 @@ export class ComposeService implements DraftsApi {
     if (!d || !content) {
       throw new AppException('NOT_FOUND', 'This draft is no longer available.');
     }
-    const { attachments, lost } = await this.filesOf(content.attachmentTokens);
-    const known = this.stillMissing(draftId, attachments);
-    const missing = [...known, ...lost.filter((l) => !known.some((k) => k.token === l.token))];
+    const { attachments, missing } = await this.savedFiles(draftId, content);
     this.noteMissing(draftId, attachments, missing); // (a new window: it asks again)
     return {
       draftId,
@@ -1461,6 +1484,10 @@ export class ComposeService implements DraftsApi {
     return this.repo
       .releasedCopies(row.account_id)
       .some((c) => c.folder_id === row.folder_id && c.uid === row.uid && c.uidvalidity === uv);
+  }
+
+  hasSavedText(messageId: number): boolean {
+    return parseContent(this.repo.draftByRow(messageId)?.content_json ?? null) !== null;
   }
 
   isLocalDraft(messageId: number): boolean {

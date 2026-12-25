@@ -18,6 +18,24 @@ export const SWITCHED_OFF = {
   additionalArguments: ['--blink-settings=dnsPrefetchingEnabled=false'],
 };
 
+/**
+ * What a page can send to main without a request, and how much it counts. Every one costs main some time, also when nobody
+ * listens. Measured with a page that does it in a loop: `window.open()` (refused, but a line for the console each time)
+ * stopped main for 4 seconds and took 900 MB, `document.title` stopped it for 2 seconds again and again, new page icons
+ * for 18 seconds (each time the list of all icons). This page has no icon and never goes to another address by itself.
+ */
+export const PAGE_EVENTS = {
+  'console-message': 1,
+  'page-title-updated': 1,
+  'did-navigate-in-page': 1,
+  'did-start-navigation': 1,
+  'update-target-url': 1,
+  'will-frame-navigate': 50,
+  'page-favicon-updated': 500,
+};
+/** In ten seconds. A damaged PDF gives some hundred lines for the console. */
+const MAX_PAGE_EVENTS = 3000;
+
 const megabytes = (m: Electron.ProcessMetric) => (m.memory.privateBytes ?? m.memory.workingSetSize) / 1024;
 const sum = (all: Electron.ProcessMetric[], which: (m: Electron.ProcessMetric) => boolean) => all.filter(which).reduce((n, m) => n + megabytes(m), 0);
 const graphics = (all: Electron.ProcessMetric[]) => sum(all, (m) => m.type === 'GPU');
@@ -90,6 +108,17 @@ export class ViewHost {
     wc.on('enter-html-full-screen', () => gone('full screen')); // (refused by the session; this can only be a bug)
     wc.on('render-process-gone', (_e, d) => gone(d.reason));
     wc.on('destroyed', () => gone('it closed itself'));
+    let [events, since] = [0, Date.now()];
+    const count = (weight: number) => {
+      if (over) return;
+      if (Date.now() - since > 10_000) [events, since] = [0, Date.now()];
+      events += weight;
+      if (events <= MAX_PAGE_EVENTS) return;
+      // Its process first: until that is gone it sends more than main can read, and closing would wait behind all of it.
+      wc.forcefullyCrashRenderer();
+      gone('too many events');
+    };
+    for (const [name, weight] of Object.entries(PAGE_EVENTS)) (wc as NodeJS.EventEmitter).on(name, () => count(weight));
     wc.on('did-fail-load', (_e, code, _text, _url, isMain) => isMain && gone(`load ${code}`));
     wc.on('before-input-event', (ev, input) => {
       if (over || on.key(input)) ev.preventDefault();
@@ -99,8 +128,9 @@ export class ViewHost {
     });
 
     // A field for a file (<input type=file>) opens the dialog "Open" of Windows. It stays when the preview is closed, and
-    // the window stands still until the user cancels it. Only this interface can stop it from outside the page. Nobody
-    // waits for the answers: they come when the page is there.
+    // the window stands still until the user cancels it. Only this interface can stop it from outside the page (and
+    // only with `Page.enable`: tried without). Main uses nothing else of it and listens to none of its events. Nobody waits
+    // for the answers: they come when the page is there.
     try {
       wc.debugger.attach('1.3');
       for (const [command, o] of [['Page.enable'], ['Page.setInterceptFileChooserDialog', { enabled: true }]] as const) void wc.debugger.sendCommand(command, o).catch(() => undefined);

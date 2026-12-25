@@ -11,6 +11,7 @@ class Contents extends EventEmitter {
   muted: boolean[] = [];
   mainFrame = {};
   debugger = { attach: vi.fn(), sendCommand: vi.fn(async (_command: string, _o?: object) => ({})) };
+  forcefullyCrashRenderer = vi.fn();
   setAudioMuted = (on: boolean) => void this.muted.push(on);
   isDestroyed = () => this.gone;
   close = vi.fn(() => ((this.gone = true), this.emit('destroyed')));
@@ -72,6 +73,23 @@ it('everything the page does not need is off, by the exact names', () => {
   expect(fake.prefs[0]!.additionalArguments).toEqual(['--blink-settings=dnsPrefetchingEnabled=false']);
   expect(fake.prefs[0]).not.toHaveProperty('preload');
   expect(wc.muted).toEqual([true]);
+});
+it('a page that floods main with events is ended, a chatty one is not', () => {
+  vi.useFakeTimers();
+  try {
+    const { wc, on } = make();
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 2500; i++) wc.emit('console-message');
+      vi.advanceTimersByTime(11_000);
+    }
+    expect(on.gone).not.toHaveBeenCalled();
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    for (let i = 0; i < 6000; i++) wc.emit(i % 2 ? 'page-title-updated' : 'console-message');
+    expect(on.gone).toHaveBeenCalledWith('too many events');
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalled(); // (closing alone waits behind all that is sent already)
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it('a field for a file in the page opens no dialog of Windows', () => {
   const { wc } = make();

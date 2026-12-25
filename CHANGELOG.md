@@ -9,12 +9,16 @@
 
 ### Changed
 - When a file cannot come along in a forward or a draft, Letterdock names it and stops the first Send. Before, the message could go out without it.
+- Send waits for a file that is still being added, and then the message goes out by itself. Before, it could go out without the file. Closing the window waits too, or asks.
 - The question before a file is opened always shows the real ending of its name.
 
 ### Fixed
 - Text from tables no longer sticks together when you reply, forward, print or paste.
 - Search finds more words in newsletters, also in mail you already have. This runs by itself in the background after the update.
 - After a message was stored again, one of its files could be mixed up with a file of another message. This can no longer happen.
+- Files are no longer lost when you forward your own draft, or when a draft comes back from Trash after some days.
+- A file dropped on the text of a new message is added once, not twice.
+- "New message" to an address with a plus sign keeps the address.
 - A message with endless nested HTML no longer blocks the app when you reply to it or print it.
 - Hidden marks in a sender's name or a subject can no longer turn the text around. Hebrew, Arabic and Persian still read right.
 

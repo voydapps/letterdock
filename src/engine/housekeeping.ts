@@ -33,6 +33,8 @@ export interface HousekeepingOptions {
   /** The database file, or null (in memory: no backups). */
   dbFile: string | null;
   nativeBinding?: string;
+  /** The mail was opened by an older version since this one closed it. (Runs in a transaction.) */
+  onOlderVersion?: () => void;
 }
 
 /**
@@ -92,6 +94,8 @@ export class Housekeeping {
   private running: Promise<void> | null = null;
   private lastRequest = 0;
   private uncleanStart = false;
+  /** The start is written down. (Else the end is not either: the next start must see who was here before.) */
+  private started = false;
   /** Backups that must not stay (an account was removed). */
   private replaceBackups = false;
 
@@ -118,8 +122,17 @@ export class Housekeeping {
     this.stopped = false;
     this.lastRequest = this.ctx.now();
     try {
-      this.uncleanStart = this.note('hk.clean_exit') === '0';
-      this.setNote('hk.clean_exit', '0');
+      const end = this.note('hk.clean_exit');
+      this.uncleanStart = end === '0';
+      // Up to 0.9.1 the note is 0 while the app runs and 1 after its end. This version ends with 2, and has a note of its
+      // own. (Not noticed: this version crashed, and then the older one did too.)
+      const older = end === '1' || (end === '0' && this.note('hk.own_exit') === 'closed');
+      this.ctx.db.transaction(() => {
+        if (older) this.opts.onOlderVersion?.();
+        this.setNote('hk.clean_exit', '0');
+        this.setNote('hk.own_exit', 'open');
+      })();
+      this.started = true;
     } catch (e) {
       noteDbError(e);
     }
@@ -164,7 +177,12 @@ export class Housekeeping {
     this.timer = null;
     await this.running?.catch(() => undefined);
     try {
-      this.setNote('hk.clean_exit', '1');
+      if (this.started) {
+        this.ctx.db.transaction(() => {
+          this.setNote('hk.clean_exit', '2');
+          this.setNote('hk.own_exit', 'closed');
+        })();
+      }
     } catch {
       /* the next start checks the database */
     }

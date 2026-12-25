@@ -224,7 +224,7 @@ describe('Housekeeping', () => {
     expect(note('hk.check')).not.toBe(first);
     const second = note('hk.check');
     await again.stop();
-    expect(note('hk.clean_exit')).toBe('1');
+    expect(note('hk.clean_exit')).toBe('2');
     x.later(2 * DAY);
     const third = new Housekeeping(x.ctx, { dbFile: x.dbFile });
     third.start();

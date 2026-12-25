@@ -217,6 +217,7 @@ export function createEngine(opts: EngineOptions): Engine {
   const housekeeping = new Housekeeping(ctx, {
     dbFile: opts.db ? null : join(opts.dataDir, DB_FILE),
     nativeBinding: opts.nativeBinding,
+    onOlderVersion: () => wordsRepair.startOver(),
   });
   ctx.onAccountRemoving = (id) => housekeeping.accountRemoving(id);
   ctx.onAccountStays = (id) => housekeeping.accountStays(id);
@@ -561,7 +562,6 @@ export function createEngine(opts: EngineOptions): Engine {
       phase('snooze', () => snooze.start());
       phase('threadBackfill', () => threadBackfill.start());
       phase('snippetRepair', () => snippetRepair.start(opts.snippetRepairDelayMs ?? 5000));
-      phase('wordsRepair', () => wordsRepair.start(opts.wordsRepairDelayMs ?? 30_000, snippetRepair.whenDone()));
       phase('senders', () => senders.start(opts.senderFillDelayMs));
       // One-time learning from the headers that are already stored (runs in small chunks).
       phase('contactsBackfill', () => {
@@ -576,6 +576,8 @@ export function createEngine(opts: EngineOptions): Engine {
         );
       });
       phase('housekeeping', () => housekeeping.start());
+      // (After it: it knows whether an older version was here.)
+      phase('wordsRepair', () => wordsRepair.start(opts.wordsRepairDelayMs ?? 30_000, snippetRepair.whenDone()));
       if ('repaired' in opened && opened.repaired) repairToldTo(db);
       phases['total'] = Math.round((performance.now() - t0) * 100) / 100;
       ctx.log.debug({ phasesMs: phases }, 'engine start phases');

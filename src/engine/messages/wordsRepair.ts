@@ -1,38 +1,54 @@
-// One-time repair of the search words and the list snippets of downloaded mail (after 0.9.1): words of two table cells
-// stood there as one word, parts of one word as two, and words that are only in the HTML part were missing. Both texts are
-// made again from the stored body as for new mail, and written when they differ. Nothing else of a message is touched.
+// One-time repair of the search words and the list snippets of downloaded mail (after 0.9.1): parts of one word stood there
+// as two words, and words that are only in the HTML part were missing. Nothing else of a message is touched.
+//   The words are made again from both parts as for new mail, and no word that could be found before gets lost.
+//   A snippet only changes its spaces. From which part it was made is not looked at again: that would be a guess.
 // This is not urgent: it uses a small part of the time, and waits on battery and while the user or a sync is busy.
 // The position is kept in the kv table, so no new database version is needed and an older app can still open the file.
-import { promisify } from 'node:util';
-import { inflate as inflateCb } from 'node:zlib';
 import type { EngineContext } from '../context';
-import { isCorrupt, noteDbError } from '../db/dbErrors';
-import { ftsText, isGeneratedText, makeSnippet } from './bodyUtils';
+import { dbProblemKind, noteDbError } from '../db/dbErrors';
+import { ftsText, keepWords, makeSnippet, PREVIEW_CHARS } from './bodyUtils';
 import { getKv, setKv } from './snippetRepair';
 
-const inflate = promisify(inflateCb);
 const PAGE = 50;
 /** Work this long, then rest this many times as long. */
 const WORK_MS = 10;
 const REST = 4;
 const LOOK_AGAIN_MS = 2000;
-/** After an error of the database (a full disk). */
+/** While the database can not be written (a full disk). */
 const RETRY_MS = 10 * 60_000;
+/** A message that can not be read is left out after this many tries ... */
+const TRIES = 3;
+const NEXT_TRY_MS = 1000;
+/** ... and after so many of them, one after the other, it is not the messages: the next start goes on. */
+const MAX_BAD = 20;
 /** The windows load their lists again when they hear of new snippets: not more often than this. */
 const TELL_EVERY_MS = 10_000;
 export const WORDS_KEY = 'index_words_id';
 export const WORDS_DONE = 'index_words_done';
 
-const isDbError = (e: unknown): boolean => String((e as { code?: unknown } | null)?.code ?? '').startsWith('SQLITE_');
+/** It has nothing to do with the message, and it can end by itself. */
+const passes = (e: unknown): boolean => {
+  const kind = dbProblemKind(e);
+  return kind === 'full' || kind === 'locked' || String((e as { code?: unknown } | null)?.code).startsWith('SQLITE_READONLY');
+};
+
+const letters = (s: string): string => s.replace(/\s+/g, '');
+/** The same text with other spaces. (With less spaces, more letters fit in a snippet that was cut.) */
+function sameLetters(old: string, now: string): boolean {
+  const [a, b] = [letters(old), letters(now)];
+  return a === b || (old.length >= PREVIEW_CHARS - 1 && b.startsWith(a));
+}
+/** (Half a character, at a cut, is stored as another one.) */
+const asStored = (s: string): string => Buffer.from(s).toString();
 
 export class WordsRepair {
   private stopped = false;
   private wake: (() => void) | null = null;
   private finished: Promise<void> = Promise.resolve();
-  /** While the source of a message is unpacked: the position before that message. */
-  private unfinished: number | null = null;
   /** All messages up to this one are done. */
   private at = 0;
+  /** Messages, one after the other, that could not be read. */
+  private bad = 0;
   private changed = new Map<number, number>();
   private told = 0;
 
@@ -42,6 +58,11 @@ export class WordsRepair {
     private readonly mustWait: () => boolean = () => false,
     private readonly retryMs = RETRY_MS,
   ) {}
+
+  /** Stored mail may have been written by an older version: look at all of it once more. */
+  startOver(): void {
+    this.ctx.db.prepare('DELETE FROM kv WHERE k IN (?, ?)').run(WORDS_KEY, WORDS_DONE);
+  }
 
   /** Starts `delayMs` after `first` (the repair of the snippets, which reads the same bodies). */
   start(delayMs = 0, first: Promise<unknown> = Promise.resolve()): void {
@@ -61,8 +82,8 @@ export class WordsRepair {
         return await this.walk();
       } catch (e) {
         noteDbError(e);
-        if (!isDbError(e) || isCorrupt(e)) throw e;
-        this.ctx.log.warn({ err: String((e as Error).message) }, 'the repair of the search words waits: the database can not be written');
+        if (!passes(e)) throw e;
+        this.waits(e);
       }
       await this.pause(this.retryMs);
     }
@@ -76,7 +97,7 @@ export class WordsRepair {
       if (ids.length === 0) break;
       for (const id of ids) {
         const t = performance.now();
-        if (!(await this.one(id, this.at))) return;
+        if (!(await this.tryOne(id))) return;
         this.at = id;
         worked += performance.now() - t;
         if (worked < WORK_MS) continue;
@@ -96,59 +117,64 @@ export class WordsRepair {
     return !this.stopped;
   }
 
-  /** Repairs one message; `before` is the position before it. False: we were stopped. */
-  private async one(id: number, before: number): Promise<boolean> {
-    const { ctx } = this;
-    try {
-      // Written before the work: if this message stops the engine, the next start goes on after it.
-      setKv(ctx, WORDS_KEY, String(id));
-      const body = ctx.messages.getBody(id);
-      if (!body) return true;
-      let fix = this.fix(id, body.text, body.html);
-      if (fix && body.html && body.text?.trim()) {
-        // Before 0.7 the text could be one that the parser made from the HTML: the raw source tells.
-        const z = ctx.messages.getRawZ(id);
-        this.unfinished = before;
-        const source = z ? await inflate(z).catch(() => null) : null;
-        this.unfinished = null;
-        if (this.stopped) return false;
-        const now = ctx.messages.getBody(id); // (it may be gone, or loaded again)
-        if (!now) return true;
-        fix = this.fix(id, now.html && now.text?.trim() && isGeneratedText(now.text, now.html, source) ? null : now.text, now.html);
+  private waits(e: unknown): void {
+    this.ctx.log.warn({ err: String((e as Error)?.message ?? e) }, 'the repair of the search words waits: the database can not be written');
+  }
+
+  /** False: we were stopped. */
+  private async tryOne(id: number): Promise<boolean> {
+    for (let tries = 1; ; tries++) {
+      try {
+        this.one(id);
+        this.bad = 0;
+        return true;
+      } catch (e) {
+        if (passes(e)) {
+          this.waits(e);
+          try {
+            setKv(this.ctx, WORDS_KEY, String(this.at)); // this message again, also after a restart
+          } catch {
+            /* `at` still knows it; only after a restart one message keeps its old words */
+          }
+          tries = 0;
+          await this.pause(this.retryMs);
+        } else {
+          // The position stays behind this message: a start that comes before the last try does not begin with it again.
+          if (tries === 1) noteDbError(e);
+          if (tries >= TRIES) {
+            this.ctx.log.warn({ messageId: id, err: String((e as Error)?.message ?? e) }, 'the search words of a message could not be made again');
+            if (++this.bad >= MAX_BAD) throw e;
+            return true;
+          }
+          await this.pause(Math.min(NEXT_TRY_MS, this.retryMs));
+        }
+        if (!(await this.quiet())) return false;
       }
-      if (!fix) return true;
-      ctx.messages.rewriteIndexedText(id, fix.snippet, fix.words);
-      if (fix.shown) this.changed.set(id, fix.folderId);
-      return true;
-    } catch (e) {
-      this.unfinished = null;
-      if (this.stopped) return false;
-      if (isDbError(e)) {
-        this.goBack(before);
-        throw e;
-      }
-      ctx.log.warn({ messageId: id, err: String((e as Error)?.message ?? e) }, 'the search words of a message could not be made again');
-      return true;
     }
   }
 
-  /** The two texts of a message, or null when the stored ones are the same. */
-  private fix(id: number, text: string | null, html: string | null): { folderId: number; snippet: string; words: string; shown: boolean } | null {
-    const old = this.ctx.messages.indexedText(id);
-    if (!old) return null;
-    // (Half a character, at a cut, is stored as another one.)
-    const snippet = Buffer.from(makeSnippet(text, html)).toString();
-    const words = Buffer.from(ftsText(text, html)).toString();
-    const shown = snippet !== old.snippet;
-    return shown || snippet !== old.ftsSnippet || words !== old.words ? { folderId: old.folderId, snippet, words, shown } : null;
+  /** Repairs one message. */
+  private one(id: number): void {
+    const { messages } = this.ctx;
+    // Written before the work: if this message stops the engine, the next start goes on after it.
+    setKv(this.ctx, WORDS_KEY, String(id));
+    const body = messages.getBody(id);
+    const old = body && messages.indexedText(id);
+    if (!old) return;
+    const words = keepWords(old.words, asStored(ftsText(body.text, body.html)));
+    const snippet = this.snippet(old.snippet, body.text, body.html);
+    if (words === old.words && snippet === old.snippet && snippet === old.ftsSnippet) return;
+    messages.rewriteIndexedText(id, snippet, words);
+    if (snippet !== old.snippet) this.changed.set(id, old.folderId);
   }
 
-  private goBack(to: number): void {
-    try {
-      setKv(this.ctx, WORDS_KEY, String(to));
-    } catch {
-      /* `at` still knows it; only after a restart one message keeps its old words */
+  /** The stored snippet with the right spaces. It was made from both parts, or (0.7, 0.8) from the HTML alone. */
+  private snippet(old: string, text: string | null, html: string | null): string {
+    for (const part of text === null ? [null] : [text, null]) {
+      const now = asStored(makeSnippet(part, html));
+      if (sameLetters(old, now)) return now;
     }
+    return old;
   }
 
   private tell(now = false): void {
@@ -175,11 +201,9 @@ export class WordsRepair {
     return this.finished;
   }
 
-  /** Call it before the database is closed. */
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
-    if (this.unfinished !== null) this.goBack(this.unfinished);
     this.wake?.();
   }
 }

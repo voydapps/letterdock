@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { describe, expect, it } from 'vitest';
 import { RichEditor, type RichEditorHandle } from '../../src/renderer/src/features/compose/RichEditor';
 import { mentionsAttachment } from '../../src/renderer/src/lib/compose';
-import { htmlToPlainText } from '../../src/renderer/src/lib/composeRescue';
+import { htmlToPlainText, readableText } from '../../src/renderer/src/lib/composeRescue';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 document.execCommand = (() => true) as typeof document.execCommand; // (jsdom has none)
@@ -22,6 +22,15 @@ describe('text of the editor', () => {
     ['as before', '<div>First line</div><div>Second<br>line</div><ul><li>a</li><li>b</li></ul><p>c</p>', 'First line\nSecond\nline\na\nb\nc'],
   ])('%s', (_name, html, text) => {
     expect(htmlToPlainText(html)).toBe(text);
+  });
+
+  it('text in very many elements', () => {
+    const host = document.createElement('div');
+    let at: Element = host;
+    for (let i = 0; i < 8000; i++) at = at.appendChild(document.createElement(i % 2 ? 'div' : 'span'));
+    at.textContent = 'deep';
+    host.append('after');
+    expect(readableText(host)).toBe('deep\nafter');
   });
 
   it('the reminder sees "attached" at the start of a new line', () => {

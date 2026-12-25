@@ -11,6 +11,9 @@ import { tablesToLines } from '../../lib/pasteTables';
 const purify = DOMPurify(window);
 const PASTE_TAGS = ['a', 'b', 'strong', 'i', 'em', 'u', 's', 'strike', 'p', 'br', 'div', 'ul', 'ol', 'li', 'blockquote', 'h1', 'h2', 'h3', 'pre', 'code', 'span'];
 
+/** More HTML than this is pasted as plain text. */
+const MAX_PASTE_CHARS = 10 * 1024 * 1024;
+
 function cleanPaste(html: string): string {
   return purify.sanitize(tablesToLines(html), {
     ALLOWED_TAGS: PASTE_TAGS,
@@ -293,7 +296,13 @@ export const RichEditor = forwardRef<RichEditorHandle, Props>(function RichEdito
         }
         if (html) {
           e.preventDefault();
-          const clean = cleanPaste(html);
+          let clean = '';
+          try {
+            // (So much HTML would stop the window for a long time.)
+            if (html.length <= MAX_PASTE_CHARS || !text) clean = cleanPaste(html);
+          } catch {
+            /* the plain text then */
+          }
           if (clean.trim()) document.execCommand('insertHTML', false, clean);
           else if (text) document.execCommand('insertText', false, text);
         }

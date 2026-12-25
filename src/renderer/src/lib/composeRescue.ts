@@ -48,31 +48,48 @@ export function readableText(root: Node): string {
   const newLine = () => {
     if (last !== '\n') add('\n');
   };
-  const walk = (node: Node) => {
+  /** What to do when an element begins. False: not with what is in it. */
+  const enter = (node: Node): boolean => {
     if (node.nodeType === 3) {
       const text = node.textContent ?? '';
-      if (!text || (TABLE_PART.test(node.parentNode?.nodeName ?? '') && !text.trim())) return;
+      if (!text || (TABLE_PART.test(node.parentNode?.nodeName ?? '') && !text.trim())) return false;
       if (gap && !/\s/.test(last) && (gap === 'cell' ? /^\S/ : /^[\p{L}\p{N}]/u).test(text)) add(' ');
       gap = null;
       add(text);
-      return;
+      return false;
     }
-    if (node.nodeType !== 1) return;
+    if (node.nodeType !== 1) return false;
     const tag = (node as Element).tagName;
-    if (tag === 'STYLE' || tag === 'SCRIPT') return;
+    if (tag === 'STYLE' || tag === 'SCRIPT') return false;
     if (tag === 'IMG') gap ??= 'picture';
     if (tag === 'BR') {
       add('\n');
-      return;
+      return false;
     }
-    const block = BLOCK.has(tag) || SHOWN_AS_BLOCK.test((node as Element).getAttribute('style') ?? '');
-    if (block) newLine();
-    if (CELL.test(tag)) gap = 'cell';
-    node.childNodes.forEach(walk);
-    if (CELL.test(tag)) gap = 'cell';
-    if (block) newLine();
+    edge(node as Element);
+    return true;
   };
-  root.childNodes.forEach(walk);
+  /** The begin or the end of an element. */
+  const edge = (el: Element) => {
+    if (BLOCK.has(el.tagName) || SHOWN_AS_BLOCK.test(el.getAttribute('style') ?? '')) newLine();
+    if (CELL.test(el.tagName)) gap = 'cell';
+  };
+  // (Not one call for each level: text can be in very many elements.)
+  let node: Node | null = root.firstChild;
+  while (node) {
+    if (enter(node)) {
+      if (node.firstChild) {
+        node = node.firstChild;
+        continue;
+      }
+      edge(node as Element);
+    }
+    while (node && !node.nextSibling) {
+      node = node.parentNode === root ? null : node.parentNode;
+      if (node) edge(node as Element);
+    }
+    node = node && node.nextSibling;
+  }
   return out
     .replace(/\u00a0/g, ' ')
     .replace(/\n{3,}/g, '\n\n')

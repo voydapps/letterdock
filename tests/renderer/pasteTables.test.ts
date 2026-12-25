@@ -2,9 +2,10 @@
 // Pasting a table into the editor: what reaches it (the HTML given to insertHTML), and how that reads.
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RichEditor } from '../../src/renderer/src/features/compose/RichEditor';
 import { htmlToPlainText } from '../../src/renderer/src/lib/composeRescue';
+import { tablesToLines } from '../../src/renderer/src/lib/pasteTables';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let calls: [string, string][] = [];
@@ -84,10 +85,33 @@ describe('pasting a table', () => {
     expect(paste('<table><tr><td></td></tr></table>', 'plain')).toEqual(['insertText', 'plain']);
   });
 
-  it('a very big table is quick', () => {
-    const t = performance.now();
-    const [, html] = paste(`<table>${'<tr><td>a</td><td>b</td><td>c</td></tr>'.repeat(5000)}</table>`);
-    expect(html.startsWith('<div>a b c</div><div>a b c</div>')).toBe(true);
-    expect(performance.now() - t).toBeLessThan(8000);
+  it.each([
+    ['a style between the cells', '<table><tr><style>td{color:red}</style><td>a</td><script>var x = 1</script><td>b</td></tr></table>', '<div>a b</div>'],
+    ['the same between the rows', '<table><style>x{}</style><tbody><style>y{}</style><tr><td>a</td></tr><script>z()</script></tbody><template><tr><td>t</td></tr></template></table>', '<div>a</div>'],
+    ['the same in the caption', '<table><caption><style>c{}</style>T<noscript>n</noscript></caption><colgroup><col><template>t</template></colgroup><tr><td>a</td></tr></table>', '<div>T</div><div>a</div>'],
+    ['a cell with nothing but a style', '<table><tr><td>a</td><td><style>x{}</style></td><td>b</td></tr></table>', '<div>a b</div>'],
+    ['comments and Office tags', '<table><!-- c --><tr><!--[if gte mso 9]><xml>m</xml><![endif]--><td>a<o:p></o:p></td><td><!-- d --><p>b<o:p>&nbsp;</o:p></p></td></tr></table>', '<div>a b&nbsp;</div>'],
+    ['text around rows without a table', 'before<tr><td>a</td><td>b</td></tr>after', 'before<div>a b</div>after'],
+    ['text between rows without a table', '<p>x</p><tr><td>a<td>b</tr><b>y</b><tr><td>c</td></tr>z', '<p>x</p><div>a b</div><b>y</b><div>c</div>z'],
+  ])('only the cells: %s', (_name, html, want) => {
+    expect(paste(html)).toEqual(['insertHTML', want]);
+  });
+
+  it('a table with 130,000 rows, a row with 130,000 cells, and a cell with 130,000 parts', () => {
+    const n = 130_000;
+    expect(tablesToLines(`<table>${'<tr><td>a<td>b'.repeat(n)}</table>`)).toBe('<div>a b</div>'.repeat(n));
+    expect(tablesToLines(`<table><tr>${'<td>a'.repeat(n)}</table>`)).toBe(`<div>${'a '.repeat(n).trim()}</div>`);
+    expect(tablesToLines(`<table><tr><td><p>${'<b>a</b>'.repeat(n)}</table>`)).toBe(`<div>${'<b>a</b>'.repeat(n)}</div>`);
+    expect(tablesToLines(`<table><caption>${'a<br>'.repeat(n)}</caption><tr><td>b</table>`)).toBe(`<div>${'a<br>'.repeat(n)}</div><div>b</div>`);
+  }, 120_000);
+
+  it('when something goes wrong, or the HTML is far too big, the plain text is pasted', () => {
+    const spy = vi.spyOn(DOMParser.prototype, 'parseFromString').mockImplementation(() => {
+      throw new RangeError('too much');
+    });
+    expect(paste('<table><tr><td>a</td></tr></table>', 'plain')).toEqual(['insertText', 'plain']);
+    spy.mockRestore();
+    calls = [];
+    expect(paste(`<table><tr><td>${'a '.repeat(6_000_000)}</td></tr></table>`, 'plain')).toEqual(['insertText', 'plain']);
   });
 });

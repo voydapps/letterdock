@@ -243,6 +243,60 @@ describe('Send while a file is still being read', () => {
     });
   });
 
+  it.each([
+    ['Insert link', () => key('k')],
+    ['the date window', async () => {
+      await press('More send options');
+      await act(async () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].at(-1)!.click());
+    }],
+  ])('Ctrl+Enter, Alt+S and Ctrl+Shift+Enter do nothing behind %s', async (_name, openIt) => {
+    await drop([['offer.pdf', 3000]]);
+    await openIt();
+    expect(dialog()).not.toBeNull();
+    await send();
+    await key('s', { altKey: true });
+    await key('Enter', { ctrlKey: true, shiftKey: true });
+    expect(sendButton().textContent).toBe('Send');
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await tick(5000);
+    expect(sent()).toEqual([]);
+    await press('Cancel');
+    await send();
+    expect(sent()).toEqual([['t1']]);
+  });
+
+  it('a time chosen while Send waits already: it waits for that time', async () => {
+    await drop([['offer.pdf', 3000]]);
+    await press('More send options');
+    await send();
+    const item = document.querySelector<HTMLElement>('[role="menuitem"]')!;
+    await act(async () => item.click());
+    expect(sendButton().textContent).toBe('Adding file...');
+    await tick(5000);
+    expect(sent()).toEqual([]);
+    expect(of('scheduled.create')).toHaveLength(1);
+  });
+
+  it('"Not sent yet" stays beside the autosave until the next Send', async () => {
+    await drop([['offer.pdf', 3000]]);
+    await send();
+    await type('#subject', 'Changed');
+    await tick(20_000);
+    expect(status()).toMatch(/^Not sent yet\. Draft saved /);
+    answer['compose.send'] = () => new Promise(() => undefined);
+    await send();
+    expect(status()).not.toContain('Not sent yet');
+  });
+
+  it('Enter held down on the Send button presses it once', () => {
+    const press = (repeat: boolean) => {
+      const e = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true });
+      act(() => void sendButton().dispatchEvent(e));
+      return !e.defaultPrevented; // (then the browser makes a click of it)
+    };
+    expect([press(false), press(true), press(true)]).toEqual([true, false, false]);
+  });
+
   it('text in To that becomes a recipient meanwhile is no edit', async () => {
     await reopen({ to: [] });
     const input = host.querySelector<HTMLInputElement>('.crow input')!;
@@ -418,6 +472,22 @@ describe('leaving and saving while a file is still being read', () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it.each([1000, 5000])('Esc on that question is "Keep waiting", and does not reach the window (after %s ms)', async (ms) => {
+    await drop([['offer.pdf', 3000]]);
+    await send();
+    await escape();
+    await tick(ms);
+    expect(document.activeElement?.textContent).toBe('Keep waiting');
+    await act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })));
+    await tick(100);
+    expect(dialog()).toBeNull();
+    if (ms === 1000) expect(sendButton().textContent).toBe('Adding file...');
+    await tick(10_000);
+    expect(sent()).toEqual([['t1']]);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(calls.at(-1)!.channel).toBe('compose.send'); // no draft after it
+  });
+
   it('an open menu (From, a recipient) stops it when the file comes', async () => {
     await drop([['offer.pdf', 3000]]);
     await send();
@@ -467,14 +537,99 @@ describe('leaving and saving while a file is still being read', () => {
     await escape();
     await tick(10_500);
     expect(dialog()).toContain('This draft could not be saved.');
+    await send(); // (not from behind a question)
+    expect(dialog()).toContain('This draft could not be saved.');
+    await press('Keep editing');
     await send();
-    expect(dialog()).toBeNull();
+    expect(sendButton().textContent).toBe('Adding file...');
     await act(async () => done({ savedAt: 1 }));
     await tick(1000);
     expect(close).not.toHaveBeenCalled();
     await tick(9000);
     expect(sent()).toEqual([['t1']]);
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['typing', () => write('<div>typed after Esc</div>')],
+    ['Insert link', () => key('k')],
+    ['one more file', () => drop([['b.pdf', 100]])],
+    ['removing the file', () => press('Remove the file that is being added')],
+  ])('after Esc, %s keeps the window open', async (name, go) => {
+    await type('#subject', 'Changed');
+    await drop([['offer.pdf', 5000]]);
+    await escape();
+    await tick(1000);
+    await go();
+    await tick(8000);
+    expect(close).not.toHaveBeenCalled();
+    expect(chips()).toEqual(name === 'removing the file' ? [] : name === 'one more file' ? ['b.pdf', 'offer.pdf'] : ['offer.pdf']);
+    if (dialog()) await press('Cancel');
+    await tick(12_000);
+    expect(saved().at(-1)).toHaveLength(chips().length); // autosave goes on
+    await escape();
+    await tick();
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('a close that was stopped while its save fails: autosave tries again', async () => {
+    let fail!: (e: unknown) => void;
+    answer['compose.saveDraft'] = () => new Promise((_ok, no) => (fail = no));
+    await type('#subject', 'Changed');
+    await escape();
+    await key('k');
+    await act(async () => fail({ code: 'DB_ERROR', message: 'full', retryable: false }));
+    await press('Cancel');
+    answer['compose.saveDraft'] = () => ({ savedAt: 1 });
+    await tick(11_000);
+    expect(saved()).toHaveLength(2);
+    expect(status()).toContain('Draft saved');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('a slow save that ends late does not close the window without a file dropped meanwhile', async () => {
+    let done!: (v: { savedAt: number }) => void;
+    answer['compose.saveDraft'] = () => new Promise((r) => (done = r));
+    await type('#subject', 'Changed');
+    await escape();
+    await tick(10_500);
+    expect(dialog()).toContain('This draft could not be saved.');
+    await drop([['offer.pdf', 5000]]);
+    answer['compose.saveDraft'] = () => ({ savedAt: 2 });
+    await act(async () => done({ savedAt: 1 }));
+    await tick(1000);
+    expect(close).not.toHaveBeenCalled();
+    await tick(6000);
+    expect(saved().at(-1)).toEqual(['t1']);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('X while Send waits for the Attach button asks too, also without a focus event', async () => {
+    answer['compose.pickFiles'] = () => new Promise(() => undefined);
+    await press('Attach');
+    await send();
+    expect(await unload()).toBe(true);
+    expect(dialog()).toContain('This message is not sent yet.');
+    await press('Close without sending');
+    await tick(1000);
+    expect(close).not.toHaveBeenCalled(); // (the chosen file is still being copied)
+  });
+
+  it('files that were given up leave no "Adding file..." behind', async () => {
+    answer['compose.pickFiles'] = () => new Promise(() => undefined);
+    await type('#subject', 'Changed');
+    await press('Attach');
+    await drop([['a.pdf', 1e6]]);
+    await escape();
+    await tick(10_500);
+    answer['compose.saveDraft'] = () => Promise.reject({ code: 'DB_ERROR', message: 'full', retryable: false });
+    await type('#subject', 'Changed 2');
+    await press('Close without the file');
+    await tick(100);
+    await press('Keep editing');
+    act(() => void window.dispatchEvent(new Event('focus')));
+    await tick(500);
+    expect(chips()).toEqual([]);
   });
 
   it('Save says that the file is not in yet, and the draft is saved again when it is', async () => {

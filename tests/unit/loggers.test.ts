@@ -33,11 +33,13 @@ describe.each([
   it('starts a new file at the size limit while running, keeps some old ones and loses no line', async () => {
     const log = createLogger(dir, name, false, { maxBytes: 4000, keep: 50 });
     const total = 300;
+    const files = () => readdirSync(dir).map((f) => join(dir, f));
     for (let n = 0; n < total; n++) {
       log.info({ n }, 'a line of the log that is not very long');
-      if (n % 10 === 0) await new Promise((r) => setTimeout(r, 2));
+      // Lines that wait in memory when a new file is started go into that one, and are not counted for its size (up to
+      // 1 MB, see logger.ts). So wait for the disk every few lines: on a slow one a file would get bigger than below.
+      if (n % 10 === 0) await waitFor('lines written', () => files().flatMap(numbers).length === n + 1);
     }
-    const files = () => readdirSync(dir).map((f) => join(dir, f));
     await waitFor('all lines written', () => files().flatMap(numbers).length === total);
     expect(files().length).toBeGreaterThan(3);
     expect(files().flatMap(numbers).sort((a, b) => a - b)).toEqual(Array.from({ length: total }, (_, i) => i));
@@ -49,7 +51,8 @@ describe.each([
     const log = createLogger(dir, name, false, { maxBytes: 1000, keep: 2 });
     for (let n = 0; n < 100; n++) {
       log.info({ n }, 'a line of the log that is not very long');
-      await new Promise((r) => setTimeout(r, 1));
+      // Wait for the disk, so that a new file is open before the next one is due (see the test above).
+      if (n % 5 === 0) await waitFor('line written', () => readdirSync(dir).some((f) => numbers(join(dir, f)).includes(n)));
     }
     await waitFor('last line written', () => readdirSync(dir).some((f) => numbers(join(dir, f)).includes(99)));
     expect(readdirSync(dir).sort()).toEqual([`${name}.log`, `${name}.log.1`, `${name}.log.2`]);

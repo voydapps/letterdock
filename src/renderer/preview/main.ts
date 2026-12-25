@@ -200,6 +200,8 @@ addEventListener(
   { passive: false },
 );
 for (const t of ['dragover', 'drop']) addEventListener(t, (e) => e.preventDefault());
+// Files that are dragged here are for the app (the .eml drop): the preview closes, and the app gets them.
+addEventListener('dragenter', (e) => e.dataTransfer?.types.includes('Files') && say('drag'));
 
 // ---------- focus ----------
 

@@ -52,6 +52,10 @@
 .splitsend .seg[disabled] {
   cursor: default;
 }
+/* Send waits for a file: only the menu is off. */
+.splitsend:not(.off) .seg[disabled] svg {
+  opacity: 0.4;
+}
 .splitsend .spin {
   border-color: rgba(255, 255, 255, 0.5);
   border-top-color: var(--on-accent);

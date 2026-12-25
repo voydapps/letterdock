@@ -70,6 +70,7 @@ export const SendButton = forwardRef<
         // (The second half of a double click must not stop what the first one started.)
         onClick={(e) => (waiting && e.detail > 1 ? undefined : onSend())}
         onKeyDown={(e) => {
+          if (e.repeat && e.key === 'Enter') e.preventDefault(); // (held down: one press, not Send, Stop, Send)
           if (e.altKey && e.key === 'ArrowDown') {
             e.preventDefault();
             openMenu();

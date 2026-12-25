@@ -139,15 +139,19 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   // Files on their way in (a slow disk, the network), by a key of their own. `adding` is what counts, `pending` are the
   // ones to show. `cancel` lets the reading go; what still comes of it is dropped.
   const [pending, setPending] = useState<string[]>([]);
-  const adding = useRef(new Map<string, { cancel: () => void; choosing?: boolean }>());
-  /** Files that closing has to wait for. (Not those that the user is still choosing in the window of Windows.) */
+  const adding = useRef(new Map<string, { cancel: () => void; choosing?: () => void }>());
+  /** Files that closing has to wait for. (Not those that the user is still choosing in the window of Windows: `choosing`
+      is what to call when that is over.) */
   const coming = () => [...adding.current.values()].some((a) => !a.choosing);
   const addNo = useRef(0);
   /** Who waits until every file is in (true) or one failed (false). */
   const filesWait = useRef<((allIn: boolean) => void)[]>([]);
-  /** Send was pressed while a file was on its way: what to go on with. `mail` is the message without its files, to see an edit. */
-  const sendWait = useRef<{ skip: SkipQuestions; sendAt: number | null; mail: string } | null>(null);
+  /** Send was pressed while a file was on its way: what to go on with. `mail` is the message without its files, to see an edit.
+      `asked`: "This message is not sent yet." is open, its answer comes first. */
+  const sendWait = useRef<{ skip: SkipQuestions; sendAt: number | null; mail: string; asked?: boolean } | null>(null);
   const [waiting, setWaiting] = useState(false);
+  /** A Send that waited was stopped: said until the next Send, also beside "Draft saved". */
+  const [notSent, setNotSent] = useState(false);
   const [fmt, setFmt] = useState<ToolbarState>({});
   const [status, setStatus] = useState('');
   const [sending, setSending] = useState(false);
@@ -186,7 +190,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   // Why the close stopped: the draft could not be saved (null = no dialog).
   const [saveFail, setSaveFail] = useState<{ reason: string | null; file?: boolean } | null>(null);
   // The close that is under way (saving, or its dialog is open), so a second Esc or X does nothing.
-  const closing = useRef<object | null>(null);
+  const closing = useRef<{ mail: string } | null>(null);
   /** Something was changed by the user (cheaper than comparing snapshots on every key). */
   const touched = useRef(false);
   /** The save the dialog is still waiting for, if it was only slow. */
@@ -318,24 +322,32 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     if (!sendWait.current) return;
     sendWait.current = null;
     setWaiting(false);
-    setStatus(NOT_SENT);
+    setNotSent(true);
+    setStatus((t) => (t === ADDING ? '' : t));
   }, []);
+  /** The user goes on with the message: a Send or a close that waits for a file must not take the window away. */
+  const goesOn = useCallback(() => {
+    stopWaiting();
+    if (!document.querySelector('.modal')) closing.current = null; // (a question about closing has its own answers)
+  }, [stopWaiting]);
 
   // Autosave 10 seconds after the last change.
   const changed = useCallback(() => {
     touched.current = true;
     keepCopy();
-    // An edit stops a Send that waits. (Looked at a moment later: text in To that becomes a recipient is no edit.)
-    if (sendWait.current)
+    // An edit stops a Send or a close that waits for a file. (Looked at a moment later: text in To that becomes a
+    // recipient is no edit.)
+    if (sendWait.current || (closing.current && coming()))
       setTimeout(() => {
-        if (sendWait.current && sendWait.current.mail !== snapRef.current(false)) stopWaiting();
+        const was = sendWait.current ?? (coming() ? closing.current : null);
+        if (was && was.mail !== snapRef.current(false)) goesOn();
       }, 0);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
       void save();
     }, AUTOSAVE_MS);
-  }, [save, keepCopy, stopWaiting]);
+  }, [save, keepCopy, goesOn]);
   useEffect(
     () => () => {
       if (timer.current) clearTimeout(timer.current);
@@ -404,11 +416,12 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     }
     if (closing.current) return;
     if (sendWait.current) {
+      sendWait.current.asked = true;
       setConfirm('leave');
       return;
     }
     if (timer.current) clearTimeout(timer.current);
-    const me = (closing.current = {});
+    const me = (closing.current = { mail: snapRef.current(false) });
     setSaveFail(null);
     // Saved, and nothing was typed or added while saving? Else save once more.
     for (;;) {
@@ -424,13 +437,19 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       if (!saver().isClean()) setStatus('Saving draft...');
       const attempt = saver().save();
       const r = await withTimeout(attempt, CLOSE_SAVE_TIMEOUT_MS);
-      if (handled.current || closing.current !== me) return;
+      if (handled.current) return;
+      if (closing.current !== me) {
+        if (r === 'timeout' || !r.ok) changed(); // the user goes on: autosave tries again later
+        return;
+      }
       if (r === 'timeout') {
         lateSave.current = attempt;
         setSaveFail({ reason: 'Saving is taking too long. It may still finish.' });
         void attempt.then((late) => {
           // Still on the dialog of this attempt: the save made it after all.
-          if (lateSave.current === attempt && late.ok && saver().isClean()) closeNow();
+          if (lateSave.current !== attempt || !late.ok || !saver().isClean()) return;
+          leaveDialog();
+          void closeRef.current(); // (it waits for a file that was dropped meanwhile)
         });
         return;
       }
@@ -466,11 +485,11 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   useEffect(() => {
     const onUnload = (e: BeforeUnloadEvent) => {
       if (sent.current || handled.current) return;
-      if (!isMeaningful() && !coming()) {
+      if (!isMeaningful() && !coming() && !sendWait.current) {
         void call('compose.discard', { draftId: draft.draftId }).catch(() => undefined);
         return;
       }
-      if (saver().isClean() && !coming()) return;
+      if (saver().isClean() && !coming() && !sendWait.current) return;
       e.preventDefault();
       e.returnValue = '';
       void closeRef.current();
@@ -490,8 +509,8 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   const sendOn = useCallback(() => {
     const go = sendWait.current;
     if (!go || adding.current.size > 0) return;
-    if (document.querySelector('.modal')) return; // "This message is not sent yet.": the answer comes first
-    if (go.mail !== snapRef.current(false) || document.querySelector('.qr-pop') || useMenu.getState().menu) {
+    if (go.asked) return; // (keepWaiting comes back here)
+    if (go.mail !== snapRef.current(false) || document.querySelector('.modal, .qr-pop') || useMenu.getState().menu) {
       stopWaiting();
       return;
     }
@@ -519,14 +538,14 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     [stopWaiting, sendOn],
   );
   const removeAdding = (key: string) => {
-    stopWaiting();
+    goesOn();
     adding.current.get(key)?.cancel();
     endAdding(key);
   };
 
   const addFiles = useCallback(
     async (files: File[]) => {
-      stopWaiting();
+      goesOn();
       const batch: { f: File; key: string; gone: Promise<null> }[] = [];
       for (const f of files) {
         if (f.size > MAX_ATTACH_BYTES) toastError(`"${f.name}" is larger than 25 MB, so it cannot be attached.`);
@@ -553,24 +572,26 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         }
       }
     },
-    [stopWaiting, endAdding],
+    [goesOn, endAdding],
   );
 
   const pickFiles = useCallback(async () => {
-    stopWaiting();
+    goesOn();
     // The chosen files are copied after their window is closed, which can take a while. Send waits from the start; closing
     // waits, and the file shows, when this window is in use again (a little later, for Cancel ends at once).
     const { key, gone } = startAdding();
-    const mine = adding.current.get(key)!;
-    mine.choosing = true;
     let show: ReturnType<typeof setTimeout> | undefined;
     let removed = false;
     void gone.then(() => (removed = true));
     const back = () => {
-      mine.choosing = false;
-      show = setTimeout(() => setPending((p) => [...p, key]), 300);
+      window.removeEventListener('focus', back);
+      const mine = adding.current.get(key);
+      if (!mine?.choosing) return; // (given up meanwhile)
+      mine.choosing = undefined;
+      show = setTimeout(() => adding.current.has(key) && setPending((p) => [...p, key]), 300);
     };
-    window.addEventListener('focus', back, { once: true });
+    adding.current.get(key)!.choosing = back;
+    window.addEventListener('focus', back);
     const end = (files?: DraftAttachment[], failed?: boolean) => {
       window.removeEventListener('focus', back);
       clearTimeout(show);
@@ -582,7 +603,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       if (!removed) toastError(asAppError(e).message);
       end([], true);
     }
-  }, [stopWaiting, endAdding]);
+  }, [goesOn, endAdding]);
 
   // ----- sending -----
   const trySend = useCallback(
@@ -590,8 +611,9 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
       if (sendingNow.current || sent.current) return;
       if (sendWait.current) {
         stopWaiting();
-        return;
+        if (sendAt === null) return; // (a chosen time takes its place)
       }
+      setNotSent(false);
       // The two questions below ask again through this function: keep the chosen time.
       pendingSendAt.current = sendAt;
       setBanner(null);
@@ -636,6 +658,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         setSaveFail(null);
         setConfirm(null);
         sendWait.current = { skip, sendAt, mail: snapRef.current(false) };
+        for (const a of adding.current.values()) a.choosing?.(); // (Send was pressed, so nobody is choosing files any more)
         setWaiting(true);
         setStatus(ADDING);
         return;
@@ -673,12 +696,15 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
   useEffect(() => {
     trySendRef.current = trySend;
   });
-  // The message must not leave from behind one of these.
+  // The message must not leave from behind one of these, and the window must not close.
   useEffect(() => {
-    if (linkDlg || quick || confirm === 'discard') stopWaiting();
-  }, [linkDlg, quick, confirm, stopWaiting]);
+    if (!linkDlg && !quick && !pickOpen && confirm !== 'discard') return;
+    stopWaiting();
+    closing.current = null;
+  }, [linkDlg, quick, pickOpen, confirm, stopWaiting]);
   const keepWaiting = () => {
     flushSync(() => setConfirm(null));
+    if (sendWait.current) sendWait.current.asked = false;
     sendOn(); // (the file may have come while the question was open)
   };
   const saveNow = useCallback(
@@ -753,15 +779,11 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
       const k = e.key.toLowerCase();
-      if (e.ctrlKey && e.shiftKey && k === 'enter') {
+      if ((e.ctrlKey && k === 'enter') || (e.altKey && !e.ctrlKey && k === 's')) {
         e.preventDefault();
-        sendBtn.current?.openMenu();
-      } else if (e.ctrlKey && k === 'enter') {
-        e.preventDefault();
-        if (!e.repeat) void trySendRef.current();
-      } else if (e.altKey && !e.ctrlKey && k === 's') {
-        e.preventDefault();
-        if (!e.repeat) void trySendRef.current();
+        if (document.querySelector('.modal')) return; // (the message does not go from behind a question)
+        if (e.ctrlKey && e.shiftKey) sendBtn.current?.openMenu();
+        else if (!e.repeat) void trySendRef.current();
       } else if (e.ctrlKey && !e.shiftKey && k === 's') {
         e.preventDefault();
         void saveNow();
@@ -855,7 +877,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
         </span>
         <b><bdi>{title}</bdi></b>
         <span className="cstatus" role="status">
-          {status}
+          {[notSent ? NOT_SENT : '', status].filter(Boolean).join('. ')}
         </span>
       </header>
 
@@ -1068,7 +1090,7 @@ function ComposeForm({ draft, request }: { draft: ComposeDraft; request: Prepare
                 label={`Remove ${a.filename}`}
                 size="xs"
                 onClick={() => {
-                  stopWaiting();
+                  goesOn();
                   setAtts((l) => l.filter((x) => x.tokenId !== a.tokenId));
                 }}
               />

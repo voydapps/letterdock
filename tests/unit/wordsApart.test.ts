@@ -269,6 +269,11 @@ describe('levels of quotes and lists', () => {
     expect(took).toBeLessThan(15 * normal);
   }, 120_000);
 
+  it.each([['type=i start=8888', '</xmp><tr>&#0;</ul>'], ['start=1.2345678901234567e-300', '<tr>x']])('lists with long numbers: %s', (list, piece) => {
+    const html = `${`<ol ${list}><li>`.repeat(90)}${piece.repeat((200 * 1024) / piece.length)}`;
+    expect(time(() => htmlToPlain(html))).toBeLessThan(500);
+  });
+
   it('a numbered list that the library can not count', () => {
     expect(htmlToPlain('<p>a</p><ol type="i" start="10000"><li>b</li></ol>')).toMatch(/^a\s+b$/);
   });

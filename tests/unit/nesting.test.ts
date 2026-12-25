@@ -72,6 +72,9 @@ describe('tooMuchAt', () => {
     expect(inQuotes(`<pre>${'<a href="y&#10;z">x</a>'.repeat(n)}`)).toBeGreaterThan(0);
     // The end tag never comes: all the rest is its text.
     for (const tag of ['xmp', 'textarea', 'title']) expect(inQuotes(`<pre><${tag}>${'x\n'.repeat(n)}`), tag).toBeGreaterThan(0);
+    // Wide numbers of lists are written before each line.
+    for (const list of ['type=i start=8888', 'start=1.2345678901234567e-300', 'TYPE="&#105;" START="&#56;888"', 'a="x"start=123456789012345678901']) expect(tooMuchAt(`<ol ${list}><li>`.repeat(90) + '<tr>x'.repeat(5000)), list).toBeGreaterThan(0);
+    expect(tooMuchAt('<ol><li>'.repeat(50) + '<ol type="1" start="3"><li>'.repeat(3) + '<tr>x'.repeat(n))).toBe(-1);
     // These make no line in the text.
     for (const code of ['\r', '&#13;', '&#xd;', '&#100;', '&#1010;', '&#xa0;', '&#xab;', '&NewLine', '&#8232;']) expect(inQuotes(`<pre>${`x${code} `.repeat(n)}`), code).toBe(-1);
     for (const code of ['\n', '&#10;', '&NewLine;']) expect(inQuotes(`x${code}`.repeat(n)), `${code}, not in pre`).toBe(-1);

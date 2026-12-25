@@ -8,13 +8,16 @@
 export const MAX_NESTED = 4000;
 
 /**
- * The most work with quotes and lists: for each line the square of its levels, and a little for each character. At this
- * number the converter needs 0.1 to 0.3 seconds. A thread of 1 MB with 50 levels has a fifth of it.
+ * The most work with quotes and lists: for each line its levels times their width, and a little for each character. Mail
+ * just below this number mostly needs 0.1 seconds or less, the slowest that was found 0.3. A thread of 1 MB with 50 levels
+ * has a fifth of it.
  */
 const MAX_WORK = 100_000_000;
 /** Shorter HTML can not have so much work, and not so many levels. */
 const SMALL = 2000;
 const LEVELS = new Set(['blockquote', 'ul', 'ol']);
+/** The number of a list can have up to 27 characters ("mmmmmmmmdccclxxxviii"), and each line in it begins with so many. A usual level has 3. */
+const WIDE = 9;
 /** Elements that begin a new line, and the ones that also make an empty line. */
 const LINES = new Map<string, number>([
   ...'br div tr li caption thead tbody tfoot address article aside footer form header main nav section'.split(' ').map((n) => [n, 1] as const),
@@ -59,11 +62,17 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
   const open: string[] = [];
   const count = new Map<string, number>();
   let levels = 0;
+  /** The width of each open level, and of all together. */
+  const widths: number[] = [];
+  let width = 0;
   let work = 0;
   const pop = () => {
     const name = open.pop()!;
     count.set(name, count.get(name)! - 1);
-    if (LEVELS.has(name)) levels--;
+    if (LEVELS.has(name)) {
+      levels--;
+      width -= widths.pop()!;
+    }
     return name;
   };
   /** The next line break: looked for again only when the text is past it. */
@@ -78,7 +87,7 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
     work += ((to - from) * levels) / 8;
     if (!count.get('pre')) return;
     if (nextBreak < from) findBreak(from);
-    for (; nextBreak < to; findBreak(nextBreak + 1)) work += levels * levels;
+    for (; nextBreak < to; findBreak(nextBreak + 1)) work += levels * width;
   };
   /** The place after the next `mark`, or the end of the text. */
   const after = (mark: string, from: number) => {
@@ -103,8 +112,8 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
       if (name && count.get(name)) while (pop() !== name);
       else if (name === 'p') {
         if (open.length + 1 > max) return at; // (the parser puts an empty one there)
-        work += 2 * levels * levels;
-      } else if (name === 'br') work += levels * levels; // (it reads </br> as <br>)
+        work += 2 * levels * width;
+      } else if (name === 'br') work += levels * width; // (it reads </br> as <br>)
       at = after('>', m ? END.lastIndex : at + 2);
     } else {
       START.lastIndex = at + 1;
@@ -119,15 +128,23 @@ export function tooMuchAt(html: string, max = MAX_NESTED): number {
       if (!VOID.has(name)) {
         open.push(name);
         count.set(name, (count.get(name) ?? 0) + 1);
-        if (LEVELS.has(name)) levels++;
+        if (LEVELS.has(name)) {
+          levels++;
+          widths.push(1);
+          width++;
+        }
         if (open.length > max) return from;
       }
-      work += (LINES.get(name) ?? 0) * levels * levels;
+      work += (LINES.get(name) ?? 0) * levels * width;
       ATTRIBUTE.lastIndex = START.lastIndex;
       let end = ATTRIBUTE.exec(html);
       while (end && !end[1]) end = ATTRIBUTE.exec(html);
       if (!end) return -1; // the tag never ends
       at = ATTRIBUTE.lastIndex;
+      if (name === 'ol' && /\b(?:start|type)\b/i.test(html.slice(from, at))) {
+        width += WIDE - widths[widths.length - 1]!;
+        widths[widths.length - 1] = WIDE;
+      }
       if (TEXT_ONLY.has(name) && end[1] === '>') {
         const close = new RegExp(`</${name}(?=[> \\t\\n\\f\\r])`, 'ig');
         close.lastIndex = at;
